@@ -1,0 +1,23 @@
+﻿START=2026-12-13T05:28:36.4708574+08:00
+CWD=D:\Program_code\cloudflare_worker\HAJIMI-Drop
+COMMAND=cargo +stable clippy -p hajimi-core --all-targets -- -D warnings
+    Checking hajimi-core v0.1.0 (D:\Program_code\cloudflare_worker\HAJIMI-Drop\crates\hajimi-core)
+error: compiling a regex in a loop
+   --> crates\hajimi-core\tests\planner_tests.rs:540:22
+    |
+540 |             let re = regex::Regex::new(r"\{([^{}]+)\}")?;
+    |                      ^^^^^^^^^^^^^^^^^
+    |
+help: move the regex construction outside this loop
+   --> crates\hajimi-core\tests\planner_tests.rs:533:9
+    |
+533 |         for m in &messages {
+    |         ^^^^^^^^^^^^^^^^^^
+    = help: for further information visit https://rust-lang.github.io/rust-clippy/rust-1.100.0/index.html#regex_creation_in_loops
+    = note: `-D clippy::regex-creation-in-loops` implied by `-D warnings`
+    = help: to override `-D warnings` add `#[allow(clippy::regex_creation_in_loops)]`
+
+error: could not compile `hajimi-core` (test "planner_tests") due to 1 previous error
+warning: build failed, waiting for other jobs to finish...
+EXIT_CODE=101
+END=2026-12-13T05:28:38.0385191+08:00

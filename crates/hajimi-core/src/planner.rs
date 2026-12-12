@@ -1,0 +1,565 @@
+//! Pure deterministic preview. A plan is not filesystem authority.
+use crate::{
+    matcher::{FileObservations, RuleMatch},
+    ActionSpec, ConflictPolicy, CoreError, LocalizedMessage, Profile,
+};
+use chrono::NaiveDateTime;
+
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct SourceSnapshot {
+    pub path: String,
+    pub size: u64,
+    pub mtime_nanos: i128,
+    pub is_dir: bool,
+}
+/// Caller-supplied observations of the snapshot source, never of a virtual target.
+/// Dates use UTC for created/modified; date and counter are explicit run inputs.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct PlanSource {
+    pub snapshot: SourceSnapshot,
+    pub created: Option<i64>,
+    pub accessed: Option<i64>,
+    pub read_only: Option<bool>,
+    pub hidden: Option<bool>,
+    pub content: FileObservations,
+    pub date: Option<NaiveDateTime>,
+    pub counter: Option<u64>,
+}
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct NamespaceEntry {
+    pub path: String,
+    pub is_dir: bool,
+}
+/// Complete relevant namespace observation, including occupied destination ancestors.
+/// Absence means caller-observed absent, not that the planner checked the filesystem.
+#[derive(Debug, Clone, PartialEq)]
+pub struct PlanInput {
+    pub profile: Profile,
+    pub sources: Vec<PlanSource>,
+    pub existing: Vec<NamespaceEntry>,
+}
+#[derive(Debug, Clone, PartialEq)]
+pub enum StepStatus {
+    Planned,
+    Skipped,
+    NotReached(LocalizedMessage),
+    Rejected(LocalizedMessage),
+}
+/// RenameNew reserves the suffix path; Skip preserves the input. Overwrite is permanent
+/// replacement; TrashExisting requires the executor to preserve the old target in trash
+/// before committing. Neither policy may replace another planned output.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Conflict {
+    pub policy: ConflictPolicy,
+    pub within_plan: bool,
+}
+#[derive(Debug, Clone, PartialEq)]
+pub struct PlanStep {
+    pub rule_index: usize,
+    pub action_index: usize,
+    pub action: ActionSpec,
+    pub from: String,
+    pub to: Option<String>,
+    pub status: StepStatus,
+    pub conflict: Option<Conflict>,
+    pub warnings: Vec<LocalizedMessage>,
+}
+/// Selection/approval is atomic at chain level, never independently per step.
+#[derive(Debug, Clone, PartialEq)]
+pub struct PlanChain {
+    pub source: SourceSnapshot,
+    pub matches: Vec<RuleMatch>,
+    pub steps: Vec<PlanStep>,
+    pub risks: Vec<LocalizedMessage>,
+    pub default_selected: bool,
+}
+#[derive(Debug, Clone, PartialEq)]
+pub struct ExecutionPlan {
+    pub chains: Vec<PlanChain>,
+    pub requires_revalidation: bool,
+}
+pub struct Planner;
+impl Planner {
+    /// Sources are sorted by conservative lexical identity; rule/action order is preserved.
+    /// Move/Copy/Compress destination is the complete output leaf path. Compress produces
+    /// an archive but continues on the original input; it never invents archive contents.
+    /// Size/mtime are preservation requirements for Move/Rename/Copy, not target observations.
+    /// Other metadata becomes unknown after a path change. Extract/directory mutations
+    /// require manifests not represented in the current model and are explicitly refused.
+    /// All observations, including namespace completeness, must be provided explicitly.
+    /// Execution must revalidate the snapshot AND actual filesystem identity/authority.
+    pub fn build_plan(input: &PlanInput) -> Result<ExecutionPlan, CoreError> {
+        use crate::matcher::{Candidate, Evaluator, LazyFileContext};
+        let action_count = input
+            .profile
+            .rules
+            .iter()
+            .map(|r| r.actions.len())
+            .sum::<usize>();
+        if input.sources.len() > 4096
+            || input.existing.len() > 16384
+            || input.profile.rules.len() > 1024
+            || action_count > 4096
+            || input
+                .sources
+                .len()
+                .saturating_mul(action_count.max(input.profile.rules.len()))
+                > 65536
+        {
+            return Err(problem("input_limit").into());
+        }
+        for rule in input.profile.rules.iter().filter(|r| r.enabled) {
+            for action in &rule.actions {
+                action.ensure_supported()?;
+            }
+        }
+        let evaluator = Evaluator::compile(&input.profile)?;
+        let mut namespace = std::collections::BTreeMap::new();
+        let mut sources: Vec<_> = input.sources.iter().collect();
+        sources.sort_by_key(|s| identity(&s.snapshot.path));
+        let mut protected = std::collections::BTreeSet::new();
+        for source in &sources {
+            let content = &source.content;
+            if content.sha256.as_ref().is_some_and(|h| {
+                h.len() != 64
+                    || !h
+                        .bytes()
+                        .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
+            }) || content.text.as_ref().is_some_and(|t| {
+                t.len() > 1_048_576
+                    || t.chars()
+                        .any(|c| c.is_control() && !matches!(c, '\t' | '\r' | '\n'))
+            }) || content.exif.len() > 64
+                || content
+                    .exif
+                    .iter()
+                    .any(|(k, v)| k.len() > 64 || v.len() > 8192)
+            {
+                return Err(problem("content_observation_invalid").into());
+            }
+            let path = checked_path(&source.snapshot.path)?;
+            let key = identity(&path);
+            if !protected.insert(key.clone()) {
+                return Err(problem("duplicate_source").into());
+            }
+            let seconds = source.snapshot.mtime_nanos.div_euclid(1_000_000_000);
+            if i64::try_from(seconds).is_err() {
+                return Err(problem("mtime_range").into());
+            }
+            namespace.insert(
+                key,
+                Occupant {
+                    is_dir: source.snapshot.is_dir,
+                    planned: false,
+                    source: true,
+                },
+            );
+        }
+        // Overlapping source roots cannot be separately scheduled safely.
+        for (index, a) in sources.iter().enumerate() {
+            for b in sources.iter().skip(index + 1) {
+                if related(&identity(&a.snapshot.path), &identity(&b.snapshot.path)) {
+                    return Err(problem("overlapping_sources").into());
+                }
+            }
+        }
+        for entry in &input.existing {
+            let path = checked_path(&entry.path)?;
+            let key = identity(&path);
+            if let Some(old) = namespace.get(&key) {
+                if old.is_dir != entry.is_dir || !old.source {
+                    return Err(problem("duplicate_namespace").into());
+                }
+            } else {
+                namespace.insert(
+                    key,
+                    Occupant {
+                        is_dir: entry.is_dir,
+                        planned: false,
+                        source: false,
+                    },
+                );
+            }
+        }
+        let mut plan = ExecutionPlan {
+            chains: vec![],
+            requires_revalidation: true,
+        };
+        for source in sources {
+            let mut chain_namespace = namespace.clone();
+            let mut current = checked_path(&source.snapshot.path)?;
+            let modified = i64::try_from(source.snapshot.mtime_nanos.div_euclid(1_000_000_000))
+                .map_err(|_| CoreError::from(problem("mtime_range")))?;
+            let mut chain = PlanChain {
+                source: source.snapshot.clone(),
+                matches: vec![],
+                steps: vec![],
+                risks: vec![],
+                default_selected: true,
+            };
+            if deceptive(&current) {
+                risk(&mut chain, "risk.deceptive_executable");
+            }
+            let mut evaluation = evaluator.start();
+            let mut alive = true;
+            let mut virtualized = false;
+            while alive {
+                let context = LazyFileContext::from_observations(
+                    Candidate {
+                        path: &current,
+                        is_dir: source.snapshot.is_dir,
+                        size_bytes: source.snapshot.size,
+                        created: if virtualized { None } else { source.created },
+                        modified: Some(modified),
+                        accessed: if virtualized { None } else { source.accessed },
+                        read_only: if virtualized { None } else { source.read_only },
+                        hidden: if virtualized { None } else { source.hidden },
+                    },
+                    &source.content,
+                );
+                let Some(hit) = evaluation.next_match(&context) else {
+                    break;
+                };
+                let rule = &input.profile.rules[hit.rule_index];
+                let rule_index = hit.rule_index;
+                chain.matches.push(hit);
+                for (action_index, action) in rule.actions.iter().enumerate() {
+                    if !alive {
+                        if matches!(
+                            action,
+                            ActionSpec::Delete {
+                                permanent: true,
+                                ..
+                            }
+                        ) {
+                            risk(&mut chain, "risk.permanent_delete");
+                        }
+                        chain.steps.push(PlanStep {
+                            rule_index,
+                            action_index,
+                            action: action.clone(),
+                            from: current.clone(),
+                            to: None,
+                            status: StepStatus::NotReached(problem("chain_stopped")),
+                            conflict: None,
+                            warnings: vec![],
+                        });
+                        continue;
+                    }
+                    let mut step = PlanStep {
+                        rule_index,
+                        action_index,
+                        action: action.clone(),
+                        from: current.clone(),
+                        to: None,
+                        status: StepStatus::Planned,
+                        conflict: None,
+                        warnings: vec![],
+                    };
+                    if let ActionSpec::Delete {
+                        permanent: true, ..
+                    } = action
+                    {
+                        risk(&mut chain, "risk.permanent_delete");
+                    }
+                    let outcome = plan_action(
+                        action,
+                        source,
+                        &current,
+                        &mut step,
+                        &mut chain_namespace,
+                        &protected,
+                    );
+                    match outcome {
+                        Ok(Effect::Current(path)) => {
+                            current = path;
+                            virtualized = true;
+                        }
+                        Ok(Effect::Gone) => alive = false,
+                        Ok(Effect::Unchanged) => {}
+                        Err(message) => {
+                            step.status = StepStatus::Rejected(message);
+                            risk(&mut chain, "planner.review_required");
+                            if on_error(action) == crate::OnError::Stop {
+                                alive = false;
+                            }
+                        }
+                    }
+                    if step.to.as_deref().is_some_and(deceptive) {
+                        risk(&mut chain, "risk.deceptive_executable");
+                    }
+                    if step.conflict.is_some() {
+                        risk(&mut chain, "planner.review_required");
+                    }
+                    if step.conflict.as_ref().is_some_and(|c| {
+                        matches!(
+                            c.policy,
+                            ConflictPolicy::Overwrite | ConflictPolicy::TrashExisting
+                        )
+                    }) {
+                        risk(&mut chain, "risk.replace_existing");
+                    }
+                    chain.steps.push(step);
+                }
+            }
+            // Chains are optional approval units: never make a later chain depend on a
+            // previous one vacating a path. Reserve every touched target across chains.
+            for step in &chain.steps {
+                if matches!(step.status, StepStatus::Planned) {
+                    if let Some(target) = &step.to {
+                        namespace.insert(
+                            identity(target),
+                            Occupant {
+                                is_dir: false,
+                                planned: true,
+                                source: false,
+                            },
+                        );
+                    }
+                }
+            }
+            chain.default_selected = chain.risks.is_empty();
+            plan.chains.push(chain);
+        }
+        Ok(plan)
+    }
+}
+
+#[derive(Clone, Copy)]
+struct Occupant {
+    is_dir: bool,
+    planned: bool,
+    source: bool,
+}
+type Namespace = std::collections::BTreeMap<String, Occupant>;
+enum Effect {
+    Current(String),
+    Gone,
+    Unchanged,
+}
+fn problem(reason: &str) -> LocalizedMessage {
+    let mut m = LocalizedMessage::new("planner.rejected");
+    m.params.insert("reason".into(), serde_json::json!(reason));
+    m
+}
+fn risk(chain: &mut PlanChain, key: &str) {
+    if !chain.risks.iter().any(|m| m.key == key) {
+        chain.risks.push(LocalizedMessage::new(key));
+    }
+}
+fn on_error(action: &ActionSpec) -> crate::OnError {
+    match action {
+        ActionSpec::Move { on_error, .. }
+        | ActionSpec::Copy { on_error, .. }
+        | ActionSpec::Rename { on_error, .. }
+        | ActionSpec::Delete { on_error, .. }
+        | ActionSpec::Ignore { on_error }
+        | ActionSpec::Compress { on_error, .. }
+        | ActionSpec::Extract { on_error, .. } => *on_error,
+        ActionSpec::Unknown(_) => crate::OnError::Stop,
+    }
+}
+fn plan_action(
+    action: &ActionSpec,
+    source: &PlanSource,
+    current: &str,
+    step: &mut PlanStep,
+    namespace: &mut Namespace,
+    protected: &std::collections::BTreeSet<String>,
+) -> Result<Effect, LocalizedMessage> {
+    use crate::{ContinueWith, Template, TemplateContext, TemplateMode};
+    if source.snapshot.is_dir && !matches!(action, ActionSpec::Ignore { .. }) {
+        return Err(problem("directory_manifest_required"));
+    }
+    let (template, policy, mode) = match action {
+        ActionSpec::Move {
+            destination,
+            conflict_policy,
+            ..
+        }
+        | ActionSpec::Copy {
+            destination,
+            conflict_policy,
+            ..
+        }
+        | ActionSpec::Compress {
+            destination,
+            conflict_policy,
+            ..
+        } => (destination, *conflict_policy, TemplateMode::Destination),
+        ActionSpec::Rename {
+            template,
+            conflict_policy,
+            ..
+        } => (template, *conflict_policy, TemplateMode::Rename),
+        ActionSpec::Delete { .. } => {
+            namespace.remove(&identity(current));
+            return Ok(Effect::Gone);
+        }
+        ActionSpec::Ignore { .. } => return Ok(Effect::Unchanged),
+        ActionSpec::Extract { .. } => return Err(problem("extraction_manifest_required")),
+        ActionSpec::Unknown(_) => return Err(problem("unsupported_action")),
+    };
+    let (parent_path, filename) = current
+        .rsplit_once('/')
+        .ok_or_else(|| problem("source_path"))?;
+    let seconds = i64::try_from(source.snapshot.mtime_nanos.div_euclid(1_000_000_000)).ok();
+    let datetime = |seconds| chrono::DateTime::from_timestamp(seconds, 0).map(|t| t.naive_utc());
+    let context = TemplateContext {
+        filename,
+        parent: parent_path.rsplit('/').next(),
+        date: source.date,
+        created: source.created.and_then(datetime),
+        modified: seconds.and_then(datetime),
+        counter: source.counter,
+        hash: source.content.sha256.as_deref(),
+    };
+    let expanded = Template::parse(template)
+        .and_then(|t| t.expand(&context, mode))
+        .map_err(|e| e.message)?;
+    step.warnings = expanded.warnings;
+    let path = if mode == TemplateMode::Rename {
+        format!("{parent_path}/{}", expanded.value)
+    } else {
+        expanded.value
+    };
+    let mut target = checked_path(&path).map_err(|e| e.message)?;
+    step.to = Some(target.clone());
+    let from_key = identity(current);
+    let key = identity(&target);
+    if related(&from_key, &key) {
+        return Err(problem("source_target_overlap"));
+    }
+    // A directory's children and every input source remain protected, even after a virtual move.
+    if protected.iter().any(|p| related(p, &key)) {
+        return Err(problem("protected_source"));
+    }
+    for (path, occupied) in namespace.iter() {
+        if path != &key
+            && related(path, &key)
+            && !(key.starts_with(&format!("{path}/")) && occupied.is_dir)
+        {
+            return Err(problem("namespace_ancestor_conflict"));
+        }
+    }
+    if let Some(occupied) = namespace.get(&key) {
+        step.conflict = Some(Conflict {
+            policy,
+            within_plan: occupied.planned,
+        });
+        if occupied.is_dir {
+            return Err(problem("target_is_directory"));
+        }
+        match policy {
+            ConflictPolicy::Skip => {
+                step.status = StepStatus::Skipped;
+                return Ok(Effect::Unchanged);
+            }
+            ConflictPolicy::RenameNew => {
+                let (parent, name) = target
+                    .rsplit_once('/')
+                    .ok_or_else(|| problem("target_path"))?;
+                let split = name.rsplit_once('.').filter(|(stem, _)| !stem.is_empty());
+                let (stem, extension) = split.map_or((name, String::new()), |(stem, ext)| {
+                    (stem, format!(".{ext}"))
+                });
+                let mut replacement = None;
+                for number in 1..=16384 {
+                    let candidate = format!("{parent}/{stem} ({number}){extension}");
+                    let candidate_key = identity(&candidate);
+                    if !namespace.keys().any(|p| {
+                        related(p, &candidate_key)
+                            && !(candidate_key.starts_with(&format!("{p}/")) && namespace[p].is_dir)
+                    }) && !protected.iter().any(|p| related(p, &candidate_key))
+                    {
+                        replacement = Some(candidate);
+                        break;
+                    }
+                }
+                target = replacement.ok_or_else(|| problem("rename_limit"))?;
+                target = checked_path(&target).map_err(|e| e.message)?;
+                step.to = Some(target.clone());
+            }
+            ConflictPolicy::Overwrite | ConflictPolicy::TrashExisting => {
+                if occupied.planned || occupied.source {
+                    return Err(problem("planned_target_protected"));
+                }
+            }
+        }
+    }
+    let moves = matches!(action, ActionSpec::Move { .. } | ActionSpec::Rename { .. });
+    if moves {
+        namespace.remove(&from_key);
+    }
+    namespace.insert(
+        identity(&target),
+        Occupant {
+            is_dir: false,
+            planned: true,
+            source: false,
+        },
+    );
+    if moves
+        || matches!(
+            action,
+            ActionSpec::Copy {
+                continue_with: ContinueWith::Copy,
+                ..
+            }
+        )
+    {
+        Ok(Effect::Current(target))
+    } else {
+        Ok(Effect::Unchanged)
+    }
+}
+
+// Conservative case-insensitive identity on ALL hosts: may over-report collisions, never authorizes aliases.
+fn identity(path: &str) -> String {
+    path.replace('\\', "/").to_lowercase()
+}
+fn related(a: &str, b: &str) -> bool {
+    a == b || a.starts_with(&format!("{b}/")) || b.starts_with(&format!("{a}/"))
+}
+fn checked_path(path: &str) -> Result<String, CoreError> {
+    // shortcut: only normalized POSIX/drive-absolute paths, add UNC after executor identity support.
+    let path = path.replace('\\', "/");
+    let bytes = path.as_bytes();
+    let drive = bytes.len() >= 3 && bytes[0].is_ascii_alphabetic() && &bytes[1..3] == b":/";
+    if path.len() > 4096 || path.starts_with("//") || (!drive && !path.starts_with('/')) {
+        return Err(problem("absolute_path_required").into());
+    }
+    let rest = if drive { &path[3..] } else { &path[1..] };
+    if rest.is_empty() || rest.split('/').any(|p| p.is_empty()) {
+        return Err(problem("normalized_leaf_path_required").into());
+    }
+    // Escape braces so existing template validation checks literal components without interpolation.
+    let literal = path.replace('{', "{{").replace('}', "}}");
+    crate::Template::parse(&literal)?.expand(
+        &crate::TemplateContext::default(),
+        crate::TemplateMode::Destination,
+    )?;
+    Ok(path)
+}
+fn deceptive(path: &str) -> bool {
+    let name = path.rsplit('/').next().unwrap_or_default().to_lowercase();
+    let Some((stem, extension)) = name.rsplit_once('.') else {
+        return false;
+    };
+    stem.contains('.')
+        && matches!(
+            extension,
+            "exe"
+                | "com"
+                | "bat"
+                | "cmd"
+                | "ps1"
+                | "scr"
+                | "msi"
+                | "pif"
+                | "vbs"
+                | "js"
+                | "lnk"
+                | "hta"
+        )
+}

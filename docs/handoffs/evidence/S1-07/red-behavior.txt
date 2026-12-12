@@ -1,0 +1,159 @@
+﻿START=2026-12-13T05:20:59.7768573+08:00
+CWD=D:\Program_code\cloudflare_worker\HAJIMI-Drop
+COMMAND=cargo +stable test -p hajimi-core --test planner_tests --test legacy_import_tests --no-fail-fast
+   Compiling hajimi-core v0.1.0 (D:\Program_code\cloudflare_worker\HAJIMI-Drop\crates\hajimi-core)
+    Finished `test` profile [unoptimized + debuginfo] target(s) in 3.05s
+     Running tests\legacy_import_tests.rs (target\debug\build\hajimi-core/0fa777e895f75163\out\legacy_import_tests-0fa777e895f75163.exe)
+
+running 5 tests
+test synthetic_ini_keeps_single_actions_or_patterns_and_directory_mode ... FAILED
+test conversion_warning_keeps_original_unknown_action_and_duplicate_case_is_rejected ... FAILED
+test dangerous_missing_unknown_fields_never_default_to_authorized_actions ... FAILED
+test special_legacy_rules_are_disabled_not_reinterpreted_as_and_or_plain_globs ... FAILED
+test malformed_duplicate_oversized_or_encrypted_inputs_are_structurally_rejected ... FAILED
+
+failures:
+
+---- synthetic_ini_keeps_single_actions_or_patterns_and_directory_mode stdout ----
+
+thread 'synthetic_ini_keeps_single_actions_or_patterns_and_directory_mode' (34436) panicked at crates\hajimi-core\tests\legacy_import_tests.rs:9:5:
+assertion `left == right` failed
+  left: 0
+ right: 6
+
+---- conversion_warning_keeps_original_unknown_action_and_duplicate_case_is_rejected stdout ----
+
+thread 'conversion_warning_keeps_original_unknown_action_and_duplicate_case_is_rejected' (26816) panicked at crates\hajimi-core\tests\legacy_import_tests.rs:60:29:
+index out of bounds: the len is 0 but the index is 0
+note: run with `RUST_BACKTRACE=1` environment variable to display a backtrace
+
+---- dangerous_missing_unknown_fields_never_default_to_authorized_actions stdout ----
+
+thread 'dangerous_missing_unknown_fields_never_default_to_authorized_actions' (36748) panicked at crates\hajimi-core\tests\legacy_import_tests.rs:34:33:
+index out of bounds: the len is 0 but the index is 0
+
+---- special_legacy_rules_are_disabled_not_reinterpreted_as_and_or_plain_globs stdout ----
+
+thread 'special_legacy_rules_are_disabled_not_reinterpreted_as_and_or_plain_globs' (12292) panicked at crates\hajimi-core\tests\legacy_import_tests.rs:43:33:
+index out of bounds: the len is 0 but the index is 0
+
+---- malformed_duplicate_oversized_or_encrypted_inputs_are_structurally_rejected stdout ----
+
+thread 'malformed_duplicate_oversized_or_encrypted_inputs_are_structurally_rejected' (40792) panicked at crates\hajimi-core\tests\legacy_import_tests.rs:54:9:
+assertion failed: import_legacy_dropit_ini(&text).is_err()
+
+
+failures:
+    conversion_warning_keeps_original_unknown_action_and_duplicate_case_is_rejected
+    dangerous_missing_unknown_fields_never_default_to_authorized_actions
+    malformed_duplicate_oversized_or_encrypted_inputs_are_structurally_rejected
+    special_legacy_rules_are_disabled_not_reinterpreted_as_and_or_plain_globs
+    synthetic_ini_keeps_single_actions_or_patterns_and_directory_mode
+
+test result: FAILED. 0 passed; 5 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+error: test failed, to rerun pass `-p hajimi-core --test legacy_import_tests`
+     Running tests\planner_tests.rs (target\debug\build\hajimi-core/29c83115fd9941a8\out\planner_tests-29c83115fd9941a8.exe)
+
+running 12 tests
+test all_existing_conflict_policies_are_explicit_and_stable ... FAILED
+test copy_original_vs_created_and_skipped_copy_have_distinct_paths ... FAILED
+test rename_copy_move_updates_each_current_path ... FAILED
+test explicit_counter_date_and_missing_hash_no_implicit_fallback ... FAILED
+test risk_deselects_whole_chain_even_if_risky_step_would_be_omitted ... FAILED
+test unknown_action_preflight_is_not_ignore_even_when_unreachable ... FAILED
+test same_plan_collisions_never_discard_an_earlier_action ... FAILED
+test unknown_content_at_virtual_target_cannot_turn_none_into_a_match ... FAILED
+test continued_rules_rematch_current_name_and_original_content_observations ... FAILED
+test generated_archive_does_not_fake_known_content_and_extract_is_explicitly_refused ... FAILED
+test unsafe_paths_aliases_directories_and_ancestor_collisions_fail_closed ... FAILED
+test planning_is_read_only_even_if_virtual_target_has_other_bytes ... FAILED
+
+failures:
+
+---- all_existing_conflict_policies_are_explicit_and_stable stdout ----
+
+thread 'all_existing_conflict_policies_are_explicit_and_stable' (21176) panicked at crates\hajimi-core\tests\planner_tests.rs:83:63:
+index out of bounds: the len is 0 but the index is 0
+note: run with `RUST_BACKTRACE=1` environment variable to display a backtrace
+
+---- copy_original_vs_created_and_skipped_copy_have_distinct_paths stdout ----
+
+thread 'copy_original_vs_created_and_skipped_copy_have_distinct_paths' (12352) panicked at crates\hajimi-core\tests\planner_tests.rs:45:54:
+index out of bounds: the len is 0 but the index is 0
+
+---- rename_copy_move_updates_each_current_path stdout ----
+
+thread 'rename_copy_move_updates_each_current_path' (28384) panicked at crates\hajimi-core\tests\planner_tests.rs:34:29:
+index out of bounds: the len is 0 but the index is 0
+
+---- explicit_counter_date_and_missing_hash_no_implicit_fallback stdout ----
+
+thread 'explicit_counter_date_and_missing_hash_no_implicit_fallback' (18552) panicked at crates\hajimi-core\tests\planner_tests.rs:160:24:
+index out of bounds: the len is 0 but the index is 0
+
+---- risk_deselects_whole_chain_even_if_risky_step_would_be_omitted stdout ----
+
+thread 'risk_deselects_whole_chain_even_if_risky_step_would_be_omitted' (3176) panicked at crates\hajimi-core\tests\planner_tests.rs:113:22:
+index out of bounds: the len is 0 but the index is 0
+
+---- unknown_action_preflight_is_not_ignore_even_when_unreachable stdout ----
+
+thread 'unknown_action_preflight_is_not_ignore_even_when_unreachable' (2916) panicked at crates\hajimi-core\tests\planner_tests.rs:125:5:
+assertion `left == right` failed
+  left: None
+ right: Some("action.unsupported")
+
+---- same_plan_collisions_never_discard_an_earlier_action stdout ----
+
+thread 'same_plan_collisions_never_discard_an_earlier_action' (31564) panicked at crates\hajimi-core\tests\planner_tests.rs:99:28:
+index out of bounds: the len is 0 but the index is 0
+
+---- unknown_content_at_virtual_target_cannot_turn_none_into_a_match stdout ----
+
+thread 'unknown_content_at_virtual_target_cannot_turn_none_into_a_match' (37396) panicked at crates\hajimi-core\tests\planner_tests.rs:75:24:
+index out of bounds: the len is 0 but the index is 0
+
+---- continued_rules_rematch_current_name_and_original_content_observations stdout ----
+
+thread 'continued_rules_rematch_current_name_and_original_content_observations' (34944) panicked at crates\hajimi-core\tests\planner_tests.rs:64:24:
+index out of bounds: the len is 0 but the index is 0
+
+---- generated_archive_does_not_fake_known_content_and_extract_is_explicitly_refused stdout ----
+
+thread 'generated_archive_does_not_fake_known_content_and_extract_is_explicitly_refused' (32468) panicked at crates\hajimi-core\tests\planner_tests.rs:149:24:
+index out of bounds: the len is 0 but the index is 0
+
+---- unsafe_paths_aliases_directories_and_ancestor_collisions_fail_closed stdout ----
+
+thread 'unsafe_paths_aliases_directories_and_ancestor_collisions_fail_closed' (23688) panicked at crates\hajimi-core\tests\planner_tests.rs:132:34:
+index out of bounds: the len is 0 but the index is 0
+
+---- planning_is_read_only_even_if_virtual_target_has_other_bytes stdout ----
+
+thread 'planning_is_read_only_even_if_virtual_target_has_other_bytes' (35912) panicked at crates\hajimi-core\tests\planner_tests.rs:178:24:
+index out of bounds: the len is 0 but the index is 0
+
+
+failures:
+    all_existing_conflict_policies_are_explicit_and_stable
+    continued_rules_rematch_current_name_and_original_content_observations
+    copy_original_vs_created_and_skipped_copy_have_distinct_paths
+    explicit_counter_date_and_missing_hash_no_implicit_fallback
+    generated_archive_does_not_fake_known_content_and_extract_is_explicitly_refused
+    planning_is_read_only_even_if_virtual_target_has_other_bytes
+    rename_copy_move_updates_each_current_path
+    risk_deselects_whole_chain_even_if_risky_step_would_be_omitted
+    same_plan_collisions_never_discard_an_earlier_action
+    unknown_action_preflight_is_not_ignore_even_when_unreachable
+    unknown_content_at_virtual_target_cannot_turn_none_into_a_match
+    unsafe_paths_aliases_directories_and_ancestor_collisions_fail_closed
+
+test result: FAILED. 0 passed; 12 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+error: test failed, to rerun pass `-p hajimi-core --test planner_tests`
+error: 2 targets failed:
+    `-p hajimi-core --test legacy_import_tests`
+    `-p hajimi-core --test planner_tests`
+EXIT_CODE=101
+END=2026-12-13T05:21:03.7224390+08:00

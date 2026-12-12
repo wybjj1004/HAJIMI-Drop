@@ -1,0 +1,7 @@
+﻿START=2026-12-13T05:44:14.9300526+08:00
+COMMAND=recursive bilingual leaf-key/placeholder parity and emitted core-key coverage
+LEAF_KEYS=71
+EMITTED_KEYS=action.unsupported,evaluator.all_matched,evaluator.any_matched,evaluator.none_matched,evaluator.rule_invalid,legacy_import.invalid,legacy_import.review_required,legacy_template.modifier_unsupported,legacy_template.percent_escape_unverified,legacy_template.placeholder_unsupported,legacy_template.unclosed_placeholder,matcher.condition_unsupported,matcher.exif_tag_invalid,matcher.glob_invalid,matcher.hash_invalid,matcher.regex_invalid,planner.rejected,planner.review_required,profile.json_invalid,profile.schema_version_missing,profile.schema_version_unsupported,risk.deceptive_executable,risk.permanent_delete,risk.replace_existing,template.date_format_invalid,template.metadata_missing,template.nested_placeholder,template.path_invalid,template.placeholder_unknown,template.unclosed_placeholder,template.unexpected_closing_brace,template.value_sanitized
+Both locales agree; actual planner/import diagnostics parameter sets are asserted in Rust integration tests.
+EXIT_CODE=0
+END=2026-12-13T05:44:15.0867335+08:00

@@ -1,0 +1,16 @@
+﻿﻿
+[Target-C40179A9D7DAD484]
+Image=File_oneplus_filemanager.png
+SizeX=128
+SizeY=128
+Opacity=100
+
+[General-C40179A9D7DAD484]
+
+[解压缩文件]
+State=Enabled
+Rules=*.7z;*.bz2;*.gz;*.iso;*.rar;*.xz;*.z;*.zip
+Action=$4
+Destination=%ParentDir%
+
+

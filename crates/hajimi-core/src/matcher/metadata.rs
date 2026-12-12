@@ -13,6 +13,14 @@ use std::{
 
 const EXIF_LIMIT_BYTES: u64 = 16 * 1024 * 1024;
 
+/// Explicit source observations for virtual planning; None is unavailable, never a disk fallback.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct FileObservations {
+    pub sha256: Option<String>,
+    pub text: Option<String>,
+    pub exif: std::collections::BTreeMap<String, String>,
+}
+
 /// One candidate, one lifetime of observations; successes AND failures are cached separately.
 /// Recreate the context to observe changes. Construction does no IO; directories never read.
 /// Text is whole-file UTF-8 with no controls except tab/CR/LF, limited by caller bytes
@@ -25,6 +33,7 @@ const EXIF_LIMIT_BYTES: u64 = 16 * 1024 * 1024;
 /// binds the candidate path and must revalidate before execution; no OS locking is used.
 pub struct LazyFileContext<'a> {
     candidate: Candidate<'a>,
+    observations: Option<&'a FileObservations>,
     text_limit_bytes: u64,
     hash: OnceCell<Option<String>>,
     text: OnceCell<Option<String>>,
@@ -35,6 +44,7 @@ impl<'a> LazyFileContext<'a> {
     pub fn new(candidate: Candidate<'a>, text_limit_bytes: u64) -> Self {
         Self {
             candidate,
+            observations: None,
             text_limit_bytes,
             hash: OnceCell::new(),
             text: OnceCell::new(),
@@ -42,8 +52,20 @@ impl<'a> LazyFileContext<'a> {
         }
     }
 
+    /// No IO, including when an observation is missing. The path is only for matching.
+    pub fn from_observations(candidate: Candidate<'a>, observations: &'a FileObservations) -> Self {
+        let mut context = Self::new(candidate, 0);
+        context.observations = Some(observations);
+        context
+    }
+
     /// Lowercase 64-digit SHA-256, suitable for TemplateContext.hash. Fixed 64 KiB buffer.
     pub fn sha256(&self) -> Option<&str> {
+        if let Some(observations) = self.observations {
+            return (!self.candidate.is_dir)
+                .then_some(observations.sha256.as_deref())
+                .flatten();
+        }
         self.hash
             .get_or_init(|| {
                 let (mut file, before) = self.open()?;
@@ -67,6 +89,11 @@ impl<'a> LazyFileContext<'a> {
     }
 
     pub fn text(&self) -> Option<&str> {
+        if let Some(observations) = self.observations {
+            return (!self.candidate.is_dir)
+                .then_some(observations.text.as_deref())
+                .flatten();
+        }
         self.text
             .get_or_init(|| {
                 let bytes = self.read_bytes(self.text_limit_bytes)?;
@@ -87,6 +114,11 @@ impl<'a> LazyFileContext<'a> {
     /// Single ASCII values are strict UTF-8, without NUL terminator or display quotes;
     /// other values use kamadak-exif's display_value(), without appended units.
     pub fn exif_value(&self, tag: &str) -> Option<String> {
+        if let Some(observations) = self.observations {
+            return (!self.candidate.is_dir)
+                .then(|| observations.exif.get(tag).cloned())
+                .flatten();
+        }
         let tag = exif_tag(tag)?;
         let parsed = self
             .exif

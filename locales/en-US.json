@@ -69,6 +69,14 @@
     "none_matched": "All {condition_count} conditions evaluated false (empty None is true)",
     "rule_invalid": "Invalid enabled rule {rule_index}, condition {condition_index} ({condition_type}): {error_key}"
   },
+  "planner": {
+    "rejected": "Planning refused ({reason})",
+    "review_required": "The entire action chain requires review"
+  },
+  "legacy_import": {
+    "invalid": "Invalid or unsupported INI input ({reason})",
+    "review_required": "Imported association is disabled pending review ({reason})"
+  },
   "profile": {
     "schema_version_missing": "Profile schema version is missing",
     "schema_version_unsupported": "Unsupported profile schema version {actual}; expected {expected}",
@@ -85,7 +93,8 @@
   "risk": {
     "permanent_delete": "High Risk: Permanent delete cannot be undone",
     "deceptive_executable": "High Risk: Misleading double-extension executable",
-    "external_script": "High Risk: Runs external program or script"
+    "external_script": "High Risk: Runs external program or script",
+    "replace_existing": "High Risk: Replaces or trashes an existing target"
   },
   "undo": {
     "not_supported": "This action does not support in-app undo",

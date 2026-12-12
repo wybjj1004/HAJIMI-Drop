@@ -1,0 +1,7 @@
+﻿START=2026-12-13T05:32:21.8240026+08:00
+CWD=D:\Program_code\cloudflare_worker\HAJIMI-Drop
+COMMAND=cargo +stable clippy -p hajimi-core --all-targets -- -D warnings
+    Checking hajimi-core v0.1.0 (D:\Program_code\cloudflare_worker\HAJIMI-Drop\crates\hajimi-core)
+    Finished `dev` profile [unoptimized + debuginfo] target(s) in 1.23s
+EXIT_CODE=0
+END=2026-12-13T05:32:23.3838151+08:00

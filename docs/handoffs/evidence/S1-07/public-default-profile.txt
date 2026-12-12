@@ -1,0 +1,16 @@
+﻿﻿
+[Target-C40179A9D7DAD484]
+Image=App_app_drawer_alt.png
+SizeX=128
+SizeY=128
+Opacity=100
+
+[General-C40179A9D7DAD484]
+
+[打开文件]
+State=Enabled
+Rules=*
+Action=$5
+Destination=%DefaultProgram%
+
+

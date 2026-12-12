@@ -69,6 +69,14 @@
     "none_matched": "全部 {condition_count} 个条件均求值为假（空 None 为真）",
     "rule_invalid": "启用规则 {rule_index} 的条件 {condition_index}（{condition_type}）配置无效：{error_key}"
   },
+  "planner": {
+    "rejected": "拒绝生成此计划（{reason}）",
+    "review_required": "整个动作链需要审批"
+  },
+  "legacy_import": {
+    "invalid": "无效或不支持的 INI 输入（{reason}）",
+    "review_required": "导入关联已禁用，等待复核（{reason}）"
+  },
   "profile": {
     "schema_version_missing": "配置缺少格式版本号",
     "schema_version_unsupported": "不支持配置格式版本 {actual}；需要版本 {expected}",
@@ -85,7 +93,8 @@
   "risk": {
     "permanent_delete": "高危：永久删除不可恢复",
     "deceptive_executable": "高危：疑似伪装扩展名的可执行文件",
-    "external_script": "高危：执行外部程序或脚本"
+    "external_script": "高危：运行外部程序或脚本",
+    "replace_existing": "高危：覆盖现有目标或将其移至回收站"
   },
   "undo": {
     "not_supported": "该动作不支持应用内撤销",

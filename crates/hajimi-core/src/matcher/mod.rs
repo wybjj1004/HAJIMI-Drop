@@ -31,7 +31,7 @@ mod metadata;
 
 pub use basic::BasicMatcher;
 pub use evaluator::{Evaluation, Evaluator, RuleMatch};
-pub use metadata::{LazyFileContext, MetadataMatcher};
+pub use metadata::{FileObservations, LazyFileContext, MetadataMatcher};
 
 // Keep unknown metadata unknown through negation, including mixed basic/content rules.
 fn combine(mode: crate::FilterMode, values: impl Iterator<Item = Option<bool>>) -> bool {

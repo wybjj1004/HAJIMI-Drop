@@ -1,0 +1,41 @@
+﻿START=2026-12-13T05:35:00.5445910+08:00
+CWD=D:\Program_code\cloudflare_worker\HAJIMI-Drop
+COMMAND=cargo +stable test -p hajimi-core --test legacy_import_tests
+   Compiling hajimi-core v0.1.0 (D:\Program_code\cloudflare_worker\HAJIMI-Drop\crates\hajimi-core)
+    Finished `test` profile [unoptimized + debuginfo] target(s) in 1.22s
+     Running tests\legacy_import_tests.rs (target\debug\build\hajimi-core/0fa777e895f75163\out\legacy_import_tests-0fa777e895f75163.exe)
+
+running 5 tests
+test conversion_warning_keeps_original_unknown_action_and_duplicate_case_is_rejected ... ok
+test dangerous_missing_unknown_fields_never_default_to_authorized_actions ... ok
+test synthetic_ini_keeps_single_actions_or_patterns_and_directory_mode ... FAILED
+test special_legacy_rules_are_disabled_not_reinterpreted_as_and_or_plain_globs ... FAILED
+test malformed_duplicate_oversized_or_encrypted_inputs_are_structurally_rejected ... ok
+
+failures:
+
+---- synthetic_ini_keeps_single_actions_or_patterns_and_directory_mode stdout ----
+
+thread 'synthetic_ini_keeps_single_actions_or_patterns_and_directory_mode' (42628) panicked at crates\hajimi-core\tests\legacy_import_tests.rs:29:5:
+assertion `left == right` failed
+  left: All
+ right: Any
+note: run with `RUST_BACKTRACE=1` environment variable to display a backtrace
+
+---- special_legacy_rules_are_disabled_not_reinterpreted_as_and_or_plain_globs stdout ----
+
+thread 'special_legacy_rules_are_disabled_not_reinterpreted_as_and_or_plain_globs' (2548) panicked at crates\hajimi-core\tests\legacy_import_tests.rs:94:5:
+assertion `left == right` failed
+  left: All
+ right: Any
+
+
+failures:
+    special_legacy_rules_are_disabled_not_reinterpreted_as_and_or_plain_globs
+    synthetic_ini_keeps_single_actions_or_patterns_and_directory_mode
+
+test result: FAILED. 3 passed; 2 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.01s
+
+error: test failed, to rerun pass `-p hajimi-core --test legacy_import_tests`
+EXIT_CODE=101
+END=2026-12-13T05:35:02.3841167+08:00

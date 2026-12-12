@@ -1,0 +1,29 @@
+﻿START=2026-12-13T05:42:05.6816112+08:00
+CWD=D:\Program_code\cloudflare_worker\HAJIMI-Drop
+COMMAND=cargo +stable test -p hajimi-core --test legacy_import_tests observed_numeric_wire
+   Compiling hajimi-core v0.1.0 (D:\Program_code\cloudflare_worker\HAJIMI-Drop\crates\hajimi-core)
+    Finished `test` profile [unoptimized + debuginfo] target(s) in 0.68s
+     Running tests\legacy_import_tests.rs (target\debug\build\hajimi-core/0fa777e895f75163\out\legacy_import_tests-0fa777e895f75163.exe)
+
+running 1 test
+test observed_numeric_wire_actions_and_profile_metadata_are_not_fake_associations ... FAILED
+
+failures:
+
+---- observed_numeric_wire_actions_and_profile_metadata_are_not_fake_associations stdout ----
+
+thread 'observed_numeric_wire_actions_and_profile_metadata_are_not_fake_associations' (10076) panicked at crates\hajimi-core\tests\legacy_import_tests.rs:138:5:
+assertion `left == right` failed
+  left: 6
+ right: 4
+note: run with `RUST_BACKTRACE=1` environment variable to display a backtrace
+
+
+failures:
+    observed_numeric_wire_actions_and_profile_metadata_are_not_fake_associations
+
+test result: FAILED. 0 passed; 1 failed; 0 ignored; 0 measured; 5 filtered out; finished in 0.00s
+
+error: test failed, to rerun pass `-p hajimi-core --test legacy_import_tests`
+EXIT_CODE=101
+END=2026-12-13T05:42:06.9994900+08:00

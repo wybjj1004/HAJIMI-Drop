@@ -1,0 +1,29 @@
+﻿SEALED_AT=2026-12-13T05:48:07.8371557+08:00
+HEAD=8f51e6967619a48a7d9e1b41e0ab4d91c23c85bf
+BRANCH=stage/s1-core-engine
+GIT_WRITE_OPERATIONS=none
+PROTECTED_TRACKED_FILES=unchanged
+HASHED_FILES=49
+HASH_SECOND_PASS=identical
+ALL_REQUIRED_VERIFICATION_EXIT_CODES=0
+BACKGROUND_TASKS=none (tool confirmed 05:44:45; no subsequent async tasks)
+BUILD_TASKS=all exited
+SOURCE_DISK_ACTIONS=none
+NO_EDITS_AFTER_SEAL=true
+FINAL_STATE=IDLE; awaiting stage-master independent verification
+EXCLUDED_SELF_REFERENTIAL_FILES=file-hashes.sha256,exit-check.txt
+STATUS_BEGIN
+ M crates/hajimi-core/src/lib.rs
+ M crates/hajimi-core/src/matcher/metadata.rs
+ M crates/hajimi-core/src/matcher/mod.rs
+ M locales/en-US.json
+ M locales/zh-CN.json
+?? crates/hajimi-core/src/legacy_import.rs
+?? crates/hajimi-core/src/planner.rs
+?? crates/hajimi-core/tests/fixtures/
+?? crates/hajimi-core/tests/legacy_import_tests.rs
+?? crates/hajimi-core/tests/planner_tests.rs
+?? docs/handoffs/S1-07.md
+?? docs/handoffs/evidence/S1-07/
+STATUS_END
+EXIT_CODE=0
