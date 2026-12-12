@@ -1,0 +1,59 @@
+//! Verified move primitives. Filesystem authority is supplied by a fail-closed platform port.
+use crate::LocalizedMessage;
+use std::{collections::BTreeMap, fs::File, io, path::{Path, PathBuf}, time::SystemTime};
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum NodeKind { File, Directory, Unsupported }
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct NodeMetadata { pub identity: Vec<u8>, pub kind: NodeKind, pub size: u64, pub modified: SystemTime }
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Entry { pub metadata: NodeMetadata, pub sha256: Option<[u8;32]> }
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Manifest { pub entries: BTreeMap<PathBuf, Entry> }
+
+/// Platform authority, not a plain std::fs wrapper. All methods must reject symlinks,
+/// reparse points, unsupported objects, and linked/replaced ancestors without following them.
+/// Identity must uniquely bind a live object (including volume); size/mtime are real observations.
+/// Err from create_* MUST leave no unreported artifact. Successful creates are exclusive.
+/// open_read binds the expected object without following links. rename_noreplace MUST atomically
+/// reject an occupied destination on every OS, and protect/revalidate the complete manifest.
+/// remove_file_checked MUST verify identity, size, mtime and SHA256 under exclusion until unlink;
+/// remove_empty_dir_checked MUST bind identity and remove only an empty directory, never recurse.
+/// An adapter unable to enforce a contract must return Unsupported, never emulate check+act.
+/// The port belongs in the platform adapter; this module supplies no unsafe std fallback.
+pub trait FsPlatform {
+    fn inspect(&self, path:&Path)->io::Result<NodeMetadata>;
+    fn children(&self, path:&Path)->io::Result<Vec<PathBuf>>;
+    fn open_read(&self, path:&Path, expected:&NodeMetadata)->io::Result<File>;
+    fn create_file(&self, path:&Path)->io::Result<(File,NodeMetadata)>;
+    fn create_dir(&self, path:&Path)->io::Result<NodeMetadata>;
+    fn rename_noreplace(&self, from:&Path,to:&Path,expected:&Manifest)->io::Result<()>;
+    fn remove_file_checked(&self,path:&Path,expected:&Entry)->io::Result<()>;
+    fn remove_empty_dir_checked(&self,path:&Path,identity:&[u8])->io::Result<()>;
+}
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum FsErrorKind { Conflict, Unsupported, PermissionDenied, InvalidPath, Verification, SourceChanged, Cancelled, Io }
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct CleanupFailure { pub path:PathBuf, pub kind:FsErrorKind }
+#[derive(Debug, Clone, PartialEq)]
+pub struct FsError { pub kind:FsErrorKind, pub committed:bool, pub message:LocalizedMessage, pub cleanup_failures:Vec<CleanupFailure> }
+impl std::fmt::Display for FsError {fn fmt(&self,f:&mut std::fmt::Formatter<'_>)->std::fmt::Result{f.write_str(&self.message.key)}}
+impl std::error::Error for FsError {}
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum MoveMode { AtomicRename, CopyVerified }
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum MoveOutcome { Renamed, CopiedAndRemoved }
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Checkpoint { CopyChunk, BeforeVerify, BeforePublish, BeforeSourceRemove, BeforeEntryRemove }
+pub trait OperationControl {fn checkpoint(&mut self, point:Checkpoint,source:&Path,target:&Path)->Result<(),FsErrorKind>;}
+impl<F:FnMut(Checkpoint,&Path,&Path)->Result<(),FsErrorKind>> OperationControl for F {fn checkpoint(&mut self,p:Checkpoint,s:&Path,t:&Path)->Result<(),FsErrorKind>{self(p,s,t)}}
+pub struct NoCancellation;
+impl OperationControl for NoCancellation {fn checkpoint(&mut self,_:Checkpoint,_:&Path,_:&Path)->Result<(),FsErrorKind>{Ok(())}}
+pub struct OwnedArtifacts<'a> { platform:&'a dyn FsPlatform }
+impl<'a> OwnedArtifacts<'a> {
+    pub fn new(platform:&'a dyn FsPlatform)->Self{Self{platform}}
+    pub fn create_file(&mut self,path:&Path)->io::Result<File>{self.platform.create_file(path).map(|(f,_)|f)}
+    pub fn create_dir(&mut self,path:&Path)->io::Result<()>{self.platform.create_dir(path).map(|_|())}
+    pub fn cleanup(&mut self)->Vec<CleanupFailure>{Vec::new()}
+}
+pub fn move_path(_platform:&dyn FsPlatform,_source:&Path,_target:&Path,_mode:MoveMode,_control:&mut dyn OperationControl)->Result<MoveOutcome,FsError>{Ok(MoveOutcome::Renamed)}

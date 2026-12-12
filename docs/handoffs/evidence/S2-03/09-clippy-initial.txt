@@ -1,0 +1,9 @@
+cargo :     Checking hajimi-core v0.1.0 (D:\Program_code\cloudflare_worker\HAJIMI-Drop\crates\hajimi-core)
+At line:1 char:404
++ ... STEXITCODE; cargo clippy --workspace --all-targets -- -D warnings *>  ...
++                 ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+    + CategoryInfo          : NotSpecified: (    Checking ha...es\hajimi-core):String) [], RemoteException
+    + FullyQualifiedErrorId : NativeCommandError
+ 
+    Checking hajimi-platform v0.1.0 (D:\Program_code\cloudflare_worker\HAJIMI-Drop\crates\hajimi-platform)
+    Finished `dev` profile [unoptimized + debuginfo] target(s) in 1.92s

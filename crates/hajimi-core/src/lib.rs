@@ -1,6 +1,7 @@
-//! Pure cross-platform model and localized error contracts. No filesystem execution.
+//! Cross-platform core models, planning, and verified filesystem operation contracts.
 
 pub mod error;
+pub mod fs_ops;
 pub mod i18n;
 pub mod legacy_import;
 pub mod legacy_template;

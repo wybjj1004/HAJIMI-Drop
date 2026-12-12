@@ -1,0 +1,142 @@
+cargo :    Compiling hajimi-core v0.1.0 (D:\Program_code\cloudflare_worker\HAJIMI-Drop\crates\hajimi-core)
+At line:1 char:462
++ ... tub.rs.txt; cargo test -p hajimi-core --test fs_ops_tests *> docs/han ...
++                 ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+    + CategoryInfo          : NotSpecified: (   Compiling ha...es\hajimi-core):String) [], RemoteException
+    + FullyQualifiedErrorId : NativeCommandError
+ 
+    Finished `test` profile [unoptimized + debuginfo] target(s) in 2.47s
+     Running tests\fs_ops_tests.rs (target\debug\build\hajimi-core/9e663d30f0bb2447\out\fs_ops_tests-9e663d30f0bb2447.e
+xe)
+
+running 18 tests
+test errors_and_bilingual_keys_have_identical_parameters ... FAILED
+test cleanup_failure_is_reported_not_silently_discarded ... FAILED
+test atomic_rename_file_and_tree ... FAILED
+test permission_failure_at_publish_preserves_source ... FAILED
+test forced_copy_file_roundtrip_preserves_real_mtime ... FAILED
+test source_mutations_at_boundaries_preserve_source ... FAILED
+test cancellation_after_commit_preserves_both_copies ... FAILED
+test owned_directory_with_foreign_content_is_not_recursively_cleaned ... FAILED
+test target_appearing_at_publish_is_protected ... FAILED
+test copy_interruption_and_cancellation_clean_only_owned ... FAILED
+test occupied_targets_are_never_overwritten_or_cleaned ... FAILED
+test committed_delete_failure_keeps_verified_target ... FAILED
+test owned_guard_never_adopts_existing_paths ... ok
+test corrupted_copy_must_not_delete_source ... FAILED
+test same_and_nested_destination_fail_before_mutation ... FAILED
+test source_new_directory_content_is_never_recursively_removed ... FAILED
+test forced_copy_tree_verifies_each_file_and_empty_dirs ... FAILED
+test directory_mid_copy_failure_cleans_owned_entries ... FAILED
+
+failures:
+
+---- errors_and_bilingual_keys_have_identical_parameters stdout ----
+Error: "missing fs locale"
+
+---- cleanup_failure_is_reported_not_silently_discarded stdout ----
+
+thread 'cleanup_failure_is_reported_not_silently_discarded' (38000) panicked at crates\hajimi-core\tests\fs_ops_tests.rs:85:280:
+called `Result::unwrap_err()` on an `Ok` value: Renamed
+note: run with `RUST_BACKTRACE=1` environment variable to display a backtrace
+
+---- atomic_rename_file_and_tree stdout ----
+
+thread 'atomic_rename_file_and_tree' (15836) panicked at crates\hajimi-core\tests\fs_ops_tests.rs:71:226:
+assertion failed: !s.exists()
+
+---- permission_failure_at_publish_preserves_source stdout ----
+
+thread 'permission_failure_at_publish_preserves_source' (25864) panicked at crates\hajimi-core\tests\fs_ops_tests.rs:84:184:
+called `Result::unwrap_err()` on an `Ok` value: Renamed
+
+---- forced_copy_file_roundtrip_preserves_real_mtime stdout ----
+
+thread 'forced_copy_file_roundtrip_preserves_real_mtime' (30616) panicked at crates\hajimi-core\tests\fs_ops_tests.rs:70:216:
+assertion `left == right` failed
+  left: Renamed
+ right: CopiedAndRemoved
+
+---- source_mutations_at_boundaries_preserve_source stdout ----
+
+thread 'source_mutations_at_boundaries_preserve_source' (9652) panicked at crates\hajimi-core\tests\fs_ops_tests.rs:80:347:
+called `Result::unwrap_err()` on an `Ok` value: Renamed
+
+---- cancellation_after_commit_preserves_both_copies stdout ----
+
+thread 'cancellation_after_commit_preserves_both_copies' (39056) panicked at crates\hajimi-core\tests\fs_ops_tests.rs:86:263:
+called `Result::unwrap_err()` on an `Ok` value: Renamed
+
+---- owned_directory_with_foreign_content_is_not_recursively_cleaned stdout ----
+
+thread 'owned_directory_with_foreign_content_is_not_recursively_cleaned' (36032) panicked at crates\hajimi-core\tests\fs_ops_tests.rs:78:258:
+assertion `left == right` failed
+  left: 0
+ right: 1
+
+---- target_appearing_at_publish_is_protected stdout ----
+
+thread 'target_appearing_at_publish_is_protected' (26284) panicked at crates\hajimi-core\tests\fs_ops_tests.rs:82:302:
+called `Result::unwrap_err()` on an `Ok` value: Renamed
+
+---- copy_interruption_and_cancellation_clean_only_owned stdout ----
+
+thread 'copy_interruption_and_cancellation_clean_only_owned' (20720) panicked at crates\hajimi-core\tests\fs_ops_tests.rs:74:330:
+called `Result::unwrap_err()` on an `Ok` value: Renamed
+
+---- occupied_targets_are_never_overwritten_or_cleaned stdout ----
+
+thread 'occupied_targets_are_never_overwritten_or_cleaned' (42744) panicked at crates\hajimi-core\tests\fs_ops_tests.rs:73:291:
+called `Result::unwrap_err()` on an `Ok` value: Renamed
+
+---- committed_delete_failure_keeps_verified_target stdout ----
+
+thread 'committed_delete_failure_keeps_verified_target' (5028) panicked at crates\hajimi-core\tests\fs_ops_tests.rs:76:183:
+called `Result::unwrap_err()` on an `Ok` value: Renamed
+
+---- corrupted_copy_must_not_delete_source stdout ----
+
+thread 'corrupted_copy_must_not_delete_source' (42444) panicked at crates\hajimi-core\tests\fs_ops_tests.rs:75:262:
+called `Result::unwrap_err()` on an `Ok` value: Renamed
+
+---- same_and_nested_destination_fail_before_mutation stdout ----
+
+thread 'same_and_nested_destination_fail_before_mutation' (39472) panicked at crates\hajimi-core\tests\fs_ops_tests.rs:83:206:
+called `Result::unwrap_err()` on an `Ok` value: Renamed
+
+---- source_new_directory_content_is_never_recursively_removed stdout ----
+
+thread 'source_new_directory_content_is_never_recursively_removed' (35828) panicked at crates\hajimi-core\tests\fs_ops_tests.rs:81:331:
+called `Result::unwrap_err()` on an `Ok` value: Renamed
+
+---- forced_copy_tree_verifies_each_file_and_empty_dirs stdout ----
+Error: Os { code: 3, kind: NotFound, message: "系统找不到指定的路径。" }
+
+---- directory_mid_copy_failure_cleans_owned_entries stdout ----
+
+thread 'directory_mid_copy_failure_cleans_owned_entries' (9952) panicked at crates\hajimi-core\tests\fs_ops_tests.rs:77:273:
+called `Result::unwrap_err()` on an `Ok` value: Renamed
+
+
+failures:
+    atomic_rename_file_and_tree
+    cancellation_after_commit_preserves_both_copies
+    cleanup_failure_is_reported_not_silently_discarded
+    committed_delete_failure_keeps_verified_target
+    copy_interruption_and_cancellation_clean_only_owned
+    corrupted_copy_must_not_delete_source
+    directory_mid_copy_failure_cleans_owned_entries
+    errors_and_bilingual_keys_have_identical_parameters
+    forced_copy_file_roundtrip_preserves_real_mtime
+    forced_copy_tree_verifies_each_file_and_empty_dirs
+    occupied_targets_are_never_overwritten_or_cleaned
+    owned_directory_with_foreign_content_is_not_recursively_cleaned
+    permission_failure_at_publish_preserves_source
+    same_and_nested_destination_fail_before_mutation
+    source_mutations_at_boundaries_preserve_source
+    source_new_directory_content_is_never_recursively_removed
+    target_appearing_at_publish_is_protected
+
+test result: FAILED. 1 passed; 17 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.02s
+
+error: test failed, to rerun pass `-p hajimi-core --test fs_ops_tests`

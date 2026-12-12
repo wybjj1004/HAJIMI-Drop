@@ -99,6 +99,9 @@
     "external_script": "高危：运行外部程序或脚本",
     "replace_existing": "高危：覆盖现有目标或将其移至回收站"
   },
+  "fs": {
+    "operation_failed": "文件操作失败：{reason}；目标已提交：{committed}"
+  },
   "undo": {
     "not_supported": "该动作不支持应用内撤销",
     "source_occupied": "原路径已被占用，已跳过撤销",

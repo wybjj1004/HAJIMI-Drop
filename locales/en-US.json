@@ -99,6 +99,9 @@
     "external_script": "High Risk: Runs external program or script",
     "replace_existing": "High Risk: Replaces or trashes an existing target"
   },
+  "fs": {
+    "operation_failed": "File operation failed: {reason}; target committed: {committed}"
+  },
   "undo": {
     "not_supported": "This action does not support in-app undo",
     "source_occupied": "Original path is occupied; undo skipped",
