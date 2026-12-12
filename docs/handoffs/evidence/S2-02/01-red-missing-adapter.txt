@@ -1,0 +1,55 @@
+﻿COMMAND: cargo test -p hajimi-platform --test windows_platform_tests
+cargo.exe :     Updating crates.io index
+At line:1 char:540
++ ...  utf8 $log; & cargo test -p hajimi-platform --test windows_platform_t ...
++                 ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+    + CategoryInfo          : NotSpecified: (    Updating crates.io index:String) [], RemoteException
+    + FullyQualifiedErrorId : NativeCommandError
+ 
+     Locking 16 packages to highest compatible versions
+      Adding syn v2.0.119
+      Adding windows v0.58.0 (available: v0.101.0)
+      Adding windows-core v0.58.0
+      Adding windows-implement v0.58.0
+      Adding windows-interface v0.58.0
+      Adding windows-result v0.2.0
+      Adding windows-strings v0.1.0
+      Adding windows-targets v0.52.6
+      Adding windows_aarch64_gnullvm v0.52.6
+      Adding windows_aarch64_msvc v0.52.6
+      Adding windows_i686_gnu v0.52.6
+      Adding windows_i686_gnullvm v0.52.6
+      Adding windows_i686_msvc v0.52.6
+      Adding windows_x86_64_gnu v0.52.6
+      Adding windows_x86_64_gnullvm v0.52.6
+      Adding windows_x86_64_msvc v0.52.6
+ Downloading crates ...
+  Downloaded windows-implement v0.58.0
+  Downloaded windows-core v0.58.0
+  Downloaded windows-interface v0.58.0
+  Downloaded windows-targets v0.52.6
+  Downloaded windows-strings v0.1.0
+  Downloaded windows_x86_64_msvc v0.52.6
+  Downloaded windows-result v0.2.0
+   Compiling proc-macro2 v1.0.107
+   Compiling windows_x86_64_msvc v0.52.6
+   Compiling quote v1.0.47
+   Compiling windows-targets v0.52.6
+   Compiling windows-result v0.2.0
+   Compiling windows-strings v0.1.0
+   Compiling syn v2.0.119
+   Compiling windows-implement v0.58.0
+   Compiling windows-interface v0.58.0
+   Compiling windows-core v0.58.0
+   Compiling windows v0.58.0
+   Compiling hajimi-platform v0.1.0 (D:\Program_code\cloudflare_worker\HAJIMI-Drop\crates\hajimi-platform)
+error[E0432]: unresolved import `hajimi_platform::windows`
+ --> crates\hajimi-platform\tests\windows_platform_tests.rs:4:23
+  |
+4 | use hajimi_platform::{windows::WindowsPlatform, AutostartProvider, FileLockProbe, PlatformError, PlatformErrorKind,
+ PlatformOperation...
+  |                       ^^^^^^^ could not find `windows` in `hajimi_platform`
+
+For more information about this error, try `rustc --explain E0432`.
+error: could not compile `hajimi-platform` (test "windows_platform_tests") due to 1 previous error
+EXIT: 101

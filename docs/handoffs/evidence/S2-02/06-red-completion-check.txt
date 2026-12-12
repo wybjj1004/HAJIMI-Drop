@@ -1,0 +1,28 @@
+   Compiling hajimi-platform v0.1.0 (D:\Program_code\cloudflare_worker\HAJIMI-Drop\crates\hajimi-platform)
+error[E0425]: cannot find function `recycle_completion` in this scope
+   --> crates\hajimi-platform\src\windows.rs:457:20
+    |
+457 |         assert_eq!(recycle_completion(Ok(()), Ok(false)), Ok(()));
+    |                    ^^^^^^^^^^^^^^^^^^ not found in this scope
+
+error[E0425]: cannot find function `recycle_completion` in this scope
+   --> crates\hajimi-platform\src\windows.rs:458:20
+    |
+458 |         assert_eq!(recycle_completion(Ok(()), Ok(true)), Err(error(Op::Trash, Kind::Unavailable)));
+    |                    ^^^^^^^^^^^^^^^^^^ not found in this scope
+
+error[E0425]: cannot find function `recycle_completion` in this scope
+   --> crates\hajimi-platform\src\windows.rs:459:20
+    |
+459 | ...   assert_eq!(recycle_completion(Err(WinError::from_hresult(HRESULT::from_win32(5))), Ok(false)), Err(error(Op::Trash, Kind::Per...
+    |                  ^^^^^^^^^^^^^^^^^^ not found in this scope
+
+error[E0425]: cannot find function `recycle_completion` in this scope
+   --> crates\hajimi-platform\src\windows.rs:460:17
+    |
+460 |         assert!(recycle_completion(Ok(()), Err(WinError::from_hresult(HRESULT::from_win32(5)))).is_err());
+    |                 ^^^^^^^^^^^^^^^^^^ not found in this scope
+
+For more information about this error, try `rustc --explain E0425`.
+error: could not compile `hajimi-platform` (lib test) due to 4 previous errors
+EXIT: 101

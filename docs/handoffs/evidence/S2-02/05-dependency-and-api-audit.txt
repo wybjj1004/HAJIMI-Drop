@@ -1,0 +1,47 @@
+﻿COMMAND: cargo metadata --format-version 1 --locked
+EXIT: 0
+syn 2.0.119 license=MIT OR Apache-2.0 rust-version=1.71 repository=https://github.com/dtolnay/syn
+syn 3.0.10 license=MIT OR Apache-2.0 rust-version=1.71 repository=https://github.com/dtolnay/syn
+windows 0.58.0 license=MIT OR Apache-2.0 rust-version=1.70 repository=https://github.com/microsoft/windows-rs
+windows-core 0.58.0 license=MIT OR Apache-2.0 rust-version=1.70 repository=https://github.com/microsoft/windows-rs
+windows-implement 0.58.0 license=MIT OR Apache-2.0 rust-version=1.70 repository=https://github.com/microsoft/windows-rs
+windows-interface 0.58.0 license=MIT OR Apache-2.0 rust-version=1.70 repository=https://github.com/microsoft/windows-rs
+windows-result 0.2.0 license=MIT OR Apache-2.0 rust-version=1.60 repository=https://github.com/microsoft/windows-rs
+windows-strings 0.1.0 license=MIT OR Apache-2.0 rust-version=1.60 repository=https://github.com/microsoft/windows-rs
+windows-targets 0.52.6 license=MIT OR Apache-2.0 rust-version=1.56 repository=https://github.com/microsoft/windows-rs
+windows_aarch64_gnullvm 0.52.6 license=MIT OR Apache-2.0 rust-version=1.56 repository=https://github.com/microsoft/windows-rs
+windows_aarch64_msvc 0.52.6 license=MIT OR Apache-2.0 rust-version=1.56 repository=https://github.com/microsoft/windows-rs
+windows_i686_gnu 0.52.6 license=MIT OR Apache-2.0 rust-version=1.56 repository=https://github.com/microsoft/windows-rs
+windows_i686_gnullvm 0.52.6 license=MIT OR Apache-2.0 rust-version=1.56 repository=https://github.com/microsoft/windows-rs
+windows_i686_msvc 0.52.6 license=MIT OR Apache-2.0 rust-version=1.56 repository=https://github.com/microsoft/windows-rs
+windows_x86_64_gnu 0.52.6 license=MIT OR Apache-2.0 rust-version=1.56 repository=https://github.com/microsoft/windows-rs
+windows_x86_64_gnullvm 0.52.6 license=MIT OR Apache-2.0 rust-version=1.56 repository=https://github.com/microsoft/windows-rs
+windows_x86_64_msvc 0.52.6 license=MIT OR Apache-2.0 rust-version=1.56 repository=https://github.com/microsoft/windows-rs
+COMMAND: rustc --version; cargo --version; rustup toolchain list
+rustc 1.100.1 (20ddd0171 2026-11-25)
+cargo 1.100.1 (3acc79c0c 2026-11-05)
+stable-x86_64-pc-windows-msvc (active, default)
+HTTP 200 https://api.github.com/repos/microsoft/windows-rs
+archived=False disabled=False pushed_at=2026-12-12T22:26:15Z
+HTTP 200 https://learn.microsoft.com/en-us/windows/win32/api/winreg/nf-winreg-regopenkeytransactedw
+his article Opens the specified registry key and associates it with a transaction. Note that key names are not case sensitive. Syntax LSTATUS RegOpenKeyTransactedW( [in] HKEY hKey, [in, optional] LPCWSTR lpSubKey, [in] DWORD ulOptions, [in] REGSAM samDesired, [
+out] PHKEY phkResult, [in] HANDLE hTransaction, PVOID pExtendedParemeter ); Parameters [in] hKey A handle to an open registry key. This handle is returned by the RegCreateKeyEx , RegCreateKeyTransacted , RegOpenKeyEx , or RegO
+ RegCloseKey function after you have finished using the handle. [in] hTransaction A handle to an active transaction. This handle is returned by the CreateTransaction function. pExtendedParemeter This parameter is reserved and must be NULL . Return value If the 
+ted. If a non-transacted operation is performed on the key before the transaction is committed, the transaction is rolled back. After a transaction is committed or rolled back, you must re-open the key using the RegCreateKeyTransacted or RegOpenKeyTransacted fu
+nction with an active transaction handle to make additional operations transacted. For more information about transactions, see Kernel Transaction Manager . Note that subsequent operations on subkeys of this key a
+HTTP 200 https://learn.microsoft.com/en-us/windows/win32/api/ktmw32/nf-ktmw32-createtransaction
+ CreateTransaction function (ktmw32.h) - Win32 apps | Microsoft Learn (function () { try { var stored = localStorage.getItem('theme'); var theme = /^(light|dark|high-contrast)$/.test(stored) ? store
+page requires authorization. You can try changing directories . CreateTransaction function (ktmw32.h) Feedback Summarize this article for me In this article Creates a new transaction object. Syntax HANDLE CreateTransaction( [in, optional] LPSECURITY_ATTRIBUTES 
+lpTransactionAttributes, [in, optional] LPGUID UOW, [in, optional] DWORD CreateOptions, [in, optional] DWORD IsolationLevel, [in, optional] DWORD IsolationFlags, [in, optional] DWORD Timeout, [
+in, optional] LPWSTR Description ); Parameters [in, optional] lpTransactionAttributes A pointer to a SECURITY_ATTRIBUTES structure that determines whether the returned handle can be inherited by child processes. If this parameter is NULL , the handle cann
+the structure specifies a security descriptor for the new event. If lpTransactionAttributes is NULL , the object gets a default security descriptor. The access control lists (ACL) in the default security descriptor for a transaction come from the primary or imp
+HTTP 200 https://learn.microsoft.com/en-us/windows/win32/api/ktmw32/nf-ktmw32-committransaction
+ CommitTransaction function (ktmw32.h) - Win32 apps | Microsoft Learn (function () { try { var stored = localStorage.getItem('theme'); var theme = /^(light|dark|high-contrast)$/.test(stored) ? store
+page requires authorization. You can try changing directories . CommitTransaction function (ktmw32.h) Feedback Summarize this article for me In this article Requests that the specified transaction be committed. Syntax BOOL CommitTransaction( [in] HANDLE Transac
+tionHandle ); Parameters [in] TransactionHandle A handle to the transaction to be committed. This handle must have been opened with the TRANSACTION_COMMIT access right. For more information, see KTM Security and Access Rights . Return value If the functio
+ list identifies the possible error codes: Remarks You can commit any transaction handle that has been opened or created using the TRANSACTION_COMMIT permission; any application can commit a transaction, not just the creator. This function can only be called if
+ the transaction is still active, not prepared, pre-prepared, or rolled back. Requirements Requirement Value Minimum supported client Windows&nbsp;Vista Minimum supported server Windows Server&nbs
+HTTP 200 https://learn.microsoft.com/en-us/cpp/c-language/parsing-c-command-line-arguments
+ar are output as the last argument. A double quote mark preceded by a backslash ( \" ) is interpreted as a literal double quote mark ( " ). Backslashes are interpreted literally, unless they immediately precede a double quote mark. If an even number of backsl
+ashes is followed by a double quote mark, then one backslash ( \ ) is placed in the argv array for every pair of backslashes ( \\ ), and the double quote mark ( " ) is interpreted as a string delimiter. If an odd number of backslashes is fo
+llowed by a double quote mark, then one backslash ( \ ) is placed in the argv array for every pair of backslashes ( \\ ). The double quote mark is interpreted as an escape sequence by the remaining backslash, causing a literal do

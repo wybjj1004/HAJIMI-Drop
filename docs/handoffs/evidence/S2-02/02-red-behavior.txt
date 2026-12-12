@@ -1,0 +1,62 @@
+﻿COMMAND: cargo test -p hajimi-platform --test windows_platform_tests -- --nocapture
+cargo.exe :    Compiling hajimi-platform v0.1.0 (D:\Program_code\cloudflare_worker\HAJIMI-Drop\crates\hajimi-platform)
+At line:1 char:772
++ ...  utf8 $log; & cargo test -p hajimi-platform --test windows_platform_t ...
++                 ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+    + CategoryInfo          : NotSpecified: (   Compiling ha...ajimi-platform):String) [], RemoteException
+    + FullyQualifiedErrorId : NativeCommandError
+ 
+    Finished `test` profile [unoptimized + debuginfo] target(s) in 0.78s
+     Running tests\windows_platform_tests.rs (target\debug\build\hajimi-platform/735e805b7c18fb90\out\windows_platform_
+tests-735e805b7c18fb90.exe)
+
+running 9 tests
+Error: "missing validation"
+
+thread 'autostart_configuration_rejects_invalid_and_overlong_commands' (18348) panicked at crates\hajimi-platform\tests
+\windows_platform_tests.rs:137:59:
+assertion failed: WindowsPlatform::new(name, good, &[]).is_err()
+note: run with `RUST_BACKTRACE=1` environment variable to display a backtrace
+test credential_validation_errors_do_not_disclose_reference_or_payload ... FAILED
+Error: PlatformError { operation: AutostartWrite, kind: Unavailable }
+test autostart_configuration_rejects_invalid_and_overlong_commands ... FAILED
+Error: PlatformError { operation: SecretWrite, kind: Unavailable }
+test autostart_is_exact_owned_command_and_cleans_on_unwind ... FAILED
+test credentials_roundtrip_binary_empty_and_cleanup_even_on_unwind ... FAILED
+
+thread 'probe_errors_are_structured_and_missing_paths_are_not_created' (1388) panicked at crates\hajimi-platform\tests\
+windows_platform_tests.rs:60:64:
+assertion `left == right` failed
+  left: Unavailable
+ right: Io
+
+thread 'recycle_failure_preserves_locked_source_and_reports_missing_input' (36548) panicked at crates\hajimi-platform\t
+ests\windows_platform_tests.rs:82:90:
+assertion `left == right` failed
+  left: Err(PlatformError { operation: Trash, kind: Unavailable })
+ right: Err(PlatformError { operation: Trash, kind: InvalidInput })
+test probe_errors_are_structured_and_missing_paths_are_not_created ... FAILED
+Error: PlatformError { operation: Trash, kind: Unavailable }
+test recycle_own_unicode_file_and_nonempty_directory ... FAILED
+Error: PlatformError { operation: LockProbe, kind: Unavailable }
+test exclusive_probe_observes_contention_and_releases_without_mutation ... FAILED
+test recycle_failure_preserves_locked_source_and_reports_missing_input ... FAILED
+isolation: own synthetic foreign value preserved; guard removes only test fixture
+test autostart_refuses_foreign_values_without_overwriting_or_deleting ... ok
+
+failures:
+
+failures:
+    autostart_configuration_rejects_invalid_and_overlong_commands
+    autostart_is_exact_owned_command_and_cleans_on_unwind
+    credential_validation_errors_do_not_disclose_reference_or_payload
+    credentials_roundtrip_binary_empty_and_cleanup_even_on_unwind
+    exclusive_probe_observes_contention_and_releases_without_mutation
+    probe_errors_are_structured_and_missing_paths_are_not_created
+    recycle_failure_preserves_locked_source_and_reports_missing_input
+    recycle_own_unicode_file_and_nonempty_directory
+
+test result: FAILED. 1 passed; 8 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.01s
+
+error: test failed, to rerun pass `-p hajimi-platform --test windows_platform_tests`
+EXIT: 101

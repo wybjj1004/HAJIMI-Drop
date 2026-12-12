@@ -1,0 +1,42 @@
+﻿COMMAND: cargo test -p hajimi-platform --test windows_platform_tests -- --nocapture
+cargo.exe :    Compiling windows v0.58.0
+At line:1 char:556
++ ...  utf8 $log; & cargo test -p hajimi-platform --test windows_platform_t ...
++                 ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+    + CategoryInfo          : NotSpecified: (   Compiling windows v0.58.0:String) [], RemoteException
+    + FullyQualifiedErrorId : NativeCommandError
+ 
+   Compiling hajimi-platform v0.1.0 (D:\Program_code\cloudflare_worker\HAJIMI-Drop\crates\hajimi-platform)
+    Finished `test` profile [unoptimized + debuginfo] target(s) in 8.15s
+     Running tests\windows_platform_tests.rs (target\debug\build\hajimi-platform/e09305505e633c87\out\windows_platform_
+tests-e09305505e633c87.exe)
+
+running 9 tests
+test autostart_configuration_rejects_invalid_and_overlong_commands ... ok
+test probe_errors_are_structured_and_missing_paths_are_not_created ... ok
+isolation: exclusive=false; closed=true; content unchanged; handle released
+test credential_validation_errors_do_not_disclose_reference_or_payload ... ok
+test exclusive_probe_observes_contention_and_releases_without_mutation ... ok
+isolation: own synthetic foreign value preserved; guard removes only test fixture
+test autostart_refuses_foreign_values_without_overwriting_or_deleting ... ok
+
+thread 'autostart_is_exact_owned_command_and_cleans_on_unwind' (44016) panicked at crates\hajimi-platform\tests\windows
+_platform_tests.rs:122:175:
+intentional cleanup test
+note: run with `RUST_BACKTRACE=1` environment variable to display a backtrace
+isolation: unique HKCU Run value absent after success and intentional unwind
+test autostart_is_exact_owned_command_and_cleans_on_unwind ... ok
+
+thread 'credentials_roundtrip_binary_empty_and_cleanup_even_on_unwind' (44100) panicked at crates\hajimi-platform\tests
+\windows_platform_tests.rs:94:208:
+intentional cleanup test
+isolation: unique credential absent after success and intentional unwind
+test credentials_roundtrip_binary_empty_and_cleanup_even_on_unwind ... ok
+isolation: own file and directory recycled; no recycle-bin emptying
+test recycle_own_unicode_file_and_nonempty_directory ... ok
+isolation: failed recycle retained own source byte-for-byte
+test recycle_failure_preserves_locked_source_and_reports_missing_input ... ok
+
+test result: ok. 9 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 1.12s
+
+EXIT: 0

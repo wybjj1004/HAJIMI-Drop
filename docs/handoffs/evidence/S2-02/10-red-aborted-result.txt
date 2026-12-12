@@ -1,0 +1,25 @@
+   Compiling hajimi-platform v0.1.0 (D:\Program_code\cloudflare_worker\HAJIMI-Drop\crates\hajimi-platform)
+    Finished `test` profile [unoptimized + debuginfo] target(s) in 1.80s
+     Running unittests src\lib.rs (target\debug\build\hajimi-platform/6bf7aebf80f8b62a\out\hajimi_platform-6bf7aebf80f8b62a.exe)
+
+running 1 test
+test windows::tests::recycle_completion_requires_success_and_no_aborted_operations ... FAILED
+
+failures:
+
+---- windows::tests::recycle_completion_requires_success_and_no_aborted_operations stdout ----
+
+thread 'windows::tests::recycle_completion_requires_success_and_no_aborted_operations' (4892) panicked at crates\hajimi-platform\src\windows.rs:465:9:
+assertion `left == right` failed
+  left: Err(PlatformError { operation: Trash, kind: Unavailable })
+ right: Ok(())
+note: run with `RUST_BACKTRACE=1` environment variable to display a backtrace
+
+
+failures:
+    windows::tests::recycle_completion_requires_success_and_no_aborted_operations
+
+test result: FAILED. 0 passed; 1 failed; 0 ignored; 0 measured; 1 filtered out; finished in 0.00s
+
+error: test failed, to rerun pass `-p hajimi-platform --lib`
+EXIT: 101 (aborted condition inversion; restored immediately)

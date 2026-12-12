@@ -8,6 +8,8 @@ use std::fmt;
 use std::path::Path;
 
 pub mod mock;
+#[cfg(windows)]
+pub mod windows;
 
 /// Stable operation codes for localized diagnostics and fault injection.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
