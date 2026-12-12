@@ -1,0 +1,3 @@
+﻿COMMAND=cargo clippy --workspace --all-targets -- -D warnings
+    Finished `dev` profile [unoptimized + debuginfo] target(s) in 0.23s
+EXIT_CODE=0
