@@ -3,6 +3,7 @@
 pub mod error;
 pub mod i18n;
 pub mod model;
+pub mod template;
 
 pub use error::CoreError;
 pub use i18n::LocalizedMessage;
@@ -11,3 +12,4 @@ pub use model::{
     FileAttribute, FilterMode, MonitorMode, OnError, Profile, Rule, TargetKind, UnknownAction,
     SCHEMA_VERSION,
 };
+pub use template::{Template, TemplateContext, TemplateExpansion, TemplateMode};

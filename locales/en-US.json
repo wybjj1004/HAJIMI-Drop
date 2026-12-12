@@ -40,6 +40,16 @@
     "extract": "Extract",
     "unsupported": "Unsupported action: {action_type}; execution is blocked"
   },
+  "template": {
+    "placeholder_unknown": "Unknown template placeholder {placeholder} at byte {position}",
+    "unclosed_placeholder": "Unclosed template placeholder at byte {position}",
+    "nested_placeholder": "Nested template placeholder at byte {position}",
+    "unexpected_closing_brace": "Unexpected closing brace at byte {position}",
+    "date_format_invalid": "Invalid date format for {field}",
+    "metadata_missing": "Template metadata is missing: {field}",
+    "value_sanitized": "Unsafe template value was sanitized: {field}",
+    "path_invalid": "Invalid expanded template path ({reason})"
+  },
   "profile": {
     "schema_version_missing": "Profile schema version is missing",
     "schema_version_unsupported": "Unsupported profile schema version {actual}; expected {expected}",
