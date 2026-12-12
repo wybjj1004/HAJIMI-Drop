@@ -1,0 +1,63 @@
+﻿START=2026-12-13T05:01:30.8561847+08:00
+CWD=D:\Program_code\cloudflare_worker\HAJIMI-Drop
+RUSTUP_HOME=E:\hajimi-tools\rustup
+CARGO_HOME=E:\hajimi-tools\cargo
+PATH_PREFIX=E:\hajimi-tools\cargo\bin
+COMMAND=cargo +stable test -p hajimi-core --test evaluator_tests
+cargo :    Compiling hajimi-core v0.1.0 (D:\Program_code\cloudflare_worker\HAJIMI-Drop\crates\hajimi-core)
+At line:1 char:1
++ cargo +stable test -p hajimi-core --test evaluator_tests
++ ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+    + CategoryInfo          : NotSpecified: (   Compiling ha...es\hajimi-core):String) [], RemoteException
+    + FullyQualifiedErrorId : NativeCommandError
+ 
+    Finished `test` profile [unoptimized + debuginfo] target(s) in 1.11s
+     Running tests\evaluator_tests.rs (target\debug\build\hajimi-core/4e16c301ee804fc7\out\evaluator_tests-4e16c301ee80
+4fc7.exe)
+
+running 14 tests
+test source_order_first_hit_stops_and_new_session_restarts ... ok
+test continuation_matches_new_current_path_not_a_precomputed_original_queue ... ok
+test disabled_invalid_conditions_are_not_compiled_and_indices_remain_original ... ok
+test empty_profiles_disabled_profiles_empty_modes_and_targets_preserve_identities ... ok
+test explicit_continue_reaches_later_rules_until_next_stopping_hit ... ok
+test unavailable_metadata_is_never_inverted_into_a_hit ... FAILED
+test reasons_distinguish_all_none_and_only_actual_any_witness ... ok
+test emitted_reason_and_error_keys_have_exact_bilingual_parameters ... ok
+test every_enabled_rule_is_validated_before_matching_with_redacted_indexed_errors ... ok
+test configuration_and_failed_observations_require_explicit_refresh ... FAILED
+test text_limit_and_bad_exif_still_fail_closed_in_pipeline ... FAILED
+test successful_content_hash_and_exif_reasons_never_include_sensitive_values ... ok
+test repeated_rules_share_context_cache_and_new_context_refreshes_content ... ok
+test stopped_disabled_and_short_circuited_conditions_do_not_read_content ... ok
+
+failures:
+
+---- unavailable_metadata_is_never_inverted_into_a_hit stdout ----
+
+thread 'unavailable_metadata_is_never_inverted_into_a_hit' (3400) panicked at crates\hajimi-core\tests\evaluator_tests.rs:173:13:
+assertion failed: hits(&profile(vec![rule(mode, conditions)]), &context)?.is_empty()
+note: run with `RUST_BACKTRACE=1` environment variable to display a backtrace
+
+---- configuration_and_failed_observations_require_explicit_refresh stdout ----
+
+thread 'configuration_and_failed_observations_require_explicit_refresh' (41800) panicked at crates\hajimi-core\tests\evaluator_tests.rs:298:5:
+assertion failed: evaluator.start().next_match(&context).is_none()
+
+---- text_limit_and_bad_exif_still_fail_closed_in_pipeline stdout ----
+
+thread 'text_limit_and_bad_exif_still_fail_closed_in_pipeline' (37028) panicked at crates\hajimi-core\tests\evaluator_tests.rs:237:9:
+assertion failed: hits(&profile(vec![rule(mode, vec![text("abc")])]), &context)?.is_empty()
+
+
+failures:
+    configuration_and_failed_observations_require_explicit_refresh
+    text_limit_and_bad_exif_still_fail_closed_in_pipeline
+    unavailable_metadata_is_never_inverted_into_a_hit
+
+test result: FAILED. 11 passed; 3 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+error: test failed, to rerun pass `-p hajimi-core --test evaluator_tests`
+EXIT_CODE=101
+END=2026-12-13T05:01:32.1365247+08:00
+RESTORED_ORIGINAL_BYTES=True

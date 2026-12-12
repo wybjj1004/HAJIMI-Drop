@@ -1,0 +1,26 @@
+﻿START=2026-12-13T05:18:48.8924968+08:00
+CWD=D:\Program_code\cloudflare_worker\HAJIMI-Drop
+COMMAND=cargo +stable test -p hajimi-core --test planner_tests --test legacy_import_tests
+   Compiling hajimi-core v0.1.0 (D:\Program_code\cloudflare_worker\HAJIMI-Drop\crates\hajimi-core)
+error[E0432]: unresolved import `hajimi_core::import_legacy_dropit_ini`
+ --> crates\hajimi-core\tests\legacy_import_tests.rs:1:19
+  |
+1 | use hajimi_core::{import_legacy_dropit_ini, matcher::{BasicMatcher, Candidate}, ActionSpec, FilterMode, TargetKind};
+  |                   ^^^^^^^^^^^^^^^^^^^^^^^^ no `import_legacy_dropit_ini` in the root
+
+error[E0432]: unresolved imports `hajimi_core::matcher::FileObservations`, `hajimi_core::planner`
+ --> crates\hajimi-core\tests\planner_tests.rs:2:5
+  |
+2 |     matcher::FileObservations,
+  |     ^^^^^^^^^----------------
+  |              |
+  |              no `FileObservations` in `matcher`
+3 |     planner::{NamespaceEntry, PlanInput, PlanSource, Planner, SourceSnapshot, StepStatus},
+  |     ^^^^^^^ could not find `planner` in `hajimi_core`
+
+For more information about this error, try `rustc --explain E0432`.
+error: could not compile `hajimi-core` (test "legacy_import_tests") due to 1 previous error
+warning: build failed, waiting for other jobs to finish...
+error: could not compile `hajimi-core` (test "planner_tests") due to 1 previous error
+EXIT_CODE=101
+END=2026-12-13T05:18:49.5365211+08:00

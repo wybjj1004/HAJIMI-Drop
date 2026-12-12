@@ -1,0 +1,24 @@
+﻿COMPLETION=2026-12-13T05:08:09.8934523+08:00
+EXIT_CHECK_END=2026-12-13T05:08:10.1363252+08:00
+HEAD=932282d1e37c952c3b62d5af3290dd763c058be8
+BRANCH=stage/s1-core-engine
+COMMAND=scope allowlist + zero final verification exits + SHA256 manifest + immediate second per-file hash verification
+HASHED_FILE_COUNT=29
+SECOND_HASH_PASS=identical for every manifest file
+MANIFEST_SHA256=59240816ee109823353366c8f2bafd5482bdf5db8010a221fb1576731dd61646
+EXCLUSIONS=file-hashes.sha256 and exit-check.txt (self-reference avoidance)
+PROTECTED_TRACKED_FILES=unchanged (all tracked modifications within explicit allowlist; includes no shared .planning, prior handoffs/evidence, Cargo/model/basic changes)
+BACKGROUND_TASKS=no background tasks reported by manage_task list before seal; all builds and verification calls synchronous and exited
+NO_GIT_WRITES=no commit/branch/worktree/push/merge/tag performed
+FINAL_STATE=handoff sealed; no further file writes; exit IDLE for stage-master independent verification
+GIT_STATUS_BEGIN
+ M crates/hajimi-core/src/matcher/metadata.rs
+ M crates/hajimi-core/src/matcher/mod.rs
+ M locales/en-US.json
+ M locales/zh-CN.json
+?? crates/hajimi-core/src/matcher/evaluator.rs
+?? crates/hajimi-core/tests/evaluator_tests.rs
+?? docs/handoffs/S1-06.md
+?? docs/handoffs/evidence/S1-06/
+GIT_STATUS_END
+EXIT_CODE=0

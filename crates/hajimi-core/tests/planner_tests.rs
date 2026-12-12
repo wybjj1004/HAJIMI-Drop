@@ -1,0 +1,712 @@
+use hajimi_core::{
+    matcher::FileObservations,
+    planner::{NamespaceEntry, PlanInput, PlanSource, Planner, SourceSnapshot, StepStatus},
+    ActionSpec, Condition, ConflictPolicy, ContinueWith, OnError, Profile, Rule, TargetKind,
+};
+use serde_json::json;
+
+type TestResult = Result<(), Box<dyn std::error::Error>>;
+fn source(path: &str) -> PlanSource {
+    PlanSource {
+        snapshot: SourceSnapshot {
+            path: path.into(),
+            size: 3,
+            mtime_nanos: 1_000_000_001,
+            is_dir: false,
+        },
+        ..Default::default()
+    }
+}
+fn rule(actions: Vec<ActionSpec>) -> Rule {
+    Rule {
+        id: "r".into(),
+        name: "r".into(),
+        enabled: true,
+        target_kind: TargetKind::Both,
+        filter_mode: Default::default(),
+        conditions: vec![],
+        actions,
+        continue_matching: false,
+    }
+}
+fn rename(name: &str) -> ActionSpec {
+    ActionSpec::Rename {
+        template: name.into(),
+        conflict_policy: ConflictPolicy::RenameNew,
+        on_error: OnError::Stop,
+    }
+}
+fn copy(path: &str, branch: ContinueWith, policy: ConflictPolicy) -> ActionSpec {
+    ActionSpec::Copy {
+        destination: path.into(),
+        conflict_policy: policy,
+        continue_with: branch,
+        on_error: OnError::Stop,
+    }
+}
+fn input(rules: Vec<Rule>, sources: Vec<PlanSource>) -> PlanInput {
+    let mut profile = Profile::new("p", "p");
+    profile.rules = rules;
+    PlanInput {
+        profile,
+        sources,
+        existing: vec![],
+    }
+}
+#[test]
+fn rename_copy_move_updates_each_current_path() -> TestResult {
+    let data = input(
+        vec![rule(vec![
+            rename("b.txt"),
+            copy("/out/c.txt", ContinueWith::Copy, ConflictPolicy::RenameNew),
+            ActionSpec::Move {
+                destination: "/final/{filename}".into(),
+                conflict_policy: ConflictPolicy::RenameNew,
+                on_error: OnError::Stop,
+            },
+        ])],
+        vec![source("/in/a.txt")],
+    );
+    let plan = Planner::build_plan(&data)?;
+    let chain = &plan.chains[0];
+    assert_eq!(
+        chain
+            .steps
+            .iter()
+            .map(|s| s.from.as_str())
+            .collect::<Vec<_>>(),
+        ["/in/a.txt", "/in/b.txt", "/out/c.txt"]
+    );
+    assert_eq!(chain.steps[2].to.as_deref(), Some("/final/c.txt"));
+    assert_eq!(chain.source, data.sources[0].snapshot);
+    assert!(chain.default_selected && plan.requires_revalidation);
+    Ok(())
+}
+#[test]
+fn copy_original_vs_created_and_skipped_copy_have_distinct_paths() -> TestResult {
+    for (branch, expected) in [
+        (ContinueWith::Original, "/in/after.txt"),
+        (ContinueWith::Copy, "/out/after.txt"),
+    ] {
+        let data = input(
+            vec![rule(vec![
+                copy("/out/c.txt", branch, ConflictPolicy::RenameNew),
+                rename("after.txt"),
+            ])],
+            vec![source("/in/a.txt")],
+        );
+        assert_eq!(
+            Planner::build_plan(&data)?.chains[0].steps[1].to.as_deref(),
+            Some(expected)
+        );
+    }
+    let mut data = input(
+        vec![rule(vec![
+            copy("/out/c.txt", ContinueWith::Copy, ConflictPolicy::Skip),
+            rename("after.txt"),
+        ])],
+        vec![source("/in/a.txt")],
+    );
+    data.existing.push(NamespaceEntry {
+        path: "/out/c.txt".into(),
+        is_dir: false,
+    });
+    let p = Planner::build_plan(&data)?;
+    assert_eq!(p.chains[0].steps[0].status, StepStatus::Skipped);
+    assert_eq!(p.chains[0].steps[1].to.as_deref(), Some("/in/after.txt"));
+    Ok(())
+}
+#[test]
+fn continued_rules_rematch_current_name_and_original_content_observations() -> TestResult {
+    let mut first = rule(vec![rename("b.pdf")]);
+    first.continue_matching = true;
+    let mut stale = rule(vec![rename("WRONG")]);
+    stale.conditions = vec![Condition::Extension {
+        values: vec!["txt".into()],
+        case_sensitive: false,
+    }];
+    let mut next = rule(vec![rename("{hash}.pdf")]);
+    next.conditions = vec![
+        Condition::Extension {
+            values: vec!["pdf".into()],
+            case_sensitive: false,
+        },
+        Condition::TextContains {
+            value: "abc".into(),
+            case_sensitive: true,
+        },
+        Condition::HashSha256 {
+            value: "a".repeat(64),
+        },
+        Condition::Exif {
+            tag: "Make".into(),
+            value: "Camera".into(),
+        },
+    ];
+    let mut s = source("/in/a.txt");
+    s.content = FileObservations {
+        sha256: Some("a".repeat(64)),
+        text: Some("abc".into()),
+        exif: [("Make".into(), "Camera".into())].into(),
+    };
+    let p = Planner::build_plan(&input(vec![first, stale, next], vec![s]))?;
+    assert_eq!(p.chains[0].steps.len(), 2);
+    assert_eq!(p.chains[0].steps[1].rule_index, 2);
+    assert_eq!(
+        p.chains[0].steps[1].to,
+        Some(format!("/in/{}.pdf", "a".repeat(64)))
+    );
+    Ok(())
+}
+#[test]
+fn unknown_content_at_virtual_target_cannot_turn_none_into_a_match() -> TestResult {
+    let mut first = rule(vec![rename("b.pdf")]);
+    first.continue_matching = true;
+    let mut next = rule(vec![rename("WRONG")]);
+    next.filter_mode = hajimi_core::FilterMode::None;
+    next.conditions = vec![Condition::TextContains {
+        value: "missing".into(),
+        case_sensitive: true,
+    }];
+    let p = Planner::build_plan(&input(vec![first, next], vec![source("/in/a.txt")]))?;
+    assert_eq!(p.chains[0].steps.len(), 1);
+    Ok(())
+}
+#[test]
+fn all_existing_conflict_policies_are_explicit_and_stable() -> TestResult {
+    for policy in [
+        ConflictPolicy::Skip,
+        ConflictPolicy::RenameNew,
+        ConflictPolicy::Overwrite,
+        ConflictPolicy::TrashExisting,
+    ] {
+        let mut data = input(
+            vec![rule(vec![copy(
+                "/out/b.txt",
+                ContinueWith::Original,
+                policy,
+            )])],
+            vec![source("/in/a.txt")],
+        );
+        data.existing = vec![
+            NamespaceEntry {
+                path: "/out/b.txt".into(),
+                is_dir: false,
+            },
+            NamespaceEntry {
+                path: "/out/b (1).txt".into(),
+                is_dir: false,
+            },
+        ];
+        let p = Planner::build_plan(&data)?;
+        let c = &p.chains[0];
+        let s = &c.steps[0];
+        assert_eq!(s.conflict.as_ref().map(|x| x.policy), Some(policy));
+        match policy {
+            ConflictPolicy::Skip => assert_eq!(s.status, StepStatus::Skipped),
+            ConflictPolicy::RenameNew => assert_eq!(s.to.as_deref(), Some("/out/b (2).txt")),
+            _ => {
+                assert!(!c.default_selected);
+                assert!(!c.risks.is_empty());
+                assert_eq!(s.to.as_deref(), Some("/out/b.txt"));
+            }
+        }
+        assert_eq!(p, Planner::build_plan(&data)?);
+    }
+    Ok(())
+}
+#[test]
+fn same_plan_collisions_never_discard_an_earlier_action() -> TestResult {
+    for policy in [
+        ConflictPolicy::RenameNew,
+        ConflictPolicy::Overwrite,
+        ConflictPolicy::TrashExisting,
+        ConflictPolicy::Skip,
+    ] {
+        let data = input(
+            vec![rule(vec![copy(
+                "/out/same.txt",
+                ContinueWith::Original,
+                policy,
+            )])],
+            vec![source("/in/b.txt"), source("/in/a.txt")],
+        );
+        let p = Planner::build_plan(&data)?;
+        assert_eq!(p.chains[0].source.path, "/in/a.txt");
+        assert_eq!(p.chains[0].steps[0].status, StepStatus::Planned);
+        match policy {
+            ConflictPolicy::RenameNew => assert_eq!(
+                p.chains[1].steps[0].to.as_deref(),
+                Some("/out/same (1).txt")
+            ),
+            ConflictPolicy::Skip => assert_eq!(p.chains[1].steps[0].status, StepStatus::Skipped),
+            _ => assert!(matches!(
+                p.chains[1].steps[0].status,
+                StepStatus::Rejected(_)
+            )),
+        }
+    }
+    Ok(())
+}
+#[test]
+fn risk_deselects_whole_chain_even_if_risky_step_would_be_omitted() -> TestResult {
+    let data = input(
+        vec![rule(vec![
+            rename("safe.txt"),
+            ActionSpec::Delete {
+                permanent: true,
+                on_error: OnError::Stop,
+            },
+        ])],
+        vec![source("/in/a.txt")],
+    );
+    let p = Planner::build_plan(&data)?;
+    assert!(!p.chains[0].default_selected);
+    assert!(p.chains[0]
+        .risks
+        .iter()
+        .any(|m| m.key == "risk.permanent_delete"));
+    let p = Planner::build_plan(&input(
+        vec![rule(vec![rename("safe.txt")])],
+        vec![source("/in/invoice.pdf.exe")],
+    ))?;
+    assert!(!p.chains[0].default_selected);
+    let p = Planner::build_plan(&input(
+        vec![rule(vec![rename("invoice.pdf.exe")])],
+        vec![source("/in/a.txt")],
+    ))?;
+    assert!(!p.chains[0].default_selected);
+    Ok(())
+}
+#[test]
+fn unknown_action_preflight_is_not_ignore_even_when_unreachable() -> TestResult {
+    let unknown: ActionSpec =
+        serde_json::from_value(json!({"type":"execute_script","command":"never"}))?;
+    let data = input(vec![rule(vec![rename("ok")]), rule(vec![unknown])], vec![]);
+    assert_eq!(
+        Planner::build_plan(&data).err().map(|e| e.message.key),
+        Some("action.unsupported".into())
+    );
+    Ok(())
+}
+#[test]
+fn unsafe_paths_aliases_directories_and_ancestor_collisions_fail_closed() -> TestResult {
+    for target in [
+        "/in/a.txt",
+        "/in/../out/a.txt",
+        "relative/a.txt",
+        "/in/a.txt/child",
+        "/in",
+        "//server/share/a.txt",
+    ] {
+        let p = Planner::build_plan(&input(
+            vec![rule(vec![copy(
+                target,
+                ContinueWith::Copy,
+                ConflictPolicy::Overwrite,
+            )])],
+            vec![source("/in/a.txt")],
+        ))?;
+        assert!(
+            matches!(p.chains[0].steps[0].status, StepStatus::Rejected(_)),
+            "{target}"
+        );
+        assert!(!p.chains[0].default_selected);
+    }
+    let mut d = source("/in/dir");
+    d.snapshot.is_dir = true;
+    let p = Planner::build_plan(&input(vec![rule(vec![rename("dir2")])], vec![d]))?;
+    assert!(matches!(
+        p.chains[0].steps[0].status,
+        StepStatus::Rejected(_)
+    ));
+    let data = input(vec![], vec![source("C:/In/A.txt"), source("c:/in/a.txt")]);
+    assert!(Planner::build_plan(&data).is_err());
+    let mut data = input(
+        vec![rule(vec![copy(
+            "/out/a.txt",
+            ContinueWith::Original,
+            ConflictPolicy::Overwrite,
+        )])],
+        vec![source("/in/a.txt")],
+    );
+    data.existing.push(NamespaceEntry {
+        path: "/out".into(),
+        is_dir: false,
+    });
+    assert!(matches!(
+        Planner::build_plan(&data)?.chains[0].steps[0].status,
+        StepStatus::Rejected(_)
+    ));
+    Ok(())
+}
+#[test]
+fn generated_archive_does_not_fake_known_content_and_extract_is_explicitly_refused() -> TestResult {
+    let actions = vec![
+        ActionSpec::Compress {
+            destination: "/out/a.zip".into(),
+            format: hajimi_core::ArchiveFormat::Zip,
+            conflict_policy: ConflictPolicy::RenameNew,
+            on_error: OnError::Stop,
+        },
+        rename("after.txt"),
+    ];
+    let p = Planner::build_plan(&input(vec![rule(actions)], vec![source("/in/a.txt")]))?;
+    assert_eq!(p.chains[0].steps[1].from, "/in/a.txt");
+    let action = ActionSpec::Extract {
+        destination: "/out/extracted".into(),
+        conflict_policy: ConflictPolicy::RenameNew,
+        on_error: OnError::Stop,
+    };
+    let p = Planner::build_plan(&input(
+        vec![rule(vec![action, rename("WRONG")])],
+        vec![source("/in/a.zip")],
+    ))?;
+    assert_eq!(p.chains[0].steps.len(), 2);
+    assert!(matches!(
+        p.chains[0].steps[0].status,
+        StepStatus::Rejected(_)
+    ));
+    assert!(matches!(
+        p.chains[0].steps[1].status,
+        StepStatus::NotReached(_)
+    ));
+    Ok(())
+}
+#[test]
+fn explicit_counter_date_and_missing_hash_no_implicit_fallback() -> TestResult {
+    let mut s = source("/in/a.txt");
+    s.counter = Some(7);
+    let p = Planner::build_plan(&input(
+        vec![rule(vec![rename("{counter}-{modified:YYYY-MM-DD}.txt")])],
+        vec![s],
+    ))?;
+    assert_eq!(
+        p.chains[0].steps[0].to.as_deref(),
+        Some("/in/7-1970-01-01.txt")
+    );
+    let p = Planner::build_plan(&input(
+        vec![rule(vec![rename("{hash}.txt")])],
+        vec![source("/in/a.txt")],
+    ))?;
+    assert!(matches!(
+        p.chains[0].steps[0].status,
+        StepStatus::Rejected(_)
+    ));
+    Ok(())
+}
+#[test]
+fn planning_is_read_only_even_if_virtual_target_has_other_bytes() -> TestResult {
+    let root = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+        .parent()
+        .and_then(|p| p.parent())
+        .ok_or("workspace")?
+        .join("target/s1-07-readonly");
+    std::fs::create_dir_all(&root)?;
+    let original = root.join("a.txt");
+    let target = root.join("b.txt");
+    std::fs::write(&original, "abc")?;
+    std::fs::write(&target, "unrelated")?;
+    let before = std::fs::metadata(&original)?.modified()?;
+    let mut first = rule(vec![rename("b.txt")]);
+    first.continue_matching = true;
+    let mut next = rule(vec![rename("WRONG")]);
+    next.conditions = vec![Condition::TextContains {
+        value: "unrelated".into(),
+        case_sensitive: true,
+    }];
+    let path = original.to_str().ok_or("utf8")?;
+    let data = input(vec![first, next], vec![source(path)]);
+    let p = Planner::build_plan(&data)?;
+    assert_eq!(p.chains[0].steps.len(), 1);
+    assert_eq!(std::fs::read(&original)?, b"abc");
+    assert_eq!(std::fs::read(&target)?, b"unrelated");
+    assert_eq!(std::fs::metadata(&original)?.modified()?, before);
+    assert_eq!(p, Planner::build_plan(&data)?);
+    std::fs::remove_dir_all(root)?;
+    Ok(())
+}
+
+#[test]
+fn untrusted_observations_and_excessive_plan_work_are_rejected() {
+    let mut s = source("/in/a.txt");
+    s.content.sha256 = Some("not-a-sha256".into());
+    assert!(Planner::build_plan(&input(vec![], vec![s])).is_err());
+    let mut s = source("/in/a.txt");
+    s.content.text = Some("a\0b".into());
+    assert!(Planner::build_plan(&input(vec![], vec![s])).is_err());
+    let mut s = source("/in/a.txt");
+    s.content.text = Some("x".repeat(1_048_577));
+    assert!(Planner::build_plan(&input(vec![], vec![s])).is_err());
+    let sources = (0..100).map(|i| source(&format!("/in/{i}.txt"))).collect();
+    assert!(Planner::build_plan(&input(vec![rule(vec![rename("x"); 1000])], sources)).is_err());
+}
+#[test]
+fn on_error_skip_records_rejection_and_continues_without_updating_current() -> TestResult {
+    let mut bad = copy("relative", ContinueWith::Copy, ConflictPolicy::Skip);
+    if let ActionSpec::Copy { on_error, .. } = &mut bad {
+        *on_error = OnError::Skip;
+    }
+    let p = Planner::build_plan(&input(
+        vec![rule(vec![bad, rename("b.txt")])],
+        vec![source("/in/a.txt")],
+    ))?;
+    assert_eq!(p.chains[0].steps.len(), 2);
+    assert!(matches!(
+        p.chains[0].steps[0].status,
+        StepStatus::Rejected(_)
+    ));
+    assert_eq!(p.chains[0].steps[1].from, "/in/a.txt");
+    assert!(!p.chains[0].default_selected);
+    Ok(())
+}
+#[test]
+fn delete_ends_candidate_and_source_order_is_independent_of_enumeration() -> TestResult {
+    let r = rule(vec![
+        ActionSpec::Delete {
+            permanent: false,
+            on_error: OnError::Stop,
+        },
+        rename("WRONG"),
+    ]);
+    let a = input(
+        vec![r.clone()],
+        vec![source("/in/z.txt"), source("/in/a.txt")],
+    );
+    let b = input(vec![r], vec![source("/in/a.txt"), source("/in/z.txt")]);
+    let p = Planner::build_plan(&a)?;
+    assert_eq!(p, Planner::build_plan(&b)?);
+    assert!(p
+        .chains
+        .iter()
+        .all(|c| c.steps.len() == 2 && matches!(c.steps[1].status, StepStatus::NotReached(_))));
+    Ok(())
+}
+
+#[test]
+fn stopped_rule_keeps_unreached_actions_visible_instead_of_dropping_them() -> TestResult {
+    let data = input(
+        vec![rule(vec![
+            copy("relative", ContinueWith::Copy, ConflictPolicy::Skip),
+            rename("not-run.txt"),
+        ])],
+        vec![source("/in/a.txt")],
+    );
+    let p = Planner::build_plan(&data)?;
+    assert_eq!(p.chains[0].steps.len(), 2);
+    assert!(matches!(
+        p.chains[0].steps[1].status,
+        StepStatus::NotReached(_)
+    ));
+    assert_eq!(p.chains[0].steps[1].action_index, 1);
+    Ok(())
+}
+#[test]
+fn emitted_messages_have_exact_bilingual_parameter_contracts() -> TestResult {
+    use serde_json::Value;
+    let data = input(
+        vec![rule(vec![copy(
+            "relative",
+            ContinueWith::Original,
+            ConflictPolicy::Skip,
+        )])],
+        vec![source("/in/a.pdf.exe")],
+    );
+    let p = Planner::build_plan(&data)?;
+    let mut messages = p.chains[0].risks.clone();
+    if let StepStatus::Rejected(m) = &p.chains[0].steps[0].status {
+        messages.push(m.clone());
+    }
+    let result = hajimi_core::import_legacy_dropit_ini("[x]\nRules=*\nAction=Unknown")?;
+    messages.extend(result.warnings.into_iter().map(|w| w.message));
+    messages.push(
+        hajimi_core::import_legacy_dropit_ini("bad")
+            .err()
+            .ok_or("error")?
+            .message,
+    );
+    let re = regex::Regex::new(r"\{([^{}]+)\}")?;
+    for locale in [
+        include_str!("../../../locales/en-US.json"),
+        include_str!("../../../locales/zh-CN.json"),
+    ] {
+        let value: Value = serde_json::from_str(locale)?;
+        for m in &messages {
+            let text = m
+                .key
+                .split('.')
+                .try_fold(&value, |v, k| v.get(k))
+                .and_then(Value::as_str)
+                .ok_or_else(|| format!("missing {}", m.key))?;
+            let placeholders: std::collections::BTreeSet<_> =
+                re.captures_iter(text).map(|c| c[1].to_string()).collect();
+            assert_eq!(
+                placeholders,
+                m.params.keys().cloned().collect(),
+                "{}",
+                m.key
+            );
+        }
+    }
+    Ok(())
+}
+
+#[test]
+fn renamed_new_target_cannot_reuse_non_directory_parent_or_invalid_length() -> TestResult {
+    let mut data = input(
+        vec![rule(vec![copy(
+            "/out/b.txt",
+            ContinueWith::Original,
+            ConflictPolicy::RenameNew,
+        )])],
+        vec![source("/in/a.txt")],
+    );
+    data.existing = vec![
+        NamespaceEntry {
+            path: "/out/b.txt".into(),
+            is_dir: false,
+        },
+        NamespaceEntry {
+            path: "/out/b (1).txt/child".into(),
+            is_dir: false,
+        },
+    ];
+    assert_eq!(
+        Planner::build_plan(&data)?.chains[0].steps[0].to.as_deref(),
+        Some("/out/b (2).txt")
+    );
+    let target = format!("/out/{}.txt", "a".repeat(4087));
+    let mut data = input(
+        vec![rule(vec![copy(
+            &target,
+            ContinueWith::Original,
+            ConflictPolicy::RenameNew,
+        )])],
+        vec![source("/in/a.txt")],
+    );
+    data.existing.push(NamespaceEntry {
+        path: target,
+        is_dir: false,
+    });
+    assert!(matches!(
+        Planner::build_plan(&data)?.chains[0].steps[0].status,
+        StepStatus::Rejected(_)
+    ));
+    Ok(())
+}
+#[test]
+fn future_hidden_state_is_unknown_after_rename_and_copy_created() -> TestResult {
+    let mut first = rule(vec![rename("new.txt")]);
+    first.continue_matching = true;
+    let mut next = rule(vec![rename("WRONG")]);
+    next.conditions = vec![Condition::Attribute {
+        attribute: hajimi_core::FileAttribute::Hidden,
+        value: true,
+    }];
+    let mut s = source("/in/old.txt");
+    s.hidden = Some(true);
+    let p = Planner::build_plan(&input(vec![first, next], vec![s]))?;
+    assert_eq!(p.chains[0].steps.len(), 1);
+    Ok(())
+}
+
+#[test]
+fn optional_prior_chain_cannot_hide_an_existing_target_from_later_chains() -> TestResult {
+    let mut first = rule(vec![
+        copy(
+            "/out/occupied.txt",
+            ContinueWith::Copy,
+            ConflictPolicy::Overwrite,
+        ),
+        rename("elsewhere.txt"),
+    ]);
+    first.conditions = vec![Condition::NameGlob {
+        pattern: "a.txt".into(),
+        case_sensitive: true,
+    }];
+    let mut second = rule(vec![copy(
+        "/out/occupied.txt",
+        ContinueWith::Original,
+        ConflictPolicy::Overwrite,
+    )]);
+    second.conditions = vec![Condition::NameGlob {
+        pattern: "b.txt".into(),
+        case_sensitive: true,
+    }];
+    let mut data = input(
+        vec![first, second],
+        vec![source("/in/a.txt"), source("/in/b.txt")],
+    );
+    data.existing.push(NamespaceEntry {
+        path: "/out/occupied.txt".into(),
+        is_dir: false,
+    });
+    let p = Planner::build_plan(&data)?;
+    assert!(!p.chains[0].default_selected);
+    assert!(matches!(
+        p.chains[1].steps[0].status,
+        StepStatus::Rejected(_)
+    ));
+    assert!(!p.chains[1].default_selected);
+    Ok(())
+}
+
+#[test]
+fn namespace_order_and_conservative_case_identity_do_not_change_collision_results() -> TestResult {
+    let mut a = input(
+        vec![rule(vec![copy(
+            "C:/Out/B.txt",
+            ContinueWith::Original,
+            ConflictPolicy::RenameNew,
+        )])],
+        vec![source("C:/In/A.txt")],
+    );
+    a.existing = vec![
+        NamespaceEntry {
+            path: "c:/out/b.txt".into(),
+            is_dir: false,
+        },
+        NamespaceEntry {
+            path: "C:/OUT/B (1).txt".into(),
+            is_dir: false,
+        },
+        NamespaceEntry {
+            path: "C:/Out".into(),
+            is_dir: true,
+        },
+    ];
+    let mut b = a.clone();
+    b.existing.reverse();
+    let p = Planner::build_plan(&a)?;
+    assert_eq!(p, Planner::build_plan(&b)?);
+    assert_eq!(p.chains[0].steps[0].to.as_deref(), Some("C:/Out/B (2).txt"));
+    Ok(())
+}
+#[test]
+fn virtual_copy_metadata_is_not_inherited_as_observed_target_attributes() -> TestResult {
+    for branch in [ContinueWith::Original, ContinueWith::Copy] {
+        let mut first = rule(vec![copy(
+            "/out/new.txt",
+            branch,
+            ConflictPolicy::RenameNew,
+        )]);
+        first.continue_matching = true;
+        let mut next = rule(vec![rename("selected.txt")]);
+        next.conditions = vec![Condition::Attribute {
+            attribute: hajimi_core::FileAttribute::ReadOnly,
+            value: true,
+        }];
+        let mut s = source("/in/a.txt");
+        s.read_only = Some(true);
+        let p = Planner::build_plan(&input(vec![first, next], vec![s]))?;
+        assert_eq!(
+            p.chains[0].steps.len(),
+            if branch == ContinueWith::Original {
+                2
+            } else {
+                1
+            }
+        );
+    }
+    Ok(())
+}

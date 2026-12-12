@@ -1,0 +1,162 @@
+use hajimi_core::{
+    import_legacy_dropit_ini,
+    matcher::{BasicMatcher, Candidate},
+    ActionSpec, FilterMode, TargetKind,
+};
+type TestResult = Result<(), Box<dyn std::error::Error>>;
+fn candidate(path: &str, is_dir: bool) -> Candidate<'_> {
+    Candidate {
+        path,
+        is_dir,
+        size_bytes: 0,
+        created: None,
+        modified: None,
+        accessed: None,
+        read_only: None,
+        hidden: None,
+    }
+}
+#[test]
+fn synthetic_ini_keeps_single_actions_or_patterns_and_directory_mode() -> TestResult {
+    let result = import_legacy_dropit_ini(include_str!("fixtures/legacy-dropit-synthetic.ini"))?;
+    assert_eq!(result.profile.rules.len(), 8);
+    assert!(result.profile.rules.iter().all(|r| !r.enabled));
+    assert!(result
+        .profile
+        .rules
+        .iter()
+        .all(|r| r.actions.len() == 1 && !r.continue_matching));
+    let pictures = &result.profile.rules[0];
+    assert_eq!(pictures.filter_mode, FilterMode::Any);
+    let matcher = BasicMatcher::compile(pictures)?;
+    assert!(matcher.matches(&candidate("/a.jpg", false)));
+    assert!(matcher.matches(&candidate("/a.png", false)));
+    assert!(!matcher.matches(&candidate("/a.txt", false)));
+    assert!(
+        matches!(&pictures.actions[0], ActionSpec::Copy { destination, .. } if destination == "C:\\Sorted\\{modified:YYYY-MM-DD}/{filename}")
+    );
+    let folders = &result.profile.rules[1];
+    assert_eq!(folders.target_kind, TargetKind::Directory);
+    let matcher = BasicMatcher::compile(folders)?;
+    assert!(matcher.matches(&candidate("/MyDocs", true)));
+    assert!(!matcher.matches(&candidate("/MyDocs", false)));
+    assert!(
+        matches!(&result.profile.rules[2].actions[0], ActionSpec::Rename { template, .. } if template == "{name}_done.{ext}")
+    );
+    assert!(
+        !result.profile.rules[3].enabled
+            && !result.profile.rules[4].enabled
+            && !result.profile.rules[5].enabled
+    );
+    assert!(result
+        .warnings
+        .iter()
+        .any(|w| w.message.key == "legacy_template.placeholder_unsupported"));
+    // Wire schema/order/legacy ambiguity are not proven by a synthetic fixture: review is mandatory.
+    assert!(!result.warnings.is_empty());
+    Ok(())
+}
+#[test]
+fn dangerous_missing_unknown_fields_never_default_to_authorized_actions() -> TestResult {
+    for body in [
+        "Rules=*.txt\nAction=Delete",
+        "Rules=*.txt\nAction=Open With\nDestination=evil",
+        "Rules=*.txt\nAction=999\nDestination=x",
+        "Rules=*.txt",
+        "Action=Copy\nDestination=C:\\x",
+        "Rules=*.txt\nAction=Copy",
+        "Rules=*.txt\nAction=Move\nDestination=C:\\x\nOverwrite=True",
+        "Rules=*.txt\nAction=Copy\nDestination=C:\\x\nFilters=Size>10",
+    ] {
+        let r = import_legacy_dropit_ini(&format!("[x]\n{body}"))?;
+        assert!(!r.profile.rules[0].enabled, "{body}");
+        assert!(!r.warnings.is_empty());
+    }
+    Ok(())
+}
+#[test]
+fn special_legacy_rules_are_disabled_not_reinterpreted_as_and_or_plain_globs() -> TestResult {
+    for pattern in [
+        "#",
+        "##",
+        "*.jpg/sea*",
+        "*.txt;**Docs**",
+        "%FileExt%",
+        "regex:.*",
+        "a**b",
+        "*.txt;",
+        "*.txt||*.png",
+    ] {
+        let r = import_legacy_dropit_ini(&format!("[x]\nRules={pattern}\nAction=Ignore"))?;
+        assert!(!r.profile.rules[0].enabled, "{pattern}");
+        assert!(!r.warnings.is_empty());
+    }
+    let r = import_legacy_dropit_ini("[x]\nRules=*.txt|*.pdf\nAction=Ignore")?;
+    assert_eq!(r.profile.rules[0].filter_mode, FilterMode::Any);
+    assert_eq!(r.profile.rules[0].conditions.len(), 2);
+    Ok(())
+}
+#[test]
+fn malformed_duplicate_oversized_or_encrypted_inputs_are_structurally_rejected() {
+    for text in [
+        "garbage".to_owned(),
+        "[x\nRules=x".into(),
+        "[x]\nAction=Ignore\nAction=Delete".into(),
+        "[x]\nRules=x\n[x]\nRules=y".into(),
+        "[x]\na\0=b".into(),
+        "[x]\n=bad".into(),
+        "a".repeat(1_048_577),
+        format!("[x]\nRules={}\nAction=Ignore", "x".repeat(8193)),
+        (0..1025)
+            .map(|i| format!("[x{i}]\nRules=*\nAction=Ignore\n"))
+            .collect(),
+    ] {
+        assert!(import_legacy_dropit_ini(&text).is_err());
+    }
+}
+#[test]
+fn conversion_warning_keeps_original_unknown_action_and_duplicate_case_is_rejected() -> TestResult {
+    let r = import_legacy_dropit_ini(
+        "\u{feff}[x]\r\nRules=*.txt\r\nAction=Execute\r\nDestination=C:\\script.cmd\r\n",
+    )?;
+    assert!(!r.profile.rules[0].enabled);
+    assert!(r.profile.rules[0].actions[0].ensure_supported().is_err());
+    assert!(import_legacy_dropit_ini("[x]\nRules=*\nrules=*.exe\nAction=Ignore").is_err());
+    assert_eq!(
+        r,
+        import_legacy_dropit_ini(
+            "\u{feff}[x]\r\nRules=*.txt\r\nAction=Execute\r\nDestination=C:\\script.cmd\r\n"
+        )?
+    );
+    Ok(())
+}
+
+#[test]
+fn observed_numeric_wire_actions_and_profile_metadata_are_not_fake_associations() -> TestResult {
+    let ini = "[Target-C40179A9D7DAD484]\nImage=icon.png\nSizeX=128\n[General-C40179A9D7DAD484]\n[move]\nState=Enabled\nRules=*.txt;*.pdf\nAction=$0\nDestination=C:\\Docs\n[ignore]\nState=Disabled\nRules=*\nAction=$2\nDestination=-\n[extract]\nState=Enabled\nRules=*.zip\nAction=$4\nDestination=C:\\Unpack\n[rename]\nState=Enabled\nRules=*.jpg\nAction=$7\nDestination=%FileName%_new.%FileExt%";
+    let r = import_legacy_dropit_ini(ini)?;
+    assert_eq!(r.profile.rules.len(), 4);
+    assert!(r.profile.rules.iter().all(|r| !r.enabled));
+    assert!(
+        matches!(&r.profile.rules[0].actions[0], ActionSpec::Move { destination, .. } if destination == "C:\\Docs/{filename}")
+    );
+    assert!(matches!(
+        r.profile.rules[1].actions[0],
+        ActionSpec::Ignore { .. }
+    ));
+    assert!(matches!(
+        r.profile.rules[2].actions[0],
+        ActionSpec::Extract { .. }
+    ));
+    assert!(matches!(
+        r.profile.rules[3].actions[0],
+        ActionSpec::Rename { .. }
+    ));
+    assert!(r.warnings.iter().any(|w| w
+        .message
+        .params
+        .get("reason")
+        .and_then(serde_json::Value::as_str)
+        == Some("profile_metadata_not_imported")));
+    Ok(())
+}

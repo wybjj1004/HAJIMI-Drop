@@ -1,0 +1,7 @@
+﻿START=2026-12-13T05:04:48.8435497+08:00
+COMMAND=recursive bilingual leaf-key/placeholder parity, emitted matcher/evaluator key coverage and Rust emission parameter integration test
+LEAF_KEYS=66
+EMITTED_KEYS=evaluator.all_matched,evaluator.any_matched,evaluator.none_matched,evaluator.rule_invalid,matcher.condition_unsupported,matcher.exif_tag_invalid,matcher.glob_invalid,matcher.hash_invalid,matcher.regex_invalid
+All keys and placeholder sets agree. Actual evaluator reason/error parameter sets asserted by evaluator_tests.
+EXIT_CODE=0
+END=2026-12-13T05:04:50.5539632+08:00

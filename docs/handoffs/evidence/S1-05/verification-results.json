@@ -1,0 +1,37 @@
+﻿[
+    {
+        "name":  "toolchain-final",
+        "command":  "rustup show active-toolchain; rustc -Vv; cargo -V",
+        "exit_code":  0
+    },
+    {
+        "name":  "tests-final",
+        "command":  "cargo test -p hajimi-core",
+        "exit_code":  0
+    },
+    {
+        "name":  "clippy-final",
+        "command":  "cargo clippy -p hajimi-core --all-targets -- -D warnings",
+        "exit_code":  0
+    },
+    {
+        "name":  "fmt-final",
+        "command":  "cargo fmt --check",
+        "exit_code":  0
+    },
+    {
+        "name":  "dependencies-final",
+        "command":  "cargo tree -p hajimi-core",
+        "exit_code":  0
+    },
+    {
+        "name":  "diff-final",
+        "command":  "git diff --check -- Cargo.lock crates locales",
+        "exit_code":  0
+    },
+    {
+        "name":  "locales-final",
+        "command":  "recursive locale parity and matcher key coverage",
+        "exit_code":  0
+    }
+]

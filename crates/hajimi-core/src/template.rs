@@ -1,0 +1,361 @@
+//! Deterministic templates: `{{` / `}}` escape braces; backslashes are path separators.
+//! Dates accept YYYY, MM, DD, HH, mm, ss and `-_. `, not strftime.
+use crate::{CoreError, LocalizedMessage};
+use chrono::NaiveDateTime;
+use serde_json::{json, Value};
+
+/// Rename produces exactly one portable component. Destination preserves trusted path structure.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum TemplateMode {
+    Rename,
+    Destination,
+}
+
+/// All values are caller-supplied. No clock, filesystem, hash calculation or counter mutation.
+/// `filename` and `parent` are leaf names, not paths. Dates have caller-defined timezone semantics.
+#[derive(Debug, Default, Clone)]
+pub struct TemplateContext<'a> {
+    pub filename: &'a str,
+    pub parent: Option<&'a str>,
+    pub date: Option<NaiveDateTime>,
+    pub created: Option<NaiveDateTime>,
+    pub modified: Option<NaiveDateTime>,
+    pub counter: Option<u64>,
+    pub hash: Option<&'a str>,
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct TemplateExpansion {
+    pub value: String,
+    /// One warning per changed interpolation, in template order; no raw values are disclosed.
+    pub warnings: Vec<LocalizedMessage>,
+}
+
+#[derive(Debug, Clone)]
+enum Part {
+    Literal(String),
+    Field(String),
+    Date { field: String, format: String },
+}
+
+/// Parsed once, reusable with different contexts and action modes.
+#[derive(Debug, Clone)]
+pub struct Template {
+    parts: Vec<Part>,
+}
+
+impl Template {
+    /// Syntax errors report UTF-8 byte offsets. Path validation happens in `expand`.
+    pub fn parse(input: &str) -> Result<Self, CoreError> {
+        let mut parts = Vec::new();
+        let mut literal = String::new();
+        let mut chars = input.char_indices().peekable();
+        while let Some((position, ch)) = chars.next() {
+            if matches!(ch, '{' | '}') && chars.peek().map(|(_, c)| *c) == Some(ch) {
+                chars.next();
+                literal.push(ch);
+            } else if ch == '{' {
+                if !literal.is_empty() {
+                    parts.push(Part::Literal(std::mem::take(&mut literal)));
+                }
+                let mut end = None;
+                for (offset, next) in chars.by_ref() {
+                    if next == '{' {
+                        return Err(message(
+                            "template.nested_placeholder",
+                            "position",
+                            json!(offset),
+                        )
+                        .into());
+                    }
+                    if next == '}' {
+                        end = Some(offset);
+                        break;
+                    }
+                }
+                let end = end.ok_or_else(|| {
+                    CoreError::from(message(
+                        "template.unclosed_placeholder",
+                        "position",
+                        json!(position),
+                    ))
+                })?;
+                let field = &input[position + 1..end];
+                let (kind, format) = field.split_once(':').unwrap_or((field, ""));
+                if matches!(kind, "date" | "created" | "modified") {
+                    parts.push(Part::Date {
+                        field: kind.into(),
+                        format: date_format(kind, format)?,
+                    });
+                } else if matches!(
+                    field,
+                    "name" | "ext" | "filename" | "parent" | "counter" | "hash"
+                ) {
+                    parts.push(Part::Field(field.into()));
+                } else {
+                    let mut error =
+                        message("template.placeholder_unknown", "position", json!(position));
+                    error.params.insert("placeholder".into(), json!(field));
+                    return Err(error.into());
+                }
+            } else if ch == '}' {
+                return Err(message(
+                    "template.unexpected_closing_brace",
+                    "position",
+                    json!(position),
+                )
+                .into());
+            } else {
+                literal.push(ch);
+            }
+        }
+        if !literal.is_empty() {
+            parts.push(Part::Literal(literal));
+        }
+        Ok(Self { parts })
+    }
+
+    pub fn expand(
+        &self,
+        context: &TemplateContext<'_>,
+        mode: TemplateMode,
+    ) -> Result<TemplateExpansion, CoreError> {
+        let mut result = TemplateExpansion {
+            value: String::new(),
+            warnings: Vec::new(),
+        };
+        let mut component_start = 0;
+        let mut component_has_field = false;
+        for part in &self.parts {
+            let (field, raw) = match part {
+                Part::Literal(text) => {
+                    for ch in text.chars() {
+                        if separator(ch) {
+                            if component_has_field && result.value.len() == component_start {
+                                return Err(path_error("empty_interpolation_component"));
+                            }
+                            result.value.push(ch);
+                            component_start = result.value.len();
+                            component_has_field = false;
+                        } else {
+                            result.value.push(ch);
+                        }
+                    }
+                    continue;
+                }
+                Part::Field(field) => (field.as_str(), field_value(context, field)?),
+                Part::Date { field, format } => {
+                    let date = match field.as_str() {
+                        "date" => context.date,
+                        "created" => context.created,
+                        _ => context.modified,
+                    }
+                    .ok_or_else(|| missing(field))?;
+                    let mut text = String::new();
+                    // Never use Display::to_string on fallible date formats (it can panic).
+                    date.format(format)
+                        .write_to(&mut text)
+                        .map_err(|_| date_error(field))?;
+                    (field.as_str(), text)
+                }
+            };
+            component_has_field = true;
+            let cleaned = sanitize(&raw, field == "ext");
+            if cleaned != raw {
+                result
+                    .warnings
+                    .push(message("template.value_sanitized", "field", json!(field)));
+            }
+            result.value.push_str(&cleaned);
+        }
+        if component_has_field && result.value.len() == component_start {
+            return Err(path_error("empty_interpolation_component"));
+        }
+        let trusted_drive =
+            matches!(self.parts.first(), Some(Part::Literal(text)) if drive_absolute(text));
+        validate_path(&result.value, mode, trusted_drive)?;
+        Ok(result)
+    }
+}
+
+fn message(key: &str, param: &str, value: Value) -> LocalizedMessage {
+    let mut message = LocalizedMessage::new(key);
+    message.params.insert(param.into(), value);
+    message
+}
+
+fn missing(field: &str) -> CoreError {
+    message("template.metadata_missing", "field", json!(field)).into()
+}
+
+fn date_error(field: &str) -> CoreError {
+    message("template.date_format_invalid", "field", json!(field)).into()
+}
+
+fn date_format(field: &str, input: &str) -> Result<String, CoreError> {
+    let mut rest = input;
+    let mut format = String::new();
+    let mut has_token = false;
+    while !rest.is_empty() {
+        if let Some((token, spec)) = [
+            ("YYYY", "%Y"),
+            ("MM", "%m"),
+            ("DD", "%d"),
+            ("HH", "%H"),
+            ("mm", "%M"),
+            ("ss", "%S"),
+        ]
+        .into_iter()
+        .find(|(token, _)| rest.starts_with(token))
+        {
+            format.push_str(spec);
+            rest = &rest[token.len()..];
+            has_token = true;
+        } else if let Some(ch) = rest.chars().next().filter(|ch| "-_. ".contains(*ch)) {
+            format.push(ch);
+            rest = &rest[ch.len_utf8()..];
+        } else {
+            return Err(date_error(field));
+        }
+    }
+    if !has_token {
+        return Err(date_error(field));
+    }
+    Ok(format)
+}
+
+fn field_value(context: &TemplateContext<'_>, field: &str) -> Result<String, CoreError> {
+    let value = match field {
+        "name" | "ext" | "filename" => {
+            if context.filename.is_empty() {
+                return Err(missing("filename"));
+            }
+            let split = context
+                .filename
+                .rsplit_once('.')
+                .filter(|(stem, _)| !stem.is_empty());
+            match field {
+                "name" => split.map_or(context.filename, |(stem, _)| stem),
+                "ext" => split.map_or("", |(_, ext)| ext),
+                _ => context.filename,
+            }
+        }
+        "parent" => context.parent.ok_or_else(|| missing(field))?,
+        "hash" => context.hash.ok_or_else(|| missing(field))?,
+        "counter" => {
+            return context
+                .counter
+                .map(|counter| counter.to_string())
+                .ok_or_else(|| missing(field))
+        }
+        _ => return Err(missing(field)),
+    };
+    Ok(value.to_owned())
+}
+
+fn illegal(ch: char) -> bool {
+    ch.is_control() || "<>:\"/\\|?*".contains(ch)
+}
+
+fn reserved(component: &str) -> bool {
+    let stem = component
+        .split('.')
+        .next()
+        .unwrap_or_default()
+        .trim_end_matches(' ')
+        .to_uppercase();
+    matches!(
+        stem.as_str(),
+        "CON" | "PRN" | "AUX" | "NUL" | "CONIN$" | "CONOUT$"
+    ) || ["COM", "LPT"].iter().any(|prefix| {
+        stem.strip_prefix(prefix).is_some_and(|suffix| {
+            matches!(
+                suffix,
+                "1" | "2" | "3" | "4" | "5" | "6" | "7" | "8" | "9" | "¹" | "²" | "³"
+            )
+        })
+    })
+}
+
+fn sanitize(raw: &str, allow_empty: bool) -> String {
+    if raw.is_empty() && allow_empty {
+        return String::new();
+    }
+    let replaced: String = raw
+        .chars()
+        .map(|ch| if illegal(ch) { '_' } else { ch })
+        .collect();
+    let trimmed = replaced.trim_end_matches(['.', ' ']);
+    if trimmed.is_empty() {
+        return "_".into();
+    }
+    if reserved(trimmed) {
+        return format!("_{trimmed}");
+    }
+    trimmed.to_owned()
+}
+
+fn separator(ch: char) -> bool {
+    matches!(ch, '/' | '\\')
+}
+
+fn drive_absolute(path: &str) -> bool {
+    let bytes = path.as_bytes();
+    bytes.len() >= 3
+        && bytes[0].is_ascii_alphabetic()
+        && bytes[1] == b':'
+        && matches!(bytes[2], b'/' | b'\\')
+}
+
+fn path_error(reason: &str) -> CoreError {
+    message("template.path_invalid", "reason", json!(reason)).into()
+}
+
+fn validate_component(component: &str) -> Result<(), CoreError> {
+    if matches!(component, "." | "..") {
+        return Err(path_error("traversal"));
+    }
+    if component.is_empty() {
+        return Err(path_error("empty"));
+    }
+    if component.chars().any(illegal) {
+        return Err(path_error("illegal_character"));
+    }
+    if component.ends_with(['.', ' ']) {
+        return Err(path_error("trailing_dot_or_space"));
+    }
+    if reserved(component) {
+        return Err(path_error("reserved_name"));
+    }
+    Ok(())
+}
+
+fn validate_path(path: &str, mode: TemplateMode, trusted_drive: bool) -> Result<(), CoreError> {
+    if path.is_empty() {
+        return Err(path_error("empty"));
+    }
+    if mode == TemplateMode::Rename {
+        return validate_component(path);
+    }
+    let rest = if drive_absolute(path) {
+        if !trusted_drive {
+            return Err(path_error("untrusted_drive"));
+        }
+        &path[3..]
+    } else {
+        path
+    };
+    let components: Vec<_> = rest.split(separator).filter(|s| !s.is_empty()).collect();
+    if path.starts_with("\\\\") || path.starts_with("//") {
+        if components.len() < 2 {
+            return Err(path_error("unc_incomplete"));
+        }
+        if matches!(components[0], "." | "?") {
+            return Err(path_error("device_path"));
+        }
+    }
+    for component in components {
+        validate_component(component)?;
+    }
+    Ok(())
+}

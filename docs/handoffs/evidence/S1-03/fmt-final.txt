@@ -1,0 +1,4 @@
+﻿command=cargo fmt --check
+started=2026-12-13T03:34:23.8070923+08:00
+exit_code=0
+completed=2026-12-13T03:34:24.0932928+08:00

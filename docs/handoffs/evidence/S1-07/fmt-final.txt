@@ -1,0 +1,5 @@
+﻿START=2026-12-13T05:44:13.4640148+08:00
+CWD=D:\Program_code\cloudflare_worker\HAJIMI-Drop
+COMMAND=cargo +stable fmt --check
+EXIT_CODE=0
+END=2026-12-13T05:44:14.8103961+08:00

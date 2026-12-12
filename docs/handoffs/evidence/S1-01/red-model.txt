@@ -1,0 +1,52 @@
+﻿COMMAND: cargo +stable-x86_64-pc-windows-msvc test -p hajimi-core
+cargo.exe :    Compiling hajimi-core v0.1.0 (D:\Program_code\cloudflare_worker\HAJIMI-Drop\crates\hajimi-core)
+At line:1 char:444
++ ... ; $output = & cargo +stable-x86_64-pc-windows-msvc test -p hajimi-cor ...
++                 ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+    + CategoryInfo          : NotSpecified: (   Compiling ha...es\hajimi-core):String) [], RemoteException
+    + FullyQualifiedErrorId : NativeCommandError
+ 
+error[E0432]: unresolved imports `hajimi_core::ActionSpec`, `hajimi_core::ArchiveFormat`, `hajimi_core::Condition`, `ha
+jimi_core::ConflictPolicy`, `hajimi_core::ContinueWith`, `hajimi_core::CoreError`, `hajimi_core::FilterMode`, `hajimi_c
+ore::LocalizedMessage`, `hajimi_core::MonitorMode`, `hajimi_core::OnError`, `hajimi_core::Profile`, `hajimi_core::Rule`
+, `hajimi_core::TargetKind`
+ --> crates\hajimi-core\tests\model_tests.rs:2:5
+  |
+2 |     ActionSpec, ArchiveFormat, Condition, ConflictPolicy, ContinueWith, CoreError, FilterMode,
+  |     ^^^^^^^^^^  ^^^^^^^^^^^^^  ^^^^^^^^^  ^^^^^^^^^^^^^^  ^^^^^^^^^^^^  ^^^^^^^^^  ^^^^^^^^^^ no `FilterMode` in th
+e root
+  |     |           |              |          |               |             |
+  |     |           |              |          |               |             no `CoreError` in the root
+  |     |           |              |          |               no `ContinueWith` in the root
+  |     |           |              |          no `ConflictPolicy` in the root
+  |     |           |              no `Condition` in the root
+  |     |           no `ArchiveFormat` in the root
+  |     no `ActionSpec` in the root
+3 |     LocalizedMessage, MonitorMode, OnError, Profile, Rule, TargetKind,
+  |     ^^^^^^^^^^^^^^^^  ^^^^^^^^^^^  ^^^^^^^  ^^^^^^^  ^^^^  ^^^^^^^^^^
+  |     |                 |            |
+  |     |                 |            no `OnError` in the root
+  |     |                 no `MonitorMode` in the root
+  |     no `LocalizedMessage` in the root
+
+For more information about this error, try `rustc --explain E0432`.
+error: could not compile `hajimi-core` (test "model_tests") due to 1 previous error
+warning: unused dependency `serde`
+  --> crates\hajimi-core\Cargo.toml:10:1
+   |
+10 | serde = { version = "1", features = ["derive"] }
+   | ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+   |
+   = note: `cargo::unused_dependencies` is set to `warn` by default
+help: consider removing the dependency on `serde`
+warning: unused dependency `serde_json`
+  --> crates\hajimi-core\Cargo.toml:11:1
+   |
+11 | serde_json = "1"
+   | ^^^^^^^^^^^^^^^^
+   |
+help: consider removing the dependency on `serde_json`
+help: to still use for development builds, move to `dev-dependencies`
+warning: `hajimi-core` (manifest) generated 2 warnings
+
+EXIT_CODE=101

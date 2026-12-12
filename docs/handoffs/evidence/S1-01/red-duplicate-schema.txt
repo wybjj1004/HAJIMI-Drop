@@ -1,0 +1,37 @@
+﻿COMMAND: cargo +stable-x86_64-pc-windows-msvc test -p hajimi-core duplicate_profile_versions
+cargo.exe :    Compiling hajimi-core v0.1.0 (D:\Program_code\cloudflare_worker\HAJIMI-Drop\crates\hajimi-core)
+At line:1 char:330
++ ... ; $output = & cargo +stable-x86_64-pc-windows-msvc test -p hajimi-cor ...
++                 ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+    + CategoryInfo          : NotSpecified: (   Compiling ha...es\hajimi-core):String) [], RemoteException
+    + FullyQualifiedErrorId : NativeCommandError
+ 
+    Finished `test` profile [unoptimized + debuginfo] target(s) in 0.90s
+     Running unittests src\lib.rs (target\debug\build\hajimi-core/2c1c6c231b2e0dad\out\hajimi_core-2c1c6c231b2e0dad.exe)
+
+running 0 tests
+
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+     Running tests\model_tests.rs (target\debug\build\hajimi-core/3f0f71d8736a683e\out\model_tests-3f0f71d8736a683e.exe)
+
+running 1 test
+test duplicate_profile_versions_are_rejected_at_both_boundaries ... FAILED
+
+failures:
+
+---- duplicate_profile_versions_are_rejected_at_both_boundaries stdout ----
+
+thread 'duplicate_profile_versions_are_rejected_at_both_boundaries' (31036) panicked at crates\hajimi-core\tests\model_tests.rs:261:9:
+assertion failed: Profile::from_json(input).is_err()
+note: run with `RUST_BACKTRACE=1` environment variable to display a backtrace
+
+
+failures:
+    duplicate_profile_versions_are_rejected_at_both_boundaries
+
+test result: FAILED. 0 passed; 1 failed; 0 ignored; 0 measured; 14 filtered out; finished in 0.00s
+
+error: test failed, to rerun pass `-p hajimi-core --test model_tests`
+
+EXIT_CODE=101

@@ -1,0 +1,17 @@
+﻿COMMAND: cargo +stable-x86_64-pc-windows-msvc clippy -p hajimi-core --all-targets -- -D warnings
+cargo.exe :     Checking memchr v2.8.4
+At line:1 char:829
++ ... ; $output = & cargo +stable-x86_64-pc-windows-msvc clippy -p hajimi-c ...
++                 ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+    + CategoryInfo          : NotSpecified: (    Checking memchr v2.8.4:String) [], RemoteException
+    + FullyQualifiedErrorId : NativeCommandError
+ 
+    Checking itoa v1.0.19
+    Checking serde_core v1.0.230
+    Checking zmij v1.0.23
+    Checking serde_json v1.0.157
+    Checking serde v1.0.230
+    Checking hajimi-core v0.1.0 (D:\Program_code\cloudflare_worker\HAJIMI-Drop\crates\hajimi-core)
+    Finished `dev` profile [unoptimized + debuginfo] target(s) in 2.59s
+
+EXIT_CODE=0

@@ -37,7 +37,50 @@
     "delete_permanent": "Delete Permanently",
     "ignore": "Ignore",
     "compress": "Compress",
-    "extract": "Extract"
+    "extract": "Extract",
+    "unsupported": "Unsupported action: {action_type}; execution is blocked"
+  },
+  "legacy_template": {
+    "placeholder_unsupported": "Legacy placeholder {placeholder} at byte {position} was preserved ({reason})",
+    "modifier_unsupported": "Unsupported legacy modifier {modifier} on {placeholder} at byte {position}; the whole placeholder was preserved",
+    "unclosed_placeholder": "Unclosed legacy percent placeholder at byte {position} was preserved",
+    "percent_escape_unverified": "Unverified legacy percent escape at byte {position}; both percent characters were preserved"
+  },
+  "template": {
+    "placeholder_unknown": "Unknown template placeholder {placeholder} at byte {position}",
+    "unclosed_placeholder": "Unclosed template placeholder at byte {position}",
+    "nested_placeholder": "Nested template placeholder at byte {position}",
+    "unexpected_closing_brace": "Unexpected closing brace at byte {position}",
+    "date_format_invalid": "Invalid date format for {field}",
+    "metadata_missing": "Template metadata is missing: {field}",
+    "value_sanitized": "Unsafe template value was sanitized: {field}",
+    "path_invalid": "Invalid expanded template path ({reason})"
+  },
+  "matcher": {
+    "regex_invalid": "Invalid regular expression at condition {condition_index} ({condition_type})",
+    "glob_invalid": "Invalid glob at condition {condition_index} ({condition_type})",
+    "condition_unsupported": "Unsupported basic condition {condition_index} ({condition_type})",
+    "hash_invalid": "Invalid SHA-256 at condition {condition_index} ({condition_type}); expected 64 hexadecimal digits",
+    "exif_tag_invalid": "Unsupported EXIF tag at condition {condition_index} ({condition_type})"
+  },
+  "evaluator": {
+    "all_matched": "All {condition_count} conditions evaluated true (empty All is true)",
+    "any_matched": "Condition {condition_index} evaluated true; later conditions were not evaluated",
+    "none_matched": "All {condition_count} conditions evaluated false (empty None is true)",
+    "rule_invalid": "Invalid enabled rule {rule_index}, condition {condition_index} ({condition_type}): {error_key}"
+  },
+  "planner": {
+    "rejected": "Planning refused ({reason})",
+    "review_required": "The entire action chain requires review"
+  },
+  "legacy_import": {
+    "invalid": "Invalid or unsupported INI input ({reason})",
+    "review_required": "Imported association is disabled pending review ({reason})"
+  },
+  "profile": {
+    "schema_version_missing": "Profile schema version is missing",
+    "schema_version_unsupported": "Unsupported profile schema version {actual}; expected {expected}",
+    "json_invalid": "Invalid profile JSON ({category}, line {line}, column {column})"
   },
   "status": {
     "success": "Success",
@@ -50,7 +93,8 @@
   "risk": {
     "permanent_delete": "High Risk: Permanent delete cannot be undone",
     "deceptive_executable": "High Risk: Misleading double-extension executable",
-    "external_script": "High Risk: Runs external program or script"
+    "external_script": "High Risk: Runs external program or script",
+    "replace_existing": "High Risk: Replaces or trashes an existing target"
   },
   "undo": {
     "not_supported": "This action does not support in-app undo",

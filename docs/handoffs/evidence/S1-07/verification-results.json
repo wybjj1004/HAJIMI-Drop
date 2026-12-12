@@ -1,0 +1,32 @@
+﻿[
+    {
+        "name":  "toolchain-final",
+        "command":  "rustc +stable -vV",
+        "exit_code":  0
+    },
+    {
+        "name":  "tests-final",
+        "command":  "cargo +stable test -p hajimi-core",
+        "exit_code":  0
+    },
+    {
+        "name":  "clippy-final",
+        "command":  "cargo +stable clippy -p hajimi-core --all-targets -- -D warnings",
+        "exit_code":  0
+    },
+    {
+        "name":  "fmt-final",
+        "command":  "cargo +stable fmt --check",
+        "exit_code":  0
+    },
+    {
+        "name":  "diff-final",
+        "command":  "git diff --check",
+        "exit_code":  0
+    },
+    {
+        "name":  "locales-final",
+        "command":  "recursive key/parameter parity and emission coverage",
+        "exit_code":  0
+    }
+]

@@ -1,0 +1,27 @@
+﻿START=2026-12-13T05:33:45.9435868+08:00
+CWD=D:\Program_code\cloudflare_worker\HAJIMI-Drop
+COMMAND=cargo +stable test -p hajimi-core --test planner_tests optional_prior_chain
+   Compiling hajimi-core v0.1.0 (D:\Program_code\cloudflare_worker\HAJIMI-Drop\crates\hajimi-core)
+    Finished `test` profile [unoptimized + debuginfo] target(s) in 1.05s
+     Running tests\planner_tests.rs (target\debug\build\hajimi-core/29c83115fd9941a8\out\planner_tests-29c83115fd9941a8.exe)
+
+running 1 test
+test optional_prior_chain_cannot_hide_an_existing_target_from_later_chains ... FAILED
+
+failures:
+
+---- optional_prior_chain_cannot_hide_an_existing_target_from_later_chains stdout ----
+
+thread 'optional_prior_chain_cannot_hide_an_existing_target_from_later_chains' (31888) panicked at crates\hajimi-core\tests\planner_tests.rs:623:5:
+assertion failed: matches!(p.chains[1].steps[0].status, StepStatus::Rejected(_))
+note: run with `RUST_BACKTRACE=1` environment variable to display a backtrace
+
+
+failures:
+    optional_prior_chain_cannot_hide_an_existing_target_from_later_chains
+
+test result: FAILED. 0 passed; 1 failed; 0 ignored; 0 measured; 19 filtered out; finished in 0.00s
+
+error: test failed, to rerun pass `-p hajimi-core --test planner_tests`
+EXIT_CODE=101
+END=2026-12-13T05:33:47.6956684+08:00

@@ -1,0 +1,130 @@
+﻿START=2026-12-13T05:03:15.4581946+08:00
+CWD=D:\Program_code\cloudflare_worker\HAJIMI-Drop
+RUSTUP_HOME=E:\hajimi-tools\rustup
+CARGO_HOME=E:\hajimi-tools\cargo
+PATH_PREFIX=E:\hajimi-tools\cargo\bin
+COMMAND=cargo +stable clippy -p hajimi-core --all-targets -- -D warnings
+    Checking hajimi-core v0.1.0 (D:\Program_code\cloudflare_worker\HAJIMI-Drop\crates\hajimi-core)
+error: used `expect()` on an `Option` value
+  --> crates\hajimi-core\tests\evaluator_tests.rs:32:9
+   |
+32 |         self.0.to_str().expect("UTF-8 fixture path")
+   |         ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+   |
+   = note: if this value is `None`, it will panic
+   = help: for further information visit https://rust-lang.github.io/rust-clippy/rust-1.100.0/index.html#expect_used
+   = note: `-D clippy::expect-used` implied by `-D warnings`
+   = help: to override `-D warnings` add `#[allow(clippy::expect_used)]`
+
+error: used `expect()` on an `Option` value
+  --> crates\hajimi-core\tests\evaluator_tests.rs:37:36
+   |
+37 |         let _ = fs::remove_dir_all(self.0.parent().expect("fixture root"));
+   |                                    ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+   |
+   = note: if this value is `None`, it will panic
+   = help: for further information visit https://rust-lang.github.io/rust-clippy/rust-1.100.0/index.html#expect_used
+
+error: used `expect()` on an `Option` value
+   --> crates\hajimi-core\tests\evaluator_tests.rs:111:20
+    |
+111 |         assert_eq!(run.next_match(&context).expect("hit").rule_index, 1);
+    |                    ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+    |
+    = note: if this value is `None`, it will panic
+    = help: for further information visit https://rust-lang.github.io/rust-clippy/rust-1.100.0/index.html#expect_used
+
+error: used `expect()` on an `Option` value
+   --> crates\hajimi-core\tests\evaluator_tests.rs:195:21
+    |
+195 |           let error = Evaluator::compile(&profile)
+    |  _____________________^
+196 | |             .err()
+197 | |             .expect("invalid enabled rule");
+    | |___________________________________________^
+    |
+    = note: if this value is `None`, it will panic
+    = help: for further information visit https://rust-lang.github.io/rust-clippy/rust-1.100.0/index.html#expect_used
+
+error: used `unwrap()` on a `Result` value
+   --> crates\hajimi-core\tests\evaluator_tests.rs:200:13
+    |
+200 |             serde_json::to_value(&error.message.params).unwrap(),
+    |             ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+    |
+    = note: if this value is an `Err`, it will panic
+    = help: for further information visit https://rust-lang.github.io/rust-clippy/rust-1.100.0/index.html#unwrap_used
+    = note: `-D clippy::unwrap-used` implied by `-D warnings`
+    = help: to override `-D warnings` add `#[allow(clippy::unwrap_used)]`
+
+error: used `expect()` on an `Option` value
+   --> crates\hajimi-core\tests\evaluator_tests.rs:310:16
+    |
+310 |     assert_eq!(run.next_match(&original).expect("first").rule_index, 0);
+    |                ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+    |
+    = note: if this value is `None`, it will panic
+    = help: for further information visit https://rust-lang.github.io/rust-clippy/rust-1.100.0/index.html#expect_used
+
+error: used `expect()` on an `Option` value
+   --> crates\hajimi-core\tests\evaluator_tests.rs:312:16
+    |
+312 |     assert_eq!(run.next_match(&current).expect("renamed").rule_index, 2);
+    |                ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+    |
+    = note: if this value is `None`, it will panic
+    = help: for further information visit https://rust-lang.github.io/rust-clippy/rust-1.100.0/index.html#expect_used
+
+error: used `expect()` on an `Option` value
+   --> crates\hajimi-core\tests\evaluator_tests.rs:373:16
+    |
+373 |     assert_eq!(run.next_match(&context).expect("first").rule_index, 0);
+    |                ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+    |
+    = note: if this value is `None`, it will panic
+    = help: for further information visit https://rust-lang.github.io/rust-clippy/rust-1.100.0/index.html#expect_used
+
+error: used `expect()` on an `Option` value
+   --> crates\hajimi-core\tests\evaluator_tests.rs:375:16
+    |
+375 |     assert_eq!(run.next_match(&context).expect("cached").rule_index, 1);
+    |                ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+    |
+    = note: if this value is `None`, it will panic
+    = help: for further information visit https://rust-lang.github.io/rust-clippy/rust-1.100.0/index.html#expect_used
+
+error: used `expect()` on an `Option` value
+   --> crates\hajimi-core\tests\evaluator_tests.rs:402:5
+    |
+402 | /     key.split('.')
+403 | |         .fold(locale, |value, part| &value[part])
+404 | |         .as_str()
+405 | |         .expect("localized key")
+    | |________________________________^
+    |
+    = note: if this value is `None`, it will panic
+    = help: for further information visit https://rust-lang.github.io/rust-clippy/rust-1.100.0/index.html#expect_used
+
+error: used `unwrap()` on an `Option` value
+   --> crates\hajimi-core\tests\evaluator_tests.rs:411:21
+    |
+411 |         .map(|tail| tail.split('}').next().unwrap())
+    |                     ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+    |
+    = note: if this value is `None`, it will panic
+    = help: for further information visit https://rust-lang.github.io/rust-clippy/rust-1.100.0/index.html#unwrap_used
+
+error: used `expect()` on an `Option` value
+   --> crates\hajimi-core\tests\evaluator_tests.rs:442:9
+    |
+442 | /         Evaluator::compile(&p)
+443 | |             .err()
+444 | |             .expect("invalid config")
+    | |_____________________________________^
+    |
+    = note: if this value is `None`, it will panic
+    = help: for further information visit https://rust-lang.github.io/rust-clippy/rust-1.100.0/index.html#expect_used
+
+error: could not compile `hajimi-core` (test "evaluator_tests") due to 12 previous errors
+EXIT_CODE=101
+END=2026-12-13T05:03:16.9792979+08:00

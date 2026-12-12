@@ -37,7 +37,50 @@
     "delete_permanent": "永久删除",
     "ignore": "忽略",
     "compress": "压缩",
-    "extract": "解压"
+    "extract": "解压",
+    "unsupported": "不支持的动作：{action_type}；已阻止执行"
+  },
+  "legacy_template": {
+    "placeholder_unsupported": "已保留字节位置 {position} 的旧版占位符 {placeholder}（{reason}）",
+    "modifier_unsupported": "字节位置 {position} 的 {placeholder} 包含不支持的旧版修饰符 {modifier}；已保留整个占位符",
+    "unclosed_placeholder": "已保留字节位置 {position} 未闭合的旧版百分号占位符",
+    "percent_escape_unverified": "字节位置 {position} 的旧版百分号转义含义未经验证；已保留两个百分号"
+  },
+  "template": {
+    "placeholder_unknown": "未知模板占位符 {placeholder}（字节位置 {position}）",
+    "unclosed_placeholder": "模板占位符未闭合（字节位置 {position}）",
+    "nested_placeholder": "模板占位符不能嵌套（字节位置 {position}）",
+    "unexpected_closing_brace": "模板存在多余右花括号（字节位置 {position}）",
+    "date_format_invalid": "{field} 的日期格式无效",
+    "metadata_missing": "缺少模板元数据：{field}",
+    "value_sanitized": "已清洗不安全的模板值：{field}",
+    "path_invalid": "展开后的模板路径无效（{reason}）"
+  },
+  "matcher": {
+    "regex_invalid": "条件 {condition_index} 的正则表达式无效（{condition_type}）",
+    "glob_invalid": "条件 {condition_index} 的通配符无效（{condition_type}）",
+    "condition_unsupported": "基础匹配器不支持条件 {condition_index}（{condition_type}）",
+    "hash_invalid": "条件 {condition_index} 的 SHA-256 无效（{condition_type}），应为 64 位十六进制字符",
+    "exif_tag_invalid": "条件 {condition_index} 的 EXIF 标签不受支持（{condition_type}）"
+  },
+  "evaluator": {
+    "all_matched": "全部 {condition_count} 个条件均求值为真（空 All 为真）",
+    "any_matched": "条件 {condition_index} 求值为真；其后的条件未求值",
+    "none_matched": "全部 {condition_count} 个条件均求值为假（空 None 为真）",
+    "rule_invalid": "启用规则 {rule_index} 的条件 {condition_index}（{condition_type}）配置无效：{error_key}"
+  },
+  "planner": {
+    "rejected": "拒绝生成此计划（{reason}）",
+    "review_required": "整个动作链需要审批"
+  },
+  "legacy_import": {
+    "invalid": "无效或不支持的 INI 输入（{reason}）",
+    "review_required": "导入关联已禁用，等待复核（{reason}）"
+  },
+  "profile": {
+    "schema_version_missing": "配置缺少格式版本号",
+    "schema_version_unsupported": "不支持配置格式版本 {actual}；需要版本 {expected}",
+    "json_invalid": "配置 JSON 无效（类别 {category}，第 {line} 行，第 {column} 列）"
   },
   "status": {
     "success": "成功",
@@ -50,7 +93,8 @@
   "risk": {
     "permanent_delete": "高危：永久删除不可恢复",
     "deceptive_executable": "高危：疑似伪装扩展名的可执行文件",
-    "external_script": "高危：执行外部程序或脚本"
+    "external_script": "高危：运行外部程序或脚本",
+    "replace_existing": "高危：覆盖现有目标或将其移至回收站"
   },
   "undo": {
     "not_supported": "该动作不支持应用内撤销",

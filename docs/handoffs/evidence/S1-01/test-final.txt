@@ -1,0 +1,40 @@
+﻿COMMAND: cargo test -p hajimi-core
+STARTED: 2026-12-13T01:43:22.6327032+08:00
+   Compiling hajimi-core v0.1.0 (D:\Program_code\cloudflare_worker\HAJIMI-Drop\crates\hajimi-core)
+    Finished `test` profile [unoptimized + debuginfo] target(s) in 0.76s
+     Running unittests src\lib.rs (target\debug\build\hajimi-core/2c1c6c231b2e0dad\out\hajimi_core-2c1c6c231b2e0dad.exe)
+
+running 0 tests
+
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+     Running tests\model_tests.rs (target\debug\build\hajimi-core/3f0f71d8736a683e\out\model_tests-3f0f71d8736a683e.exe)
+
+running 16 tests
+test enum_values_roundtrip_and_unknown_values_fail_closed ... ok
+test both_builtin_locales_cover_emitted_keys_and_parameters ... ok
+test absent_action_options_default_to_non_destructive_policies ... ok
+test absent_rule_options_are_safe_and_serialized_explicitly ... ok
+test duplicate_action_fields_cannot_override_safety_options ... ok
+test incompatible_schema_versions_are_rejected ... ok
+test unknown_action_is_losslessly_preserved_but_rejected_for_execution ... ok
+test json_boundary_errors_are_structured_without_raw_serde_messages ... ok
+test duplicate_profile_versions_are_rejected_at_both_boundaries ... ok
+test malformed_known_actions_never_fall_back_to_unknown ... ok
+test missing_schema_version_is_rejected ... ok
+test constructor_only_produces_current_schema ... ok
+test localized_message_roundtrip_retains_typed_parameters ... ok
+test profile_roundtrip_preserves_all_m1_actions_and_explicit_options ... ok
+test invalid_profile_and_rule_fields_are_not_silently_ignored ... ok
+test condition_contract_covers_future_matcher_inputs_without_evaluation ... ok
+
+test result: ok. 16 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+   Doc-tests hajimi_core
+
+running 0 tests
+
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+EXIT_CODE=0
+FINISHED: 2026-12-13T01:43:23.9975045+08:00

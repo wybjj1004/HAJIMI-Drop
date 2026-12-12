@@ -1,0 +1,49 @@
+﻿START=2026-12-13T05:27:03.8668794+08:00
+CWD=D:\Program_code\cloudflare_worker\HAJIMI-Drop
+COMMAND=cargo +stable test -p hajimi-core --test planner_tests
+   Compiling hajimi-core v0.1.0 (D:\Program_code\cloudflare_worker\HAJIMI-Drop\crates\hajimi-core)
+    Finished `test` profile [unoptimized + debuginfo] target(s) in 1.93s
+     Running tests\planner_tests.rs (target\debug\build\hajimi-core/29c83115fd9941a8\out\planner_tests-29c83115fd9941a8.exe)
+
+running 17 tests
+test unknown_content_at_virtual_target_cannot_turn_none_into_a_match ... ok
+test copy_original_vs_created_and_skipped_copy_have_distinct_paths ... ok
+test delete_ends_candidate_and_source_order_is_independent_of_enumeration ... ok
+test generated_archive_does_not_fake_known_content_and_extract_is_explicitly_refused ... ok
+test unknown_action_preflight_is_not_ignore_even_when_unreachable ... ok
+test unsafe_paths_aliases_directories_and_ancestor_collisions_fail_closed ... ok
+test same_plan_collisions_never_discard_an_earlier_action ... ok
+test continued_rules_rematch_current_name_and_original_content_observations ... ok
+test risk_deselects_whole_chain_even_if_risky_step_would_be_omitted ... ok
+test rename_copy_move_updates_each_current_path ... ok
+test on_error_skip_records_rejection_and_continues_without_updating_current ... ok
+test stopped_rule_keeps_unreached_actions_visible_instead_of_dropping_them ... FAILED
+test explicit_counter_date_and_missing_hash_no_implicit_fallback ... ok
+test all_existing_conflict_policies_are_explicit_and_stable ... ok
+test untrusted_observations_and_excessive_plan_work_are_rejected ... ok
+test planning_is_read_only_even_if_virtual_target_has_other_bytes ... ok
+test emitted_messages_have_exact_bilingual_parameter_contracts ... FAILED
+
+failures:
+
+---- stopped_rule_keeps_unreached_actions_visible_instead_of_dropping_them stdout ----
+
+thread 'stopped_rule_keeps_unreached_actions_visible_instead_of_dropping_them' (40728) panicked at crates\hajimi-core\tests\planner_tests.rs:223:5:
+assertion `left == right` failed
+  left: 1
+ right: 2
+note: run with `RUST_BACKTRACE=1` environment variable to display a backtrace
+
+---- emitted_messages_have_exact_bilingual_parameter_contracts stdout ----
+Error: "missing planner.review_required"
+
+
+failures:
+    emitted_messages_have_exact_bilingual_parameter_contracts
+    stopped_rule_keeps_unreached_actions_visible_instead_of_dropping_them
+
+test result: FAILED. 15 passed; 2 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+error: test failed, to rerun pass `-p hajimi-core --test planner_tests`
+EXIT_CODE=101
+END=2026-12-13T05:27:06.3766180+08:00

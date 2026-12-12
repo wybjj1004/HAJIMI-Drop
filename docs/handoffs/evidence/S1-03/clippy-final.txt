@@ -1,0 +1,6 @@
+﻿command=cargo clippy -p hajimi-core --all-targets -- -D warnings
+started=2026-12-13T03:34:22.7495627+08:00
+    Checking hajimi-core v0.1.0 (D:\Program_code\cloudflare_worker\HAJIMI-Drop\crates\hajimi-core)
+    Finished `dev` profile [unoptimized + debuginfo] target(s) in 0.81s
+exit_code=0
+completed=2026-12-13T03:34:23.8033095+08:00

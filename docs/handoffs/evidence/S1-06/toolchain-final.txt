@@ -1,0 +1,17 @@
+﻿START=2026-12-13T05:04:43.3244656+08:00
+CWD=D:\Program_code\cloudflare_worker\HAJIMI-Drop
+RUSTUP_HOME=E:\hajimi-tools\rustup
+CARGO_HOME=E:\hajimi-tools\cargo
+PATH_PREFIX=E:\hajimi-tools\cargo\bin
+COMMAND=rustup show active-toolchain & rustc +stable -Vv & cargo +stable -V
+stable-x86_64-pc-windows-msvc (default)
+rustc 1.100.1 (20ddd0171 2026-11-25)
+binary: rustc
+commit-hash: 20ddd01716a87c0fcf06ae4752d85a4abc15bcdf
+commit-date: 2026-11-25
+host: x86_64-pc-windows-msvc
+release: 1.100.1
+LLVM version: 23.1.5
+cargo 1.100.1 (3acc79c0c 2026-11-05)
+EXIT_CODE=0
+END=2026-12-13T05:04:43.6531348+08:00

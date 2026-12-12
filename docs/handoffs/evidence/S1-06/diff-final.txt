@@ -1,0 +1,12 @@
+﻿START=2026-12-13T05:04:48.4801996+08:00
+CWD=D:\Program_code\cloudflare_worker\HAJIMI-Drop
+RUSTUP_HOME=E:\hajimi-tools\rustup
+CARGO_HOME=E:\hajimi-tools\cargo
+PATH_PREFIX=E:\hajimi-tools\cargo\bin
+COMMAND=git diff --check
+warning: in the working copy of 'crates/hajimi-core/src/matcher/metadata.rs', LF will be replaced by CRLF the next time Git touches it
+warning: in the working copy of 'crates/hajimi-core/src/matcher/mod.rs', LF will be replaced by CRLF the next time Git touches it
+warning: in the working copy of 'locales/en-US.json', LF will be replaced by CRLF the next time Git touches it
+warning: in the working copy of 'locales/zh-CN.json', LF will be replaced by CRLF the next time Git touches it
+EXIT_CODE=0
+END=2026-12-13T05:04:48.8412719+08:00

@@ -1,0 +1,13 @@
+﻿COMMAND=rustup show active-toolchain & rustc -Vv & cargo -V & cargo clippy -V & cargo fmt --version
+stable-x86_64-pc-windows-msvc (overridden by environment variable RUSTUP_TOOLCHAIN)
+rustc 1.100.1 (20ddd0171 2026-11-25)
+binary: rustc
+commit-hash: 20ddd01716a87c0fcf06ae4752d85a4abc15bcdf
+commit-date: 2026-11-25
+host: x86_64-pc-windows-msvc
+release: 1.100.1
+LLVM version: 23.1.5
+cargo 1.100.1 (3acc79c0c 2026-11-05)
+clippy 0.1.100 (20ddd01716 2026-11-25)
+rustfmt 1.11.0-stable (20ddd01716 2026-11-25)
+EXIT_CODE=0

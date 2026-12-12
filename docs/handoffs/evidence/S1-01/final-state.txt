@@ -1,0 +1,51 @@
+﻿FINAL_COMPLETION_TIME=2026-12-13T01:47:42.1218289+08:00
+BRANCH=stage/s1-core-engine
+HEAD=74d9a52e1a434f368c2c7601f5c2f58e2a35ae28
+COMMAND: git diff --check
+EXIT_CODE=0
+git : warning: in the working copy of 'Cargo.toml', LF will be replaced by CRLF the next time Git touches it
+At line:1 char:530
++ ... nch or baseline changed' }; $diffOutput=git diff --check 2>&1; $diffC ...
++                                             ~~~~~~~~~~~~~~~~~~~~~
+    + CategoryInfo          : NotSpecified: (warning: in the... Git touches it:String) [], RemoteException
+    + FullyQualifiedErrorId : NativeCommandError
+ 
+warning: in the working copy of 'locales/en-US.json', LF will be replaced by CRLF the next time Git touches it
+warning: in the working copy of 'locales/zh-CN.json', LF will be replaced by CRLF the next time Git touches it
+
+BACKGROUND_TASKS: manage_task list verified none before final synchronous handoff writes; no daemon or continuing writer started.
+GIT STATUS:
+ M Cargo.toml
+ M locales/en-US.json
+ M locales/zh-CN.json
+?? Cargo.lock
+?? crates/
+?? docs/handoffs/S1-01.md
+?? docs/handoffs/evidence/S1-01/
+
+TOOLCHAIN:
+stable-x86_64-pc-windows-msvc (default)
+
+rustc 1.100.1 (20ddd0171 2026-11-25)
+
+cargo 1.100.1 (3acc79c0c 2026-11-05)
+
+DEPENDENCY LICENSE / MSRV:
+
+name          version license                             rust_version
+----          ------- -------                             ------------
+hajimi-core   0.1.0                                       1.80        
+itoa          1.0.19  MIT OR Apache-2.0                   1.68        
+memchr        2.8.4   Unlicense OR MIT                    1.61        
+proc-macro2   1.0.107 MIT OR Apache-2.0                   1.71        
+quote         1.0.47  MIT OR Apache-2.0                   1.71        
+serde         1.0.230 MIT OR Apache-2.0                   1.71        
+serde_core    1.0.230 MIT OR Apache-2.0                   1.71        
+serde_derive  1.0.230 MIT OR Apache-2.0                   1.71        
+serde_json    1.0.157 MIT OR Apache-2.0                   1.71        
+syn           3.0.10  MIT OR Apache-2.0                   1.71        
+unicode-ident 1.0.27  (MIT OR Apache-2.0) AND Unicode-3.0 1.71        
+zmij          1.0.23  MIT                                 1.71        
+
+
+

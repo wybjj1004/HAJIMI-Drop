@@ -1,0 +1,18 @@
+﻿[
+    {
+        "exit_code":  0,
+        "command":  "cargo test -p hajimi-core"
+    },
+    {
+        "exit_code":  0,
+        "command":  "cargo clippy -p hajimi-core --all-targets -- -D warnings"
+    },
+    {
+        "exit_code":  0,
+        "command":  "cargo fmt --check"
+    },
+    {
+        "exit_code":  0,
+        "command":  "git diff --check"
+    }
+]

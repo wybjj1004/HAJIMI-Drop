@@ -1,0 +1,25 @@
+﻿START=2026-12-13T04:57:31.4101104+08:00
+CWD=D:\Program_code\cloudflare_worker\HAJIMI-Drop
+RUSTUP_HOME=E:\hajimi-tools\rustup
+CARGO_HOME=E:\hajimi-tools\cargo
+PATH_PREFIX=E:\hajimi-tools\cargo\bin
+COMMAND=cargo +stable test -p hajimi-core --test evaluator_tests
+cargo :    Compiling hajimi-core v0.1.0 (D:\Program_code\cloudflare_worker\HAJIMI-Drop\crates\hajimi-core)
+At line:1 char:1
++ cargo +stable test -p hajimi-core --test evaluator_tests
++ ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+    + CategoryInfo          : NotSpecified: (   Compiling ha...es\hajimi-core):String) [], RemoteException
+    + FullyQualifiedErrorId : NativeCommandError
+ 
+error[E0432]: unresolved imports `hajimi_core::matcher::Evaluator`, `hajimi_core::matcher::RuleMatch`
+ --> crates\hajimi-core\tests\evaluator_tests.rs:2:26
+  |
+2 |     matcher::{Candidate, Evaluator, LazyFileContext, RuleMatch},
+  |                          ^^^^^^^^^                   ^^^^^^^^^ no `RuleMatch` in `matcher`
+  |                          |
+  |                          no `Evaluator` in `matcher`
+
+For more information about this error, try `rustc --explain E0432`.
+error: could not compile `hajimi-core` (test "evaluator_tests") due to 1 previous error
+EXIT_CODE=101
+END=2026-12-13T04:57:32.4646276+08:00
