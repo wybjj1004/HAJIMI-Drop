@@ -20,6 +20,7 @@ pnpm-debug.log*
 *.db-shm
 data/
 portable.flag
+.planning/
 
 # OS & Editors
 .DS_Store
