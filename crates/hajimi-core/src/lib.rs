@@ -3,6 +3,7 @@
 pub mod error;
 pub mod i18n;
 pub mod legacy_template;
+pub mod matcher;
 pub mod model;
 pub mod template;
 

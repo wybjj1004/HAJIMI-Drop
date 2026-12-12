@@ -56,6 +56,11 @@
     "value_sanitized": "已清洗不安全的模板值：{field}",
     "path_invalid": "展开后的模板路径无效（{reason}）"
   },
+  "matcher": {
+    "regex_invalid": "条件 {condition_index} 的正则表达式无效（{condition_type}）",
+    "glob_invalid": "条件 {condition_index} 的通配符无效（{condition_type}）",
+    "condition_unsupported": "基础匹配器不支持条件 {condition_index}（{condition_type}）"
+  },
   "profile": {
     "schema_version_missing": "配置缺少格式版本号",
     "schema_version_unsupported": "不支持配置格式版本 {actual}；需要版本 {expected}",
