@@ -40,6 +40,12 @@
     "extract": "Extract",
     "unsupported": "Unsupported action: {action_type}; execution is blocked"
   },
+  "legacy_template": {
+    "placeholder_unsupported": "Legacy placeholder {placeholder} at byte {position} was preserved ({reason})",
+    "modifier_unsupported": "Unsupported legacy modifier {modifier} on {placeholder} at byte {position}; the whole placeholder was preserved",
+    "unclosed_placeholder": "Unclosed legacy percent placeholder at byte {position} was preserved",
+    "percent_escape_unverified": "Unverified legacy percent escape at byte {position}; both percent characters were preserved"
+  },
   "template": {
     "placeholder_unknown": "Unknown template placeholder {placeholder} at byte {position}",
     "unclosed_placeholder": "Unclosed template placeholder at byte {position}",

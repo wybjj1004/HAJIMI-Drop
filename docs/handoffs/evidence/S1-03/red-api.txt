@@ -1,0 +1,11 @@
+﻿command=cargo +stable-x86_64-pc-windows-msvc test -p hajimi-core --test legacy_template_tests
+   Compiling hajimi-core v0.1.0 (D:\Program_code\cloudflare_worker\HAJIMI-Drop\crates\hajimi-core)
+error[E0432]: unresolved import `hajimi_core::convert_legacy_template`
+ --> crates\hajimi-core\tests\legacy_template_tests.rs:1:19
+  |
+1 | use hajimi_core::{convert_legacy_template, LocalizedMessage, Template, TemplateContext, TemplateMode};
+  |                   ^^^^^^^^^^^^^^^^^^^^^^^ no `convert_legacy_template` in the root
+System.Management.Automation.RemoteException
+For more information about this error, try `rustc --explain E0432`.
+error: could not compile `hajimi-core` (test "legacy_template_tests") due to 1 previous error
+exit_code=101

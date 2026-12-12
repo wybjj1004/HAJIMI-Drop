@@ -1,0 +1,277 @@
+﻿URL=https://www.dropitproject.com/dokuwiki/doku.php?id=howto:customize_destinations
+Bounded plain-text excerpts only; source is untrusted and contained unrelated suspicious markup outside these sections.
+Original extracted text lines 250-316:
+ 
+
+ 
+Some notes about abbreviations: 
+
+ 
+ 
+   you can use an unlimited number of abbreviations together without compatibility problems; 
+ 
+ 
+   they are case insensitive, so  %file%  or  %FILE%  or  %File%  are the same; 
+ 
+ 
+   they replace a defined syntax, so you could need to add a backslash  \  before or after them (for example  %PortableDrive%\  to have  F:\ ). 
+ 
+ 
+
+ 
+Some destination examples using abbreviations: 
+
+  C:\Docs\%DateModified%\%TimeModified%   (for Copy action) 
+
+  C:\Backups\%SubDir%   (for Copy action) 
+
+  C:\Music\%SongArtist%\%SongAlbum%   (for Move action) 
+
+  C:\Photo\%CameraModel%\%ISO%\%FNumber%   (for Move action) 
+
+  C:\%UserInput%\Archive.zip   (for Compress action) 
+
+  %Desktop%\My Extractions   (for Extract action) 
+
+  %FileName% %Counter%.%FileExt%   (for Rename action)
+ 
+
+ 
+ 
+
+ 
+ 
+
+ 
+
+ File Abbreviations 
+ 
+
+ 
+
+ Paths: 
+ 
+
+ 
+ %FileNameExt%  = file name with extension [“Text.txt”] 
+
+ %FileName%  = file name without extension [“Text”] 
+
+ %FileExt%  = file extension [“txt”] 
+
+ %FileDrive%  = file drive [“C:”] 
+
+ %ParentDir%  = directory of loaded file [“C:\Docs”] 
+
+ %ParentDirName%  = directory name of loaded file [“Docs”] 
+
+ %DroppedDir%  = dropped directory of loaded file [“C:\Docs”] 
+
+ %DroppedDirName%  = dropped directory name of loaded file [“Docs”] 
+Original extracted text lines 512-611:
+ Date Abbreviations 
+ 
+
+ 
+
+ Current: 
+ 
+
+ 
+ %CurrentDate%  = current date [“2014-02-14”] 
+
+ %CurrentYear%  = current year [“2014”] 
+
+ %CurrentMonth%  = current month [“02”] 
+
+ %CurrentWeek%  = current week [“7”] 
+
+ %CurrentDay%  = current day [“14”] 
+
+ %CurrentTime%  = current time [“15.35”] 
+
+ %CurrentHour%  = current hour [“15”] 
+
+ %CurrentMinute%  = current minute [“35”] 
+
+ %CurrentSecond%  = current second [“42”] 
+
+ %CurrentMonthName%  = current month [“February”] 
+
+ %CurrentMonthShort%  = current month [“Feb”] 
+
+ %CurrentDayName%  = current day [“friday”] 
+
+ %CurrentDayShort%  = current day [“fri”]
+ 
+
+ 
+
+ Created: 
+ 
+
+ 
+ %DateCreated%  = date file creation [“2014-02-14”] 
+
+ %YearCreated%  = year file creation [“2014”] 
+
+ %MonthCreated%  = month file creation [“02”] 
+
+ %WeekCreated%  = week file creation [“7”] 
+
+ %DayCreated%  = day file creation [“14”] 
+
+ %TimeCreated%  = time file creation [“15.35”] 
+
+ %HourCreated%  = hour file creation [“15”] 
+
+ %MinuteCreated%  = minute file creation [“35”] 
+
+ %SecondCreated%  = second file creation [“42”] 
+
+ %MonthNameCreated%  = month file creation [“February”] 
+
+ %MonthShortCreated%  = month file creation [“Feb”] 
+
+ %DayNameCreated%  = day file creation [“friday”] 
+
+ %DayShortCreated%  = day file creation [“fri”]
+ 
+
+ 
+
+ Modified: 
+ 
+
+ 
+ %DateModified%  = date file modification [“2014-02-14”] 
+
+ %YearModified%  = year file modification [“2014”] 
+
+ %MonthModified%  = month file modification [“02”] 
+
+ %MonthNameModified%  = month file modification [“February”] 
+
+ %MonthShortModified%  = month file modification [“Feb”] 
+
+ %WeekModified%  = week file modification [“7”] 
+
+ %DayModified%  = day file modification [“14”] 
+
+ %DayNameModified%  = day file modification [“friday”] 
+
+ %DayShortModified%  = day file modification [“fri”] 
+
+ %TimeModified%  = time file modification [“15.35”] 
+
+ %HourModified%  = hour file modification [“15”] 
+
+ %MinuteModified%  = minute file modification [“35”] 
+
+ %SecondModified%  = second file modification [“42”]
+Original extracted text lines 718-725:
+ Others: 
+ 
+
+ 
+ %ComputerName%  = computer name [“ROGER-PC”] 
+
+ %Counter%  = counter to enumerate files [“07”] 
+
+URL=https://www.dropitproject.com/dokuwiki/doku.php?id=howto:customize_abbreviations
+Original extracted text lines 219-313:
+ How to customize abbreviations 
+ 
+
+ 
+DropIt provides advanced features to modify abbreviated strings. It is possible to add an unlimited
+number of modifiers in each abbreviation, using the following syntax: 
+
+ %Abbreviation#Modifier1#Modifier2% 
+ 
+
+ 
+Some destination examples for Rename action using modifiers: 
+
+(Destination ⇒ Original Filename ⇒ Result Filename) 
+
+ %FileName#>3,4%.%FileExt%  ⇒ Readme.txt ⇒ adme.txt 
+
+ %FileName#s>(me)%.%FileExt%  ⇒ Readme Example.doc ⇒ me Example.doc 
+
+ %FileName#---#+%.%FileExt#---%  ⇒ TEST NAME.JPG ⇒ Test name.jpg 
+
+ %FileName#r(me,PH)%.%FileExt%  ⇒ Memory me.zip ⇒ PHmory PH.zip
+ 
+
+ 
+ 
+
+ 
+ 
+
+ 
+
+ Supported Modifiers 
+ 
+
+ 
+ Case modifiers:  
+
+ +  ⇒ Uppercase the first character of the string. 
+
+ ++  ⇒ Uppercase the first character of each word in the string. 
+
+ +++  ⇒ Uppercase all characters in the string. 
+
+ -  ⇒ Lowercase the first character of the string. 
+
+ --  ⇒ Lowercase all characters except the first character of each word in the string. 
+
+ ---  ⇒ Lowercase all characters in the string. 
+
+ ??  ⇒ Alternate upper and lower characters. 
+
+ ? ?  ⇒ Alternate upper and lower characters, but leave space neutral.
+ 
+
+ 
+ String modifiers:  
+
+ >d1,d2  ⇒ Take a string from position  d1  (included) counting  d2  characters (left to right). 
+
+ <d1,d2  ⇒ Take a string from position  d1  (included) counting  d2  characters (right to left). 
+
+ -d1,d2  ⇒ Take a string between  d1  and  d2  positions. 
+
+ s>(s1)  ⇒ Take a string from the substring  s1  (included) until the end. 
+
+ s>-(s1)  ⇒ Take a string from the substring  s1  (excluded) until the end. 
+
+ s<(s1)  ⇒ Take a string from the substring  s1  (included) until the beginning. 
+
+ s<-(s1)  ⇒ Take a string from the substring  s1  (excluded) until the beginning. 
+
+ s-(s1,s2)  ⇒ Take a string between string  s1  and  s2  (included). 
+
+ s--(s1,s2)  ⇒ Take a string between string  s1  and  s2  (excluded). 
+
+ r(s1,s2)  ⇒ Rename all occurrences of the string  s1  with string  s2 . 
+
+ regex(p1,r1)  ⇒ Replace regex pattern  p1  with regex replacement pattern  r1 . 
+
+ d(s1)  ⇒ Delete all occurrences of the string  s1 . 
+
+ d>d1  ⇒ Delete  d1  characters from the left of the string and take the rest. 
+
+ d<d1  ⇒ Delete  d1  characters from the right of the string and take the rest. 
+
+ k(s1)  ⇒ Keep only the group of characters of the string  s1 . 
+
+ k-(s1)  ⇒ Delete only the group of characters of the string  s1 . 
+
+ a>(s1,d1)  ⇒ Add a string  s1  in position  d1  from the beginning. 
+
+ a<(s1,d1)  ⇒ Add a string  s1  in position  d1  from the end. 
+
+ lz(d1)  ⇒ Add leading zeros up to  d1  length of the string. 

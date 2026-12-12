@@ -1,0 +1,116 @@
+﻿command=cargo +stable-x86_64-pc-windows-msvc test -p hajimi-core --test legacy_template_tests
+   Compiling hajimi-core v0.1.0 (D:\Program_code\cloudflare_worker\HAJIMI-Drop\crates\hajimi-core)
+    Finished `test` profile [unoptimized + debuginfo] target(s) in 2.26s
+     Running tests\legacy_template_tests.rs (target\debug\build\hajimi-core/255f927af0a36705\out\legacy_template_tests-255f927af0a36705.exe)
+
+running 11 tests
+test common_file_tags_preserve_stem_extension_and_parent_leaf_semantics ... FAILED
+test literal_braces_never_activate_new_placeholders_even_inside_unknown_tokens ... FAILED
+test all_new_warning_keys_have_matching_bilingual_parameters ... FAILED
+test diagnostics_keep_input_order_and_utf8_byte_positions ... FAILED
+test tags_are_ascii_case_insensitive_but_literals_are_unchanged ... FAILED
+test safe_date_separator_replacements_compose_without_changing_numeric_tokens ... FAILED
+test documented_numeric_dates_map_all_supported_current_created_modified_fields ... FAILED
+test percent_boundaries_are_preserved_and_diagnosed_without_inventing_escape_rules ... FAILED
+test unsupported_modifiers_preserve_the_entire_token_instead_of_dropping_semantics ... FAILED
+test unknown_or_semantically_incompatible_tags_are_not_guessed ... FAILED
+test migrated_destination_uses_existing_template_context_and_safety_gate ... FAILED
+
+failures:
+
+---- common_file_tags_preserve_stem_extension_and_parent_leaf_semantics stdout ----
+
+thread 'common_file_tags_preserve_stem_extension_and_parent_leaf_semantics' (36196) panicked at crates\hajimi-core\tests\legacy_template_tests.rs:16:9:
+assertion `left == right` failed
+  left: "%FileName%"
+ right: "{name}"
+note: run with `RUST_BACKTRACE=1` environment variable to display a backtrace
+
+---- literal_braces_never_activate_new_placeholders_even_inside_unknown_tokens stdout ----
+
+thread 'literal_braces_never_activate_new_placeholders_even_inside_unknown_tokens' (21580) panicked at crates\hajimi-core\tests\legacy_template_tests.rs:151:9:
+assertion `left == right` failed
+  left: "{name}_%FileName%"
+ right: "{{name}}_{name}"
+
+---- all_new_warning_keys_have_matching_bilingual_parameters stdout ----
+
+thread 'all_new_warning_keys_have_matching_bilingual_parameters' (41960) panicked at crates\hajimi-core\tests\legacy_template_tests.rs:220:5:
+assertion `left == right` failed
+  left: 0
+ right: 4
+
+---- diagnostics_keep_input_order_and_utf8_byte_positions stdout ----
+
+thread 'diagnostics_keep_input_order_and_utf8_byte_positions' (13784) panicked at crates\hajimi-core\tests\legacy_template_tests.rs:185:5:
+assertion `left == right` failed
+  left: 0
+ right: 3
+
+---- tags_are_ascii_case_insensitive_but_literals_are_unchanged stdout ----
+
+thread 'tags_are_ascii_case_insensitive_but_literals_are_unchanged' (27124) panicked at crates\hajimi-core\tests\legacy_template_tests.rs:72:5:
+assertion `left == right` failed
+  left: "报告_%fIlEnAmE%.%FILEEXT%_%dAtEmOdIfIeD%"
+ right: "报告_{name}.{ext}_{modified:YYYY-MM-DD}"
+
+---- safe_date_separator_replacements_compose_without_changing_numeric_tokens stdout ----
+
+thread 'safe_date_separator_replacements_compose_without_changing_numeric_tokens' (34280) panicked at crates\hajimi-core\tests\legacy_template_tests.rs:86:9:
+assertion `left == right` failed
+  left: "%DateModified#r(-,_)%"
+ right: "{modified:YYYY_MM_DD}"
+
+---- documented_numeric_dates_map_all_supported_current_created_modified_fields stdout ----
+
+thread 'documented_numeric_dates_map_all_supported_current_created_modified_fields' (25056) panicked at crates\hajimi-core\tests\legacy_template_tests.rs:52:13:
+assertion `left == right` failed
+  left: "%CurrentDate%"
+ right: "{date:YYYY-MM-DD}"
+
+---- percent_boundaries_are_preserved_and_diagnosed_without_inventing_escape_rules stdout ----
+
+thread 'percent_boundaries_are_preserved_and_diagnosed_without_inventing_escape_rules' (42572) panicked at crates\hajimi-core\tests\legacy_template_tests.rs:176:9:
+assertion `left == right` failed
+  left: []
+ right: ["legacy_template.unclosed_placeholder"]
+
+---- unsupported_modifiers_preserve_the_entire_token_instead_of_dropping_semantics stdout ----
+
+thread 'unsupported_modifiers_preserve_the_entire_token_instead_of_dropping_semantics' (31264) panicked at crates\hajimi-core\tests\legacy_template_tests.rs:104:13:
+assertion `left == right` failed
+  left: 0
+ right: 1
+
+---- unknown_or_semantically_incompatible_tags_are_not_guessed stdout ----
+
+thread 'unknown_or_semantically_incompatible_tags_are_not_guessed' (7748) panicked at crates\hajimi-core\tests\legacy_template_tests.rs:134:9:
+assertion `left == right` failed
+  left: 0
+ right: 1
+
+---- migrated_destination_uses_existing_template_context_and_safety_gate stdout ----
+
+thread 'migrated_destination_uses_existing_template_context_and_safety_gate' (29108) panicked at crates\hajimi-core\tests\legacy_template_tests.rs:202:5:
+assertion `left == right` failed
+  left: "C:\\归档\\%ParentDirName%\\%FileName%.%FileExt%"
+ right: "C:\\归档\\资料\\文档.tar.gz"
+
+
+failures:
+    all_new_warning_keys_have_matching_bilingual_parameters
+    common_file_tags_preserve_stem_extension_and_parent_leaf_semantics
+    diagnostics_keep_input_order_and_utf8_byte_positions
+    documented_numeric_dates_map_all_supported_current_created_modified_fields
+    literal_braces_never_activate_new_placeholders_even_inside_unknown_tokens
+    migrated_destination_uses_existing_template_context_and_safety_gate
+    percent_boundaries_are_preserved_and_diagnosed_without_inventing_escape_rules
+    safe_date_separator_replacements_compose_without_changing_numeric_tokens
+    tags_are_ascii_case_insensitive_but_literals_are_unchanged
+    unknown_or_semantically_incompatible_tags_are_not_guessed
+    unsupported_modifiers_preserve_the_entire_token_instead_of_dropping_semantics
+
+test result: FAILED. 0 passed; 11 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+error: test failed, to rerun pass `-p hajimi-core --test legacy_template_tests`
+exit_code=101

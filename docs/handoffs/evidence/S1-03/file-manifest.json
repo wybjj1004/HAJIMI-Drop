@@ -1,0 +1,127 @@
+﻿[
+    {
+        "file":  "D:\\Program_code\\cloudflare_worker\\HAJIMI-Drop\\crates\\hajimi-core\\src\\legacy_template.rs",
+        "length":  5471,
+        "sha256":  "7128E68BB8B3537F39D0D9618EE544CA26D71A1113608532425100DEC28C3EAD"
+    },
+    {
+        "file":  "D:\\Program_code\\cloudflare_worker\\HAJIMI-Drop\\crates\\hajimi-core\\src\\lib.rs",
+        "length":  621,
+        "sha256":  "D644FF4F8BCA86C1F36BC1B5A64706F1520F5AB07C49876EB84B695D414AABE5"
+    },
+    {
+        "file":  "D:\\Program_code\\cloudflare_worker\\HAJIMI-Drop\\crates\\hajimi-core\\tests\\legacy_template_tests.rs",
+        "length":  12819,
+        "sha256":  "B9F641B4EA8617B339850447CE33A990919987F5451AEF09D89141CB305947DF"
+    },
+    {
+        "file":  "D:\\Program_code\\cloudflare_worker\\HAJIMI-Drop\\docs\\handoffs\\evidence\\S1-03\\clippy-final.txt",
+        "length":  343,
+        "sha256":  "2F1BBDF4FB3E4CD2DDF98F4B04F8BB442DAFA907B13B5693F1DF993DDA0CA8C8"
+    },
+    {
+        "file":  "D:\\Program_code\\cloudflare_worker\\HAJIMI-Drop\\docs\\handoffs\\evidence\\S1-03\\clippy-first.txt",
+        "length":  1255,
+        "sha256":  "AE1153A3F42D6DE788FD2B9B53A011CD438CCD9A1C06322F8CBB6436925554D1"
+    },
+    {
+        "file":  "D:\\Program_code\\cloudflare_worker\\HAJIMI-Drop\\docs\\handoffs\\evidence\\S1-03\\final-state.txt",
+        "length":  770,
+        "sha256":  "DDA796A076884BD3C4C43330533C6A333A7CA34EB0209727DA8ACB618272B840"
+    },
+    {
+        "file":  "D:\\Program_code\\cloudflare_worker\\HAJIMI-Drop\\docs\\handoffs\\evidence\\S1-03\\fmt-final.txt",
+        "length":  131,
+        "sha256":  "D180B4D7C4E143363409D80C631C846AC738D7EC3DB63B07D72C767EFD40FF9F"
+    },
+    {
+        "file":  "D:\\Program_code\\cloudflare_worker\\HAJIMI-Drop\\docs\\handoffs\\evidence\\S1-03\\green-first.txt",
+        "length":  4493,
+        "sha256":  "780017E591B34A08EFA2825C9F434C0FE21DB7AC2CF2D5A704BCEE93798527F5"
+    },
+    {
+        "file":  "D:\\Program_code\\cloudflare_worker\\HAJIMI-Drop\\docs\\handoffs\\evidence\\S1-03\\green-review.txt",
+        "length":  1623,
+        "sha256":  "B3EDB966BBA009752287A899F4BF6F8EB1699290DAC6A3A9DA80744B1E3E23B0"
+    },
+    {
+        "file":  "D:\\Program_code\\cloudflare_worker\\HAJIMI-Drop\\docs\\handoffs\\evidence\\S1-03\\GuideEN.pdf",
+        "length":  1148171,
+        "sha256":  "79EB440D7465FC275951DAC51EA3C77030F349F185E79DDFBB6E9A6873A3C9DC"
+    },
+    {
+        "file":  "D:\\Program_code\\cloudflare_worker\\HAJIMI-Drop\\docs\\handoffs\\evidence\\S1-03\\GuideEN.txt",
+        "length":  31790,
+        "sha256":  "40B622B4BBA91C7282527B73E048552C00B66B3ADD749AD287DC1528932AEB01"
+    },
+    {
+        "file":  "D:\\Program_code\\cloudflare_worker\\HAJIMI-Drop\\docs\\handoffs\\evidence\\S1-03\\ledger.md",
+        "length":  5942,
+        "sha256":  "4313366F772F9FD746FDC14589523DAA5952669ABDBDDB1B348CD44DD2BADF89"
+    },
+    {
+        "file":  "D:\\Program_code\\cloudflare_worker\\HAJIMI-Drop\\docs\\handoffs\\evidence\\S1-03\\mutation-brace.txt",
+        "length":  2626,
+        "sha256":  "964FAF49DABF5A327F4E737D6304A55C982DB5E2A5F74EFA7F70CABD95596699"
+    },
+    {
+        "file":  "D:\\Program_code\\cloudflare_worker\\HAJIMI-Drop\\docs\\handoffs\\evidence\\S1-03\\pdf-tool-install.txt",
+        "length":  1228,
+        "sha256":  "DC980A2335E1B9A1BD464F41F58155891BBB913C69AA36652BFFCF93CD483763"
+    },
+    {
+        "file":  "D:\\Program_code\\cloudflare_worker\\HAJIMI-Drop\\docs\\handoffs\\evidence\\S1-03\\red-api.txt",
+        "length":  757,
+        "sha256":  "B9ECFED3553133A4C66E256CA205ADE84C32D400A8C14CC43FBD48A664D8A9FB"
+    },
+    {
+        "file":  "D:\\Program_code\\cloudflare_worker\\HAJIMI-Drop\\docs\\handoffs\\evidence\\S1-03\\red-behavior.txt",
+        "length":  6088,
+        "sha256":  "2135D3625AA719237C5476BD1B0B8B55639CCFE6B9BB3BF10BBA3035C391215D"
+    },
+    {
+        "file":  "D:\\Program_code\\cloudflare_worker\\HAJIMI-Drop\\docs\\handoffs\\evidence\\S1-03\\source-excerpts.txt",
+        "length":  7057,
+        "sha256":  "5CECC425EE4C09A39B08B5EE65EF51A93A46D94CBD54517C02F2E116F80BF374"
+    },
+    {
+        "file":  "D:\\Program_code\\cloudflare_worker\\HAJIMI-Drop\\docs\\handoffs\\evidence\\S1-03\\source-fetch.txt",
+        "length":  551,
+        "sha256":  "6DE970FB348DD8665A7B71B2AB8594304CADAF49F6285B4E781BF45009E48FC9"
+    },
+    {
+        "file":  "D:\\Program_code\\cloudflare_worker\\HAJIMI-Drop\\docs\\handoffs\\evidence\\S1-03\\source-hashes.json",
+        "length":  1063,
+        "sha256":  "66E0C3037584150DAB7868E65F66C3051BBCB7C0FEB74D8B5F48D0A3D5CF676B"
+    },
+    {
+        "file":  "D:\\Program_code\\cloudflare_worker\\HAJIMI-Drop\\docs\\handoffs\\evidence\\S1-03\\test-final.txt",
+        "length":  4717,
+        "sha256":  "1FF54672EBF8D3A9FD96B4511D7B0BD49E2BC4BF4B06CA302C25E9FEA330542E"
+    },
+    {
+        "file":  "D:\\Program_code\\cloudflare_worker\\HAJIMI-Drop\\docs\\handoffs\\evidence\\S1-03\\toolchain.txt",
+        "length":  285,
+        "sha256":  "898C6185D9196E881E9B9A1A5A43FEB0B0E9F3B37C69DA0352E62B2FD7E88D86"
+    },
+    {
+        "file":  "D:\\Program_code\\cloudflare_worker\\HAJIMI-Drop\\docs\\handoffs\\evidence\\S1-03\\verification-results.json",
+        "length":  872,
+        "sha256":  "686605E4950D091AEF98EF56830F9C33A964A076A731CA02FD16BED56727B66D"
+    },
+    {
+        "file":  "D:\\Program_code\\cloudflare_worker\\HAJIMI-Drop\\docs\\handoffs\\S1-03.md",
+        "length":  14068,
+        "sha256":  "5A90B2E8CD88EC40C2538486BA66FB2A384E4A95F63D0367FF3D1BCC67D0A61B"
+    },
+    {
+        "file":  "D:\\Program_code\\cloudflare_worker\\HAJIMI-Drop\\locales\\en-US.json",
+        "length":  3242,
+        "sha256":  "B6E139AC012CA5105E70B8804BBDBF23E0B7EA502F7A60BCA6AF8CF911688462"
+    },
+    {
+        "file":  "D:\\Program_code\\cloudflare_worker\\HAJIMI-Drop\\locales\\zh-CN.json",
+        "length":  3279,
+        "sha256":  "D82D6B173644F024808D52C2F5C00750405471C4F3D79CAF705B456F0EF99F41"
+    }
+]

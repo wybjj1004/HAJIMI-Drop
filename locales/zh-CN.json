@@ -40,6 +40,12 @@
     "extract": "解压",
     "unsupported": "不支持的动作：{action_type}；已阻止执行"
   },
+  "legacy_template": {
+    "placeholder_unsupported": "已保留字节位置 {position} 的旧版占位符 {placeholder}（{reason}）",
+    "modifier_unsupported": "字节位置 {position} 的 {placeholder} 包含不支持的旧版修饰符 {modifier}；已保留整个占位符",
+    "unclosed_placeholder": "已保留字节位置 {position} 未闭合的旧版百分号占位符",
+    "percent_escape_unverified": "字节位置 {position} 的旧版百分号转义含义未经验证；已保留两个百分号"
+  },
   "template": {
     "placeholder_unknown": "未知模板占位符 {placeholder}（字节位置 {position}）",
     "unclosed_placeholder": "模板占位符未闭合（字节位置 {position}）",

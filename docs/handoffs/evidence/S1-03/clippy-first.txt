@@ -1,0 +1,29 @@
+﻿cargo fmt exit_code=0
+command=cargo +stable-x86_64-pc-windows-msvc clippy -p hajimi-core --all-targets -- -D warnings
+    Checking hajimi-core v0.1.0 (D:\Program_code\cloudflare_worker\HAJIMI-Drop\crates\hajimi-core)
+error: this block may be rewritten with the `?` operator
+   --> crates\hajimi-core\src\legacy_template.rs:124:12
+    |
+124 |       } else if let Some(part) = tag.strip_suffix("modified") {
+    |  ____________^
+125 | |         (part, "modified")
+126 | |     } else {
+127 | |         return None;
+128 | |     };
+    | |_____^
+    |
+    = help: for further information visit https://rust-lang.github.io/rust-clippy/rust-1.100.0/index.html#question_mark
+    = note: `-D clippy::question-mark` implied by `-D warnings`
+    = help: to override `-D warnings` add `#[allow(clippy::question_mark)]`
+help: replace it with
+    |
+124 ~     } else {
+125 +         let part = tag.strip_suffix("modified")?;
+126 +         (part, "modified")
+127 ~     };
+    |
+System.Management.Automation.RemoteException
+error: could not compile `hajimi-core` (lib) due to 1 previous error
+warning: build failed, waiting for other jobs to finish...
+error: could not compile `hajimi-core` (lib test) due to 1 previous error
+exit_code=101

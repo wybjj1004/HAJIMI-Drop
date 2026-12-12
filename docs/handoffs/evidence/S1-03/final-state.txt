@@ -1,0 +1,16 @@
+﻿checked=2026-12-13T03:38:09.0517895+08:00
+branch=stage/s1-core-engine
+HEAD=825cf5caef525dc3e613facd9752531087f53190
+command=git diff --check
+warning: in the working copy of 'crates/hajimi-core/src/lib.rs', LF will be replaced by CRLF the next time Git touches it
+warning: in the working copy of 'locales/en-US.json', LF will be replaced by CRLF the next time Git touches it
+warning: in the working copy of 'locales/zh-CN.json', LF will be replaced by CRLF the next time Git touches it
+exit_code=0
+git status --short:
+ M crates/hajimi-core/src/lib.rs
+ M locales/en-US.json
+ M locales/zh-CN.json
+?? crates/hajimi-core/src/legacy_template.rs
+?? crates/hajimi-core/tests/legacy_template_tests.rs
+?? docs/handoffs/S1-03.md
+?? docs/handoffs/evidence/S1-03/
