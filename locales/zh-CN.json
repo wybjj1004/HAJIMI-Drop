@@ -37,7 +37,13 @@
     "delete_permanent": "永久删除",
     "ignore": "忽略",
     "compress": "压缩",
-    "extract": "解压"
+    "extract": "解压",
+    "unsupported": "不支持的动作：{action_type}；已阻止执行"
+  },
+  "profile": {
+    "schema_version_missing": "配置缺少格式版本号",
+    "schema_version_unsupported": "不支持配置格式版本 {actual}；需要版本 {expected}",
+    "json_invalid": "配置 JSON 无效（类别 {category}，第 {line} 行，第 {column} 列）"
   },
   "status": {
     "success": "成功",

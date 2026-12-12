@@ -37,7 +37,13 @@
     "delete_permanent": "Delete Permanently",
     "ignore": "Ignore",
     "compress": "Compress",
-    "extract": "Extract"
+    "extract": "Extract",
+    "unsupported": "Unsupported action: {action_type}; execution is blocked"
+  },
+  "profile": {
+    "schema_version_missing": "Profile schema version is missing",
+    "schema_version_unsupported": "Unsupported profile schema version {actual}; expected {expected}",
+    "json_invalid": "Invalid profile JSON ({category}, line {line}, column {column})"
   },
   "status": {
     "success": "Success",
