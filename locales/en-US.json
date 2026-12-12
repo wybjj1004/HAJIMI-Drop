@@ -59,7 +59,9 @@
   "matcher": {
     "regex_invalid": "Invalid regular expression at condition {condition_index} ({condition_type})",
     "glob_invalid": "Invalid glob at condition {condition_index} ({condition_type})",
-    "condition_unsupported": "Unsupported basic condition {condition_index} ({condition_type})"
+    "condition_unsupported": "Unsupported basic condition {condition_index} ({condition_type})",
+    "hash_invalid": "Invalid SHA-256 at condition {condition_index} ({condition_type}); expected 64 hexadecimal digits",
+    "exif_tag_invalid": "Unsupported EXIF tag at condition {condition_index} ({condition_type})"
   },
   "profile": {
     "schema_version_missing": "Profile schema version is missing",

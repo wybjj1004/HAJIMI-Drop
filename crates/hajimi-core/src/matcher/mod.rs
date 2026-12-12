@@ -1,4 +1,5 @@
-//! Pure candidate matching; no filesystem access or directory enumeration.
+//! Candidate matching. BasicMatcher is pure; MetadataMatcher opts into lazy, read-only IO.
+//! See LazyFileContext for byte limits and file-consistency boundaries.
 //!
 //! Paths are lexical UTF-8: both `/` and `\` are separators on every host. Only
 //! separators are normalized; no canonicalization, dot resolution, duplicate-slash
@@ -25,8 +26,25 @@
 //! matches. Values are literal extensions, not glob patterns, and are not trimmed.
 
 mod basic;
+mod metadata;
 
 pub use basic::BasicMatcher;
+pub use metadata::{LazyFileContext, MetadataMatcher};
+
+// Keep unknown metadata unknown through negation, including mixed basic/content rules.
+fn combine(mode: crate::FilterMode, values: impl Iterator<Item = Option<bool>>) -> bool {
+    use crate::FilterMode;
+    let mut unknown = false;
+    for value in values {
+        match value {
+            None => unknown = true,
+            Some(false) if mode == FilterMode::All => return false,
+            Some(true) if mode != FilterMode::All => return mode == FilterMode::Any,
+            _ => {}
+        }
+    }
+    !unknown && mode != FilterMode::Any
+}
 
 /// Caller-supplied UTF-8 lexical path and metadata for exactly one file or directory.
 /// Times are signed Unix seconds (no local-time conversion). None means unavailable,

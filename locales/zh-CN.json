@@ -59,7 +59,9 @@
   "matcher": {
     "regex_invalid": "条件 {condition_index} 的正则表达式无效（{condition_type}）",
     "glob_invalid": "条件 {condition_index} 的通配符无效（{condition_type}）",
-    "condition_unsupported": "基础匹配器不支持条件 {condition_index}（{condition_type}）"
+    "condition_unsupported": "基础匹配器不支持条件 {condition_index}（{condition_type}）",
+    "hash_invalid": "条件 {condition_index} 的 SHA-256 无效（{condition_type}），应为 64 位十六进制字符",
+    "exif_tag_invalid": "条件 {condition_index} 的 EXIF 标签不受支持（{condition_type}）"
   },
   "profile": {
     "schema_version_missing": "配置缺少格式版本号",

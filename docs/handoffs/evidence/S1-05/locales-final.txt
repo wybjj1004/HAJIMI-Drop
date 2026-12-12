@@ -1,0 +1,6 @@
+﻿COMMAND=recursive bilingual locale leaf-key and placeholder parity; matcher source key coverage
+STARTED=2026-12-13T04:47:36.8943439+08:00
+LEAF_KEYS=62
+MATCHER_KEYS=matcher.condition_unsupported, matcher.exif_tag_invalid, matcher.glob_invalid, matcher.hash_invalid, matcher.regex_invalid
+All leaf keys and placeholder sets agree; all emitted matcher keys covered.
+EXIT_CODE=0

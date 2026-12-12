@@ -1,0 +1,20 @@
+COMPLETED_AT=2026-12-13T04:51:00.1987037+08:00
+CHECKED_AT=2026-12-13T04:51:00.3892407+08:00
+VERIFIED_AT=2026-12-13T04:51:00.5256376+08:00
+HEAD=af98e78513575c2e7b1dbaeef945727a90495e21
+BRANCH=stage/s1-core-engine
+NO_COMMIT_BRANCH_SWITCH_PUSH_MERGE=true
+HASHED_FILE_COUNT=27
+STABILITY=two consecutive SHA256/size/mtime observations identical; no sleep/polling
+MANIFEST_EXCLUSIONS=file-hashes.sha256 and exit-check.txt (avoid self-reference)
+BACKGROUND_TASKS=none; functions.manage_task list at 2026-12-13T04:50:23+08:00 confirmed none; all builds completed
+NO_BACKGROUND_WRITERS=true
+SCOPE=only S1-05 allowlist; preexisting tracked model/template/basic tests/architecture/workflow/plans/handoffs unchanged
+SHARED_PLANNING=no writes by this dev session; stage master owns it
+NO_OLD_REPOSITORY_ACCESS=true
+EXIT_STATE=IDLE after final response; no further file modifications
+FINAL_VERIFICATION=all recorded exit codes 0
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s test result: ok. 13 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s test result: ok. 17 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s test result: ok. 14 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.02s test result: ok. 16 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s test result: ok. 14 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+GIT_STATUS:
+ M Cargo.lock  M crates/hajimi-core/Cargo.toml  M crates/hajimi-core/src/matcher/basic.rs  M crates/hajimi-core/src/matcher/mod.rs  M locales/en-US.json  M locales/zh-CN.json ?? crates/hajimi-core/src/matcher/metadata.rs ?? crates/hajimi-core/tests/matcher_metadata_tests.rs ?? docs/handoffs/S1-05.md ?? docs/handoffs/evidence/S1-05/
+EXIT_CODE=0

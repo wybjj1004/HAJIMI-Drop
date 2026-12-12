@@ -17,7 +17,7 @@ pub struct BasicMatcher {
 }
 
 #[derive(Debug)]
-enum BasicCondition {
+pub(super) enum BasicCondition {
     Glob {
         pattern: Pattern,
         sensitive: bool,
@@ -66,23 +66,17 @@ impl BasicMatcher {
         }
         let path = candidate.path.replace('\\', "/");
         let name = path.trim_end_matches('/').rsplit('/').next().unwrap_or("");
-        let mut unknown = false;
-        for condition in &self.conditions {
-            match condition.matches(candidate, &path, name) {
-                None => unknown = true,
-                Some(false) if self.filter_mode == FilterMode::All => return false,
-                Some(true) if self.filter_mode != FilterMode::All => {
-                    return self.filter_mode == FilterMode::Any;
-                }
-                _ => {}
-            }
-        }
-        !unknown && self.filter_mode != FilterMode::Any
+        super::combine(
+            self.filter_mode,
+            self.conditions
+                .iter()
+                .map(|condition| condition.matches(candidate, &path, name)),
+        )
     }
 }
 
 impl BasicCondition {
-    fn compile(condition: &Condition, index: usize) -> Result<Self, CoreError> {
+    pub(super) fn compile(condition: &Condition, index: usize) -> Result<Self, CoreError> {
         Ok(match condition {
             Condition::NameGlob {
                 pattern,
@@ -146,7 +140,12 @@ impl BasicCondition {
         })
     }
 
-    fn matches(&self, candidate: &Candidate<'_>, path: &str, name: &str) -> Option<bool> {
+    pub(super) fn matches(
+        &self,
+        candidate: &Candidate<'_>,
+        path: &str,
+        name: &str,
+    ) -> Option<bool> {
         Some(match self {
             Self::Glob {
                 pattern,
@@ -217,7 +216,7 @@ fn compare<T: Ord>(actual: T, comparison: Comparison, expected: T) -> bool {
     }
 }
 
-fn config_error(key: &str, index: usize, kind: &str) -> CoreError {
+pub(super) fn config_error(key: &str, index: usize, kind: &str) -> CoreError {
     let mut message = LocalizedMessage::new(key);
     message
         .params

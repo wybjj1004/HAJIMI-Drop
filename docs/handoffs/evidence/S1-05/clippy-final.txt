@@ -1,0 +1,14 @@
+﻿COMMAND=cargo clippy -p hajimi-core --all-targets -- -D warnings
+STARTED=2026-12-13T04:47:35.1010177+08:00
+cargo :     Checking hajimi-core v0.1.0 (D:\Program_code\cloudflare_worker\HAJIMI-Drop\crates\hajimi-core)
+At D:\Program_code\cloudflare_worker\HAJIMI-Drop\docs\handoffs\evidence\S1-05\verify.ps1:25 char:87
++ ... warnings' { cargo clippy -p hajimi-core --all-targets -- -D warnings  ...
++                 ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+    + CategoryInfo          : NotSpecified: (    Checking ha...es\hajimi-core):String) [], RemoteException
+    + FullyQualifiedErrorId : NativeCommandError
+ 
+    Finished `dev` profile [unoptimized + debuginfo] target(s) in 0.84s
+
+
+EXIT_CODE=0
+FINISHED=2026-12-13T04:47:36.1890904+08:00
