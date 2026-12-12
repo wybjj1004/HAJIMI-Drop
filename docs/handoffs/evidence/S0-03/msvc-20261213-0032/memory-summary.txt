@@ -1,0 +1,54 @@
+﻿=== S0-03 MSVC Release Memory Measurement Summary ===
+OS: Microsoft Windows 11 专业版 (10.0.22631, Build 22631)
+WebView2 Runtime: 158.0.4370.61
+System DPI: 96 (100%)
+Screen: \\.\DISPLAY1 Primary=True Bounds=1536x864
+Launch: 2026-12-13T00:36:22.3987059+08:00 | Host PID: 29384 | CleanExit: True (code 0)
+Other msedgewebview2 count: before=13, after=13
+Post-exit residual tracked processes: 0
+
+--- State Stats (MiB = bytes / 1048576) ---
+cold_start_polling (n=5, procs=1..1): Private min/med/max = 1.859 / 1.859 / 1.859 MiB | WS min/med/max = 9.707 / 9.707 / 9.707 MiB
+tray_initial (n=5, procs=1..1): Private min/med/max = 1.773 / 1.773 / 1.773 MiB | WS min/med/max = 9.66 / 9.66 / 9.66 MiB
+settings_open (n=5, procs=7..7): Private min/med/max = 143.27 / 143.309 / 143.332 MiB | WS min/med/max = 341.262 / 342.922 / 343.234 MiB
+tray_after_settings_close (n=5, procs=1..1): Private min/med/max = 6.684 / 6.773 / 6.773 MiB | WS min/med/max = 27.777 / 27.781 / 27.781 MiB
+settings_reopen (n=1, procs=7..7): Private min/med/max = 150.602 / 150.602 / 150.602 MiB | WS min/med/max = 350.289 / 350.289 / 350.289 MiB
+tray_after_settings_reopen_close (n=1, procs=1..1): Private min/med/max = 8.199 / 8.199 / 8.199 MiB | WS min/med/max = 33.336 / 33.336 / 33.336 MiB
+floating_visible (n=5, procs=7..7): Private min/med/max = 144.008 / 144.008 / 144.246 MiB | WS min/med/max = 348.125 / 348.141 / 348.25 MiB
+tray_after_floating_destroy (n=5, procs=1..1): Private min/med/max = 8.082 / 8.176 / 8.203 MiB | WS min/med/max = 33.527 / 33.578 / 33.594 MiB
+
+--- Visible Window Snapshots ---
+[settings_reopen] count=4
+  HWND=3868462 Class=UAC_InputIndicatorOverlayWnd Title='' Size=40x40px DPI=120 TopMost=True Layered=False ToolWin=False
+  HWND=12061960 Class=UAC Input Indicator Title='' Size=40x40px DPI=120 TopMost=True Layered=True ToolWin=False
+  HWND=4067254 Class=Tauri Window Title='通用设置' Size=534x318px DPI=120 TopMost=False Layered=False ToolWin=False
+  HWND=4592582 Class=Tao Thread Event Target Title='' Size=14x14px DPI=120 TopMost=False Layered=True ToolWin=True
+[tray_after_floating_destroy] count=3
+  HWND=3868462 Class=UAC_InputIndicatorOverlayWnd Title='' Size=40x40px DPI=120 TopMost=True Layered=False ToolWin=False
+  HWND=12061960 Class=UAC Input Indicator Title='' Size=40x40px DPI=120 TopMost=True Layered=True ToolWin=False
+  HWND=4592582 Class=Tao Thread Event Target Title='' Size=14x14px DPI=120 TopMost=False Layered=True ToolWin=True
+[settings_open] count=4
+  HWND=11013964 Class=UAC_InputIndicatorOverlayWnd Title='' Size=40x40px DPI=120 TopMost=True Layered=False ToolWin=False
+  HWND=2494216 Class=UAC Input Indicator Title='' Size=40x40px DPI=120 TopMost=True Layered=True ToolWin=False
+  HWND=31329194 Class=Tauri Window Title='通用设置' Size=534x318px DPI=120 TopMost=False Layered=False ToolWin=False
+  HWND=4592582 Class=Tao Thread Event Target Title='' Size=14x14px DPI=120 TopMost=False Layered=True ToolWin=True
+[floating_visible] count=4
+  HWND=2954424 Class=Tauri Window Title='显示悬浮目标框' Size=136x96px DPI=120 TopMost=True Layered=False ToolWin=False
+  HWND=3868462 Class=UAC_InputIndicatorOverlayWnd Title='' Size=40x40px DPI=120 TopMost=True Layered=False ToolWin=False
+  HWND=12061960 Class=UAC Input Indicator Title='' Size=40x40px DPI=120 TopMost=True Layered=True ToolWin=False
+  HWND=4592582 Class=Tao Thread Event Target Title='' Size=14x14px DPI=120 TopMost=False Layered=True ToolWin=True
+[tray_after_settings_close] count=1
+  HWND=4592582 Class=Tao Thread Event Target Title='' Size=14x14px DPI=120 TopMost=False Layered=True ToolWin=True
+
+--- runtime.jsonl ---
+  {"event":{"mode":"tray_only","pid":29384,"started":true},"unix_ms":1797093382518}
+  {"event":{"window_created":"settings"},"unix_ms":1797093439774}
+  {"event":{"window_destroyed":"settings"},"unix_ms":1797093467994}
+  {"event":{"last_window_closed_process_kept":true},"unix_ms":1797093468093}
+  {"event":{"window_created":"settings"},"unix_ms":1797093525338}
+  {"event":{"window_destroyed":"settings"},"unix_ms":1797093528582}
+  {"event":{"last_window_closed_process_kept":true},"unix_ms":1797093528601}
+  {"event":{"window_created":"floating"},"unix_ms":1797093548798}
+  {"event":{"window_destroyed":"floating"},"unix_ms":1797093604015}
+  {"event":{"last_window_closed_process_kept":true},"unix_ms":1797093604036}
+

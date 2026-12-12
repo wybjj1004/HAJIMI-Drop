@@ -1,0 +1,20 @@
+﻿
+
+FullName         : D:\Program_code\cloudflare_worker\HAJIMI-Drop\target\s0-03\msvc-20261212-2348\cargo\release\hajimi-m
+                   0-spike.exe
+Length           : 9299968
+LastWriteTimeUtc : 2026/12/12 16:35:31
+
+
+
+
+
+
+Algorithm : SHA256
+Hash      : E1F5DB7341F656F5C439D8C0721583A2DA9EE59A93189D544F8BB1A2056CB997
+Path      : D:\Program_code\cloudflare_worker\HAJIMI-Drop\target\s0-03\msvc-20261212-2348\cargo\release\hajimi-m0-spike
+            .exe
+
+
+
+

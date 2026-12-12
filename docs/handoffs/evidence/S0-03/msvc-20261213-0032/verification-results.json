@@ -1,0 +1,26 @@
+﻿[
+    {
+        "command":  "build",
+        "exit_code":  0,
+        "start":  "2026-12-13T00:35:08.9323579+08:00",
+        "log":  "D:\\Program_code\\cloudflare_worker\\HAJIMI-Drop\\target\\s0-03\\msvc-20261213-0032\\build.log"
+    },
+    {
+        "command":  "test",
+        "exit_code":  0,
+        "start":  "2026-12-13T00:35:32.2606155+08:00",
+        "log":  "D:\\Program_code\\cloudflare_worker\\HAJIMI-Drop\\target\\s0-03\\msvc-20261213-0032\\test.log"
+    },
+    {
+        "command":  "clippy",
+        "exit_code":  0,
+        "start":  "2026-12-13T00:35:35.6268888+08:00",
+        "log":  "D:\\Program_code\\cloudflare_worker\\HAJIMI-Drop\\target\\s0-03\\msvc-20261213-0032\\clippy.log"
+    },
+    {
+        "command":  "fmt",
+        "exit_code":  0,
+        "start":  "2026-12-13T00:35:37.7282809+08:00",
+        "log":  "D:\\Program_code\\cloudflare_worker\\HAJIMI-Drop\\target\\s0-03\\msvc-20261213-0032\\fmt.log"
+    }
+]

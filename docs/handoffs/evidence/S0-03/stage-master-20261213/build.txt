@@ -1,0 +1,10 @@
+﻿COMMAND=cargo +stable-x86_64-pc-windows-msvc build --release --manifest-path spike/m0-floating-target/src-tauri/Cargo.toml --offline --locked
+cargo.exe :    Compiling hajimi-m0-spike v0.0.0 (D:\Program_code\cloudflare_worker\HAJIMI-Drop\spike\m0-floating-target
+\src-tauri)
+At line:1 char:947
++ ...  "$outDir\$($check.Name).log" -Encoding utf8; & cargo @a 2>&1 | Out-F ...
++                                                   ~~~~~~~~~~~~~~~
+    + CategoryInfo          : NotSpecified: (   Compiling ha...rget\src-tauri):String) [], RemoteException
+    + FullyQualifiedErrorId : NativeCommandError
+ 
+    Finished `release` profile [optimized] target(s) in 18.70s

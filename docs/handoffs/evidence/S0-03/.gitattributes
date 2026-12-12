@@ -1,0 +1,2 @@
+# Preserve archived evidence bytes (including BOM and original line endings) across checkout.
+* -text

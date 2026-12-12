@@ -1,0 +1,21 @@
+﻿COMMAND=cargo +stable-x86_64-pc-windows-msvc test --manifest-path spike/m0-floating-target/src-tauri/Cargo.toml --offline --locked
+cargo.exe :    Compiling hajimi-m0-spike v0.0.0 (D:\Program_code\cloudflare_worker\HAJIMI-Drop\spike\m0-floating-target
+\src-tauri)
+At line:1 char:947
++ ...  "$outDir\$($check.Name).log" -Encoding utf8; & cargo @a 2>&1 | Out-F ...
++                                                   ~~~~~~~~~~~~~~~
+    + CategoryInfo          : NotSpecified: (   Compiling ha...rget\src-tauri):String) [], RemoteException
+    + FullyQualifiedErrorId : NativeCommandError
+ 
+    Finished `test` profile [unoptimized + debuginfo] target(s) in 2.07s
+     Running unittests src\main.rs (target\s0-03\msvc-20261212-2348\cargo\debug\build\hajimi-m0-spike/5d165938d62e8a56\
+out\hajimi_m0_spike-5d165938d62e8a56.exe)
+
+running 4 tests
+test drop_paths::tests::rejects_empty_and_relative_inputs ... ok
+test tests::parses_known_spike_commands_and_rejects_unknown ... ok
+test drop_paths::tests::preserves_file_and_directory_spelling_without_touching_sources ... ok
+test drop_paths::tests::preserves_non_unicode_windows_path_units ... ok
+
+test result: ok. 4 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+

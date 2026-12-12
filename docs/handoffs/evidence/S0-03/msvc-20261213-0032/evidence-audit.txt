@@ -1,0 +1,11 @@
+﻿Independent raw-data audit: all sums recomputed from integer bytes; MiB = bytes / 1048576.
+cold_start_polling: n=5; Private min/median/max=1.859375/1.859375/1.859375; WS=9.707031/9.707031/9.707031; first=2026-12-13T00:36:22.7887141+08:00; last=2026-12-13T00:36:28.7206273+08:00
+tray_initial: n=5; Private min/median/max=1.773438/1.773438/1.773438; WS=9.660156/9.660156/9.660156; first=2026-12-13T00:36:55.5387814+08:00; last=2026-12-13T00:37:18.6307289+08:00
+settings_open: n=5; Private min/median/max=143.269531/143.308594/143.332031; WS=341.261719/342.921875/343.234375; first=2026-12-13T00:37:30.7673872+08:00; last=2026-12-13T00:37:47.5580300+08:00
+tray_after_settings_close: n=5; Private min/median/max=6.683594/6.773438/6.773438; WS=27.777344/27.781250/27.781250; first=2026-12-13T00:38:18.8014609+08:00; last=2026-12-13T00:38:42.3388649+08:00
+settings_reopen: n=1; Private min/median/max=150.601563/150.601563/150.601563; WS=350.289063/350.289063/350.289063; first=2026-12-13T00:38:47.9112680+08:00; last=2026-12-13T00:38:47.9112680+08:00
+tray_after_settings_reopen_close: n=1; Private min/median/max=8.199219/8.199219/8.199219; WS=33.335938/33.335938/33.335938; first=2026-12-13T00:39:03.7031751+08:00; last=2026-12-13T00:39:03.7031751+08:00
+floating_visible: n=5; Private min/median/max=144.007813/144.007813/144.246094; WS=348.125000/348.140625/348.250000; first=2026-12-13T00:39:39.8004509+08:00; last=2026-12-13T00:40:03.2730973+08:00
+tray_after_floating_destroy: n=5; Private min/median/max=8.082031/8.175781/8.203125; WS=33.527344/33.578125/33.593750; first=2026-12-13T00:40:35.0745787+08:00; last=2026-12-13T00:40:57.9507234+08:00
+Unrelated WebView2 identity differences before/after: 0 (a nonzero difference alone is not proof this app changed them)
+RAW_DATA_AUDIT_EXIT=0

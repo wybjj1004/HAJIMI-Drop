@@ -1,0 +1,10 @@
+{"event":{"mode":"tray_only","pid":29384,"started":true},"unix_ms":1797093382518}
+{"event":{"window_created":"settings"},"unix_ms":1797093439774}
+{"event":{"window_destroyed":"settings"},"unix_ms":1797093467994}
+{"event":{"last_window_closed_process_kept":true},"unix_ms":1797093468093}
+{"event":{"window_created":"settings"},"unix_ms":1797093525338}
+{"event":{"window_destroyed":"settings"},"unix_ms":1797093528582}
+{"event":{"last_window_closed_process_kept":true},"unix_ms":1797093528601}
+{"event":{"window_created":"floating"},"unix_ms":1797093548798}
+{"event":{"window_destroyed":"floating"},"unix_ms":1797093604015}
+{"event":{"last_window_closed_process_kept":true},"unix_ms":1797093604036}

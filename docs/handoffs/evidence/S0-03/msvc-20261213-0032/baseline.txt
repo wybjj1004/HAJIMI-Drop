@@ -1,0 +1,19 @@
+﻿Session=e4c297c6-88d0-4222-94d7-4db678f26eb0
+Timestamp=2026-12-13T00:34:03.0893008+08:00
+--- Git ---
+?? .planning/
+?? docs/handoffs/S0-03.md
+?? spike/
+spike/m0-floating-target
+f83a733ed08ee3438b793369f5c5795b8f50a507
+--- Toolchain ---
+cargo 1.100.1 (3acc79c0c 2026-11-05)
+rustc 1.100.1 (20ddd0171 2026-11-25)
+binary: rustc
+commit-hash: 20ddd01716a87c0fcf06ae4752d85a4abc15bcdf
+commit-date: 2026-11-25
+host: x86_64-pc-windows-msvc
+release: 1.100.1
+LLVM version: 23.1.5
+clippy 0.1.100 (20ddd01716 2026-11-25)
+rustfmt 1.11.0-stable (20ddd01716 2026-11-25)
