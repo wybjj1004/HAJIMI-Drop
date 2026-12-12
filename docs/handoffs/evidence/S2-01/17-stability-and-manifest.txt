@@ -1,0 +1,45 @@
+﻿SOURCE_HASH_MATCH: Cargo.toml
+SOURCE_HASH_MATCH: Cargo.lock
+SOURCE_HASH_MATCH: crates/hajimi-platform/Cargo.toml
+SOURCE_HASH_MATCH: crates/hajimi-platform/src/lib.rs
+SOURCE_HASH_MATCH: crates/hajimi-platform/src/mock.rs
+SOURCE_HASH_MATCH: crates/hajimi-platform/tests/platform_tests.rs
+SOURCE_HASH_MATCH: locales/en-US.json
+SOURCE_HASH_MATCH: locales/zh-CN.json
+FINAL_MANIFEST: 2026-12-13T06:16:39.5148338+08:00
+ M Cargo.lock
+ M Cargo.toml
+ M locales/en-US.json
+ M locales/zh-CN.json
+?? crates/hajimi-platform/Cargo.toml
+?? crates/hajimi-platform/src/lib.rs
+?? crates/hajimi-platform/src/mock.rs
+?? crates/hajimi-platform/tests/platform_tests.rs
+?? docs/handoffs/S2-01.md
+?? docs/handoffs/evidence/S2-01/01-red-missing-api.txt
+?? docs/handoffs/evidence/S2-01/02-red-behavior.txt
+?? docs/handoffs/evidence/S2-01/02-red-stderr.txt
+?? docs/handoffs/evidence/S2-01/02-red-stdout.txt
+?? docs/handoffs/evidence/S2-01/03-green-platform.txt
+?? docs/handoffs/evidence/S2-01/04-format-initial.txt
+?? docs/handoffs/evidence/S2-01/05-format-apply.txt
+?? docs/handoffs/evidence/S2-01/06-mutation-lock.txt
+?? docs/handoffs/evidence/S2-01/07-platform-final.txt
+?? docs/handoffs/evidence/S2-01/08-workspace-final.txt
+?? docs/handoffs/evidence/S2-01/09-clippy-final.txt
+?? docs/handoffs/evidence/S2-01/10-fmt-final.txt
+?? docs/handoffs/evidence/S2-01/11-red-meta-coverage.txt
+?? docs/handoffs/evidence/S2-01/12-platform-final.txt
+?? docs/handoffs/evidence/S2-01/13-workspace-final.txt
+?? docs/handoffs/evidence/S2-01/14-clippy-final.txt
+?? docs/handoffs/evidence/S2-01/15-fmt-final.txt
+?? docs/handoffs/evidence/S2-01/16-final-audit.txt
+?? docs/handoffs/evidence/S2-01/api-before-green.rs.txt
+?? docs/handoffs/evidence/S2-01/final-source-sha256.txt
+?? docs/handoffs/evidence/S2-01/mock-red-stub.rs.txt
+?? docs/handoffs/evidence/S2-01/tests-before-implementation.rs.txt
+?? docs/handoffs/evidence/S2-01/verification-summary.txt
+?? docs/handoffs/evidence/S2-01/worker-ledger.md
+BRANCH: stage/s2-platform-executor
+HEAD: 16e64182c0390164d7ddbc8572ad2557725a6b93
+git diff --check EXIT_CODE: 0

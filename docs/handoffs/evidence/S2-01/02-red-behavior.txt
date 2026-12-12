@@ -1,0 +1,112 @@
+﻿COMMAND: cargo test -p hajimi-platform
+PHASE: RED - compilable no-op mock; locale key absent
+
+running 0 tests
+
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+
+running 12 tests
+test autostart_failures_preserve_previous_state ... FAILED
+test all_errors_have_stable_keys_and_only_code_parameters ... ok
+test lock_state_is_per_path_and_probe_failures_are_distinct ... FAILED
+test invalid_inputs_fail_structurally_without_mutation ... FAILED
+test mock_instances_do_not_share_state_or_faults ... ok
+test services_are_object_safe_and_usable_by_an_executor ... FAILED
+test credential_failures_preserve_state_and_do_not_expose_values ... FAILED
+test full_locale_catalogs_have_identical_keys_and_parameters ... FAILED
+test credentials_roundtrip_binary_overwrite_and_delete_idempotently ... FAILED
+test autostart_defaults_to_disabled_and_sets_idempotently ... FAILED
+test trash_failure_is_persistent_and_recoverable_without_recording_success ... FAILED
+test trash_records_exact_paths_without_requiring_a_real_file ... FAILED
+
+failures:
+
+---- autostart_failures_preserve_previous_state stdout ----
+
+thread 'autostart_failures_preserve_previous_state' (29500) panicked at crates\hajimi-platform\tests\platform_tests.rs:142:5:
+assertion failed: platform.set_autostart_enabled(true).is_err()
+note: run with `RUST_BACKTRACE=1` environment variable to display a backtrace
+
+---- lock_state_is_per_path_and_probe_failures_are_distinct stdout ----
+
+thread 'lock_state_is_per_path_and_probe_failures_are_distinct' (39356) panicked at crates\hajimi-platform\tests\platform_tests.rs:71:5:
+assertion failed: !platform.is_available(path)?
+
+---- invalid_inputs_fail_structurally_without_mutation stdout ----
+
+thread 'invalid_inputs_fail_structurally_without_mutation' (14172) panicked at crates\hajimi-platform\tests\platform_tests.rs:175:9:
+assertion `left == right` failed
+  left: Ok(())
+ right: Err(PlatformError { operation: SecretWrite, kind: InvalidInput })
+
+---- services_are_object_safe_and_usable_by_an_executor stdout ----
+
+thread 'services_are_object_safe_and_usable_by_an_executor' (10692) panicked at crates\hajimi-platform\tests\platform_tests.rs:21:9:
+assertion `left == right` failed
+  left: None
+ right: Some([116, 101, 115, 116, 45, 111, 110, 108, 121])
+
+---- credential_failures_preserve_state_and_do_not_expose_values stdout ----
+Error: "fault ignored"
+
+---- full_locale_catalogs_have_identical_keys_and_parameters stdout ----
+
+thread 'full_locale_catalogs_have_identical_keys_and_parameters' (31960) panicked at crates\hajimi-platform\tests\platform_tests.rs:213:5:
+assertion `left == right` failed
+  left: None
+ right: Some({"operation", "reason"})
+
+---- credentials_roundtrip_binary_overwrite_and_delete_idempotently stdout ----
+Error: "missing credential"
+
+---- autostart_defaults_to_disabled_and_sets_idempotently stdout ----
+
+thread 'autostart_defaults_to_disabled_and_sets_idempotently' (15732) panicked at crates\hajimi-platform\tests\platform_tests.rs:132:9:
+assertion `left == right` failed
+  left: false
+ right: true
+
+---- trash_failure_is_persistent_and_recoverable_without_recording_success stdout ----
+
+thread 'trash_failure_is_persistent_and_recoverable_without_recording_success' (20560) panicked at crates\hajimi-platform\tests\platform_tests.rs:52:9:
+assertion `left == right` failed
+  left: Ok(())
+ right: Err(PlatformError { operation: Trash, kind: PermissionDenied })
+
+---- trash_records_exact_paths_without_requiring_a_real_file stdout ----
+
+thread 'trash_records_exact_paths_without_requiring_a_real_file' (35148) panicked at crates\hajimi-platform\tests\platform_tests.rs:42:5:
+assertion `left == right` failed
+  left: []
+ right: ["virtual/目录.txt", "virtual/folder"]
+
+
+failures:
+    autostart_defaults_to_disabled_and_sets_idempotently
+    autostart_failures_preserve_previous_state
+    credential_failures_preserve_state_and_do_not_expose_values
+    credentials_roundtrip_binary_overwrite_and_delete_idempotently
+    full_locale_catalogs_have_identical_keys_and_parameters
+    invalid_inputs_fail_structurally_without_mutation
+    lock_state_is_per_path_and_probe_failures_are_distinct
+    services_are_object_safe_and_usable_by_an_executor
+    trash_failure_is_persistent_and_recoverable_without_recording_success
+    trash_records_exact_paths_without_requiring_a_real_file
+
+test result: FAILED. 2 passed; 10 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+cargo :    Compiling hajimi-platform v0.1.0 (D:\Program_code\cloudflare_worker\HAJIMI-Drop\crates\hajimi-platform)
+At line:1 char:791
++ ...  UTF8 $log; cargo test -p hajimi-platform 1> docs/handoffs/evidence/S ...
++                 ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+    + CategoryInfo          : NotSpecified: (   Compiling ha...ajimi-platform):String) [], RemoteException
+    + FullyQualifiedErrorId : NativeCommandError
+ 
+    Finished `test` profile [unoptimized + debuginfo] target(s) in 0.88s
+     Running unittests src\lib.rs (target\debug\build\hajimi-platform/e34f4bfaffd4ae44\out\hajimi_platform-e34f4bfaffd4
+ae44.exe)
+     Running tests\platform_tests.rs (target\debug\build\hajimi-platform/1af7f092f4da9b72\out\platform_tests-1af7f092f4
+da9b72.exe)
+error: test failed, to rerun pass `-p hajimi-platform --test platform_tests`
+EXIT_CODE: 101

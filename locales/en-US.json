@@ -82,6 +82,9 @@
     "schema_version_unsupported": "Unsupported profile schema version {actual}; expected {expected}",
     "json_invalid": "Invalid profile JSON ({category}, line {line}, column {column})"
   },
+  "platform": {
+    "operation_failed": "Platform operation failed ({operation}: {reason})"
+  },
   "status": {
     "success": "Success",
     "skipped": "Skipped",

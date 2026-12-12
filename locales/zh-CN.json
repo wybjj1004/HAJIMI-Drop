@@ -82,6 +82,9 @@
     "schema_version_unsupported": "不支持配置格式版本 {actual}；需要版本 {expected}",
     "json_invalid": "配置 JSON 无效（类别 {category}，第 {line} 行，第 {column} 列）"
   },
+  "platform": {
+    "operation_failed": "平台操作失败（{operation}：{reason}）"
+  },
   "status": {
     "success": "成功",
     "skipped": "已跳过",

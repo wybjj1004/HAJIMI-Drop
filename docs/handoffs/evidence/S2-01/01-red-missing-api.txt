@@ -1,0 +1,35 @@
+﻿COMMAND: cargo test -p hajimi-platform
+PHASE: RED - public API not implemented
+cargo :    Compiling serde_core v1.0.230
+At line:1 char:785
++ ... ntent -Encoding UTF8 $log; cargo test -p hajimi-platform 2>&1 | Out-F ...
++                                ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+    + CategoryInfo          : NotSpecified: (   Compiling serde_core v1.0.230:String) [], RemoteException
+    + FullyQualifiedErrorId : NativeCommandError
+ 
+   Compiling hajimi-platform v0.1.0 (D:\Program_code\cloudflare_worker\HAJIMI-Drop\crates\hajimi-platform)
+   Compiling serde_json v1.0.157
+error[E0432]: unresolved imports `hajimi_platform::mock::MockPlatform`, `hajimi_platform::AutostartProvider`, `hajimi_p
+latform::FileLockProbe`, `hajimi_platform::PlatformError`, `hajimi_platform::PlatformErrorKind`, `hajimi_platform::Plat
+formOperation`, `hajimi_platform::PlatformServices`, `hajimi_platform::SecretStore`, `hajimi_platform::TrashProvider`
+ --> crates\hajimi-platform\tests\platform_tests.rs:2:5
+  |
+2 |     mock::MockPlatform, AutostartProvider, FileLockProbe, PlatformError, PlatformErrorKind,
+  |     ^^^^^^------------  ^^^^^^^^^^^^^^^^^  ^^^^^^^^^^^^^  ^^^^^^^^^^^^^  ^^^^^^^^^^^^^^^^^ no `PlatformErrorKind` i
+n the root
+  |           |             |                  |              |
+  |           |             |                  |              no `PlatformError` in the root
+  |           |             |                  no `FileLockProbe` in the root
+  |           |             no `AutostartProvider` in the root
+  |           no `MockPlatform` in `mock`
+3 |     PlatformOperation, PlatformServices, SecretStore, TrashProvider,
+  |     ^^^^^^^^^^^^^^^^^  ^^^^^^^^^^^^^^^^  ^^^^^^^^^^^  ^^^^^^^^^^^^^ no `TrashProvider` in the root
+  |     |                  |                 |
+  |     |                  |                 no `SecretStore` in the root
+  |     |                  no `PlatformServices` in the root
+  |     no `PlatformOperation` in the root
+
+For more information about this error, try `rustc --explain E0432`.
+error: could not compile `hajimi-platform` (test "platform_tests") due to 1 previous error
+warning: build failed, waiting for other jobs to finish...
+EXIT_CODE: 101

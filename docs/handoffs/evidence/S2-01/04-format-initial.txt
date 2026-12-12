@@ -1,0 +1,257 @@
+Diff in \\?\D:\Program_code\cloudflare_worker\HAJIMI-Drop\crates\hajimi-platform\src\lib.rs:119:
+ }
+ 
+ /// Object-safe bundle for executor injection; individual providers remain usable separately.
+-pub trait PlatformServices: TrashProvider + SecretStore + AutostartProvider + FileLockProbe {}
++pub trait PlatformServices:
++    TrashProvider + SecretStore + AutostartProvider + FileLockProbe
++{
++}
+ 
+ impl<T: TrashProvider + SecretStore + AutostartProvider + FileLockProbe + ?Sized> PlatformServices
+     for T
+Diff in \\?\D:\Program_code\cloudflare_worker\HAJIMI-Drop\crates\hajimi-platform\src\mock.rs:46:
+ 
+     fn check(&self, operation: PlatformOperation, valid: bool) -> Result<(), PlatformError> {
+         if !valid {
+-            return Err(PlatformError::new(operation, PlatformErrorKind::InvalidInput));
++            return Err(PlatformError::new(
++                operation,
++                PlatformErrorKind::InvalidInput,
++            ));
+         }
+         match self.failures.get(&operation) {
+             Some(kind) => Err(PlatformError::new(operation, *kind)),
+Diff in \\?\D:\Program_code\cloudflare_worker\HAJIMI-Drop\crates\hajimi-platform\tests\platform_tests.rs:35:
+ #[test]
+ fn trash_records_exact_paths_without_requiring_a_real_file() -> TestResult {
+     let mut platform = MockPlatform::default();
+-    let paths = [PathBuf::from("virtual/目录.txt"), PathBuf::from("virtual/folder")];
++    let paths = [
++        PathBuf::from("virtual/目录.txt"),
++        PathBuf::from("virtual/folder"),
++    ];
+     for path in &paths {
+         platform.move_to_trash(path)?;
+     }
+Diff in \\?\D:\Program_code\cloudflare_worker\HAJIMI-Drop\crates\hajimi-platform\tests\platform_tests.rs:47:
+ #[test]
+ fn trash_failure_is_persistent_and_recoverable_without_recording_success() -> TestResult {
+     let mut platform = MockPlatform::default();
+-    platform.set_failure(PlatformOperation::Trash, Some(PlatformErrorKind::PermissionDenied));
++    platform.set_failure(
++        PlatformOperation::Trash,
++        Some(PlatformErrorKind::PermissionDenied),
++    );
+     for _ in 0..2 {
+         assert_eq!(
+             platform.move_to_trash(Path::new("virtual/private.txt")),
+Diff in \\?\D:\Program_code\cloudflare_worker\HAJIMI-Drop\crates\hajimi-platform\tests\platform_tests.rs:54:
+-            Err(PlatformError::new(PlatformOperation::Trash, PlatformErrorKind::PermissionDenied))
++            Err(PlatformError::new(
++                PlatformOperation::Trash,
++                PlatformErrorKind::PermissionDenied
++            ))
+         );
+     }
+     assert!(platform.trashed_paths().is_empty());
+Diff in \\?\D:\Program_code\cloudflare_worker\HAJIMI-Drop\crates\hajimi-platform\tests\platform_tests.rs:58:
+     platform.set_failure(PlatformOperation::Trash, None);
+     platform.move_to_trash(Path::new("virtual/private.txt"))?;
+-    assert_eq!(platform.trashed_paths(), [PathBuf::from("virtual/private.txt")]);
++    assert_eq!(
++        platform.trashed_paths(),
++        [PathBuf::from("virtual/private.txt")]
++    );
+     Ok(())
+ }
+ 
+Diff in \\?\D:\Program_code\cloudflare_worker\HAJIMI-Drop\crates\hajimi-platform\tests\platform_tests.rs:71:
+     assert!(!platform.is_available(path)?);
+     assert!(platform.is_available(Path::new("virtual/other.txt"))?);
+     platform.set_failure(PlatformOperation::LockProbe, Some(PlatformErrorKind::Io));
+-    assert_eq!(platform.is_available(path), Err(PlatformError::new(PlatformOperation::LockProbe, PlatformErrorKind::Io)));
++    assert_eq!(
++        platform.is_available(path),
++        Err(PlatformError::new(
++            PlatformOperation::LockProbe,
++            PlatformErrorKind::Io
++        ))
++    );
+     platform.set_failure(PlatformOperation::LockProbe, None);
+     assert!(!platform.is_available(path)?);
+     platform.set_locked(path, false);
+Diff in \\?\D:\Program_code\cloudflare_worker\HAJIMI-Drop\crates\hajimi-platform\tests\platform_tests.rs:104:
+ fn credential_failures_preserve_state_and_do_not_expose_values() -> TestResult {
+     let mut platform = MockPlatform::default();
+     platform.set_secret("private-reference", b"private-value")?;
+-    for operation in [PlatformOperation::SecretRead, PlatformOperation::SecretWrite, PlatformOperation::SecretDelete] {
++    for operation in [
++        PlatformOperation::SecretRead,
++        PlatformOperation::SecretWrite,
++        PlatformOperation::SecretDelete,
++    ] {
+         platform.set_failure(operation, Some(PlatformErrorKind::Unavailable));
+         let error = match operation {
+             PlatformOperation::SecretRead => platform.get_secret("private-reference").err(),
+Diff in \\?\D:\Program_code\cloudflare_worker\HAJIMI-Drop\crates\hajimi-platform\tests\platform_tests.rs:111:
+-            PlatformOperation::SecretWrite => platform.set_secret("private-reference", b"overwrite").err(),
++            PlatformOperation::SecretWrite => {
++                platform.set_secret("private-reference", b"overwrite").err()
++            }
+             PlatformOperation::SecretDelete => platform.delete_secret("private-reference").err(),
+             _ => return Err("unexpected test operation".into()),
+-        }.ok_or("fault ignored")?;
++        }
++        .ok_or("fault ignored")?;
+         assert_eq!(error.operation, operation);
+         assert_eq!(error.kind, PlatformErrorKind::Unavailable);
+         assert!(!format!("{error:?} {error}").contains("private-"));
+Diff in \\?\D:\Program_code\cloudflare_worker\HAJIMI-Drop\crates\hajimi-platform\tests\platform_tests.rs:118:
+         platform.set_autostart_enabled(true)?;
+         platform.set_failure(operation, None);
+-        assert_eq!(platform.get_secret("private-reference")?, Some(b"private-value".to_vec()));
++        assert_eq!(
++            platform.get_secret("private-reference")?,
++            Some(b"private-value".to_vec())
++        );
+     }
+     Ok(())
+ }
+Diff in \\?\D:\Program_code\cloudflare_worker\HAJIMI-Drop\crates\hajimi-platform\tests\platform_tests.rs:138:
+ #[test]
+ fn autostart_failures_preserve_previous_state() -> TestResult {
+     let mut platform = MockPlatform::default();
+-    platform.set_failure(PlatformOperation::AutostartWrite, Some(PlatformErrorKind::PermissionDenied));
++    platform.set_failure(
++        PlatformOperation::AutostartWrite,
++        Some(PlatformErrorKind::PermissionDenied),
++    );
+     assert!(platform.set_autostart_enabled(true).is_err());
+     assert!(!platform.autostart_enabled()?);
+     platform.set_failure(PlatformOperation::AutostartWrite, None);
+Diff in \\?\D:\Program_code\cloudflare_worker\HAJIMI-Drop\crates\hajimi-platform\tests\platform_tests.rs:145:
+     platform.set_autostart_enabled(true)?;
+-    platform.set_failure(PlatformOperation::AutostartRead, Some(PlatformErrorKind::Io));
+-    assert_eq!(platform.autostart_enabled(), Err(PlatformError::new(PlatformOperation::AutostartRead, PlatformErrorKind::Io)));
++    platform.set_failure(
++        PlatformOperation::AutostartRead,
++        Some(PlatformErrorKind::Io),
++    );
++    assert_eq!(
++        platform.autostart_enabled(),
++        Err(PlatformError::new(
++            PlatformOperation::AutostartRead,
++            PlatformErrorKind::Io
++        ))
++    );
+     platform.set_failure(PlatformOperation::AutostartRead, None);
+     assert!(platform.autostart_enabled()?);
+     Ok(())
+Diff in \\?\D:\Program_code\cloudflare_worker\HAJIMI-Drop\crates\hajimi-platform\tests\platform_tests.rs:172:
+ fn invalid_inputs_fail_structurally_without_mutation() -> TestResult {
+     let mut platform = MockPlatform::default();
+     for id in ["", "private\0reference"] {
+-        assert_eq!(platform.set_secret(id, b"secret"), Err(PlatformError::new(PlatformOperation::SecretWrite, PlatformErrorKind::InvalidInput)));
+-        assert_eq!(platform.get_secret(id), Err(PlatformError::new(PlatformOperation::SecretRead, PlatformErrorKind::InvalidInput)));
+-        assert_eq!(platform.delete_secret(id), Err(PlatformError::new(PlatformOperation::SecretDelete, PlatformErrorKind::InvalidInput)));
++        assert_eq!(
++            platform.set_secret(id, b"secret"),
++            Err(PlatformError::new(
++                PlatformOperation::SecretWrite,
++                PlatformErrorKind::InvalidInput
++            ))
++        );
++        assert_eq!(
++            platform.get_secret(id),
++            Err(PlatformError::new(
++                PlatformOperation::SecretRead,
++                PlatformErrorKind::InvalidInput
++            ))
++        );
++        assert_eq!(
++            platform.delete_secret(id),
++            Err(PlatformError::new(
++                PlatformOperation::SecretDelete,
++                PlatformErrorKind::InvalidInput
++            ))
++        );
+     }
+-    assert_eq!(platform.move_to_trash(Path::new("")), Err(PlatformError::new(PlatformOperation::Trash, PlatformErrorKind::InvalidInput)));
+-    assert_eq!(platform.is_available(Path::new("")), Err(PlatformError::new(PlatformOperation::LockProbe, PlatformErrorKind::InvalidInput)));
++    assert_eq!(
++        platform.move_to_trash(Path::new("")),
++        Err(PlatformError::new(
++            PlatformOperation::Trash,
++            PlatformErrorKind::InvalidInput
++        ))
++    );
++    assert_eq!(
++        platform.is_available(Path::new("")),
++        Err(PlatformError::new(
++            PlatformOperation::LockProbe,
++            PlatformErrorKind::InvalidInput
++        ))
++    );
+     assert!(platform.trashed_paths().is_empty());
+     Ok(())
+ }
+Diff in \\?\D:\Program_code\cloudflare_worker\HAJIMI-Drop\crates\hajimi-platform\tests\platform_tests.rs:184:
+ 
+ fn placeholders(text: &str) -> BTreeSet<String> {
+-    text.split('{').skip(1).filter_map(|part| part.split_once('}').map(|(name, _)| name.to_owned())).collect()
++    text.split('{')
++        .skip(1)
++        .filter_map(|part| part.split_once('}').map(|(name, _)| name.to_owned()))
++        .collect()
+ }
+ 
+-fn locale_contract(value: &Value, prefix: &str, out: &mut BTreeMap<String, BTreeSet<String>>) -> TestResult {
++fn locale_contract(
++    value: &Value,
++    prefix: &str,
++    out: &mut BTreeMap<String, BTreeSet<String>>,
++) -> TestResult {
+     if let Some(object) = value.as_object() {
+         for (key, child) in object {
+             if key != "_meta" {
+Diff in \\?\D:\Program_code\cloudflare_worker\HAJIMI-Drop\crates\hajimi-platform\tests\platform_tests.rs:204:
+ #[test]
+ fn full_locale_catalogs_have_identical_keys_and_parameters() -> TestResult {
+     let mut catalogs = Vec::new();
+-    for source in [include_str!("../../../locales/en-US.json"), include_str!("../../../locales/zh-CN.json")] {
++    for source in [
++        include_str!("../../../locales/en-US.json"),
++        include_str!("../../../locales/zh-CN.json"),
++    ] {
+         let mut contract = BTreeMap::new();
+         locale_contract(&serde_json::from_str(source)?, "", &mut contract)?;
+         catalogs.push(contract);
+Diff in \\?\D:\Program_code\cloudflare_worker\HAJIMI-Drop\crates\hajimi-platform\tests\platform_tests.rs:211:
+     }
+     assert_eq!(catalogs[0], catalogs[1]);
+-    assert_eq!(catalogs[0].get("/platform/operation_failed"), Some(&BTreeSet::from(["operation".to_owned(), "reason".to_owned()])));
++    assert_eq!(
++        catalogs[0].get("/platform/operation_failed"),
++        Some(&BTreeSet::from([
++            "operation".to_owned(),
++            "reason".to_owned()
++        ]))
++    );
+     Ok(())
+ }
+ 
+Diff in \\?\D:\Program_code\cloudflare_worker\HAJIMI-Drop\crates\hajimi-platform\tests\platform_tests.rs:234:
+         ] {
+             let error = PlatformError::new(operation, kind);
+             assert_eq!(error.key(), "platform.operation_failed");
+-            assert_eq!(error.params(), BTreeMap::from([("operation", code), ("reason", reason)]));
++            assert_eq!(
++                error.params(),
++                BTreeMap::from([("operation", code), ("reason", reason)])
++            );
+             assert_eq!(error.to_string(), "platform.operation_failed");
+             let _: &dyn Error = &error;
+         }
+COMMAND: cargo fmt --check
+EXIT_CODE: 1
