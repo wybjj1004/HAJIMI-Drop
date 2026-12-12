@@ -1,0 +1,74 @@
+﻿[
+    {
+        "State":  "cold_start_polling",
+        "N":  5,
+        "Min":  1.859,
+        "Median":  1.859,
+        "Max":  1.859,
+        "ProcessCounts":  "1"
+    },
+    {
+        "State":  "tray_initial",
+        "N":  5,
+        "Min":  1.773,
+        "Median":  1.773,
+        "Max":  1.773,
+        "ProcessCounts":  "1"
+    },
+    {
+        "State":  "settings_open",
+        "N":  5,
+        "Min":  143.27,
+        "Median":  143.309,
+        "Max":  143.332,
+        "ProcessCounts":  "7"
+    },
+    {
+        "State":  "tray_after_settings_close",
+        "N":  5,
+        "Min":  6.684,
+        "Median":  6.773,
+        "Max":  6.773,
+        "ProcessCounts":  "1"
+    },
+    {
+        "State":  "settings_reopen",
+        "N":  1,
+        "Min":  150.602,
+        "Median":  150.602,
+        "Max":  150.602,
+        "ProcessCounts":  "7"
+    },
+    {
+        "State":  "tray_after_settings_reopen_close",
+        "N":  1,
+        "Min":  8.199,
+        "Median":  8.199,
+        "Max":  8.199,
+        "ProcessCounts":  "1"
+    },
+    {
+        "State":  "floating_visible",
+        "N":  5,
+        "Min":  144.008,
+        "Median":  144.008,
+        "Max":  144.246,
+        "ProcessCounts":  "7"
+    },
+    {
+        "State":  "tray_after_floating_destroy",
+        "N":  5,
+        "Min":  8.082,
+        "Median":  8.176,
+        "Max":  8.203,
+        "ProcessCounts":  "1"
+    },
+    {
+        "State":  "post_exit_residual",
+        "N":  1,
+        "Min":  0,
+        "Median":  0,
+        "Max":  0,
+        "ProcessCounts":  "0"
+    }
+]

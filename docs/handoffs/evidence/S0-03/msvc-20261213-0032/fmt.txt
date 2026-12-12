@@ -1,0 +1,5 @@
+﻿START=2026-12-13T00:35:37.7282809+08:00
+COMMAND=cargo +stable-x86_64-pc-windows-msvc fmt --manifest-path spike/m0-floating-target/src-tauri/Cargo.toml -- --check
+CARGO_TARGET_DIR=D:\Program_code\cloudflare_worker\HAJIMI-Drop\target\s0-03\msvc-20261212-2348\cargo
+END=2026-12-13T00:35:37.9935417+08:00
+EXIT=0

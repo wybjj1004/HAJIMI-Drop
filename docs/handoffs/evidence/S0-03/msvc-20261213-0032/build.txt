@@ -1,0 +1,7 @@
+﻿START=2026-12-13T00:35:08.9323579+08:00
+COMMAND=cargo +stable-x86_64-pc-windows-msvc build --release --manifest-path spike/m0-floating-target/src-tauri/Cargo.toml --offline --locked
+CARGO_TARGET_DIR=D:\Program_code\cloudflare_worker\HAJIMI-Drop\target\s0-03\msvc-20261212-2348\cargo
+   Compiling hajimi-m0-spike v0.0.0 (D:\Program_code\cloudflare_worker\HAJIMI-Drop\spike\m0-floating-target\src-tauri)
+    Finished `release` profile [optimized] target(s) in 23.18s
+END=2026-12-13T00:35:32.2515497+08:00
+EXIT=0

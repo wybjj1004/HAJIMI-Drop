@@ -1,0 +1,7 @@
+﻿START=2026-12-13T00:35:35.6268888+08:00
+COMMAND=cargo +stable-x86_64-pc-windows-msvc clippy --manifest-path spike/m0-floating-target/src-tauri/Cargo.toml --all-targets --offline --locked -- -D warnings
+CARGO_TARGET_DIR=D:\Program_code\cloudflare_worker\HAJIMI-Drop\target\s0-03\msvc-20261212-2348\cargo
+   Compiling hajimi-m0-spike v0.0.0 (D:\Program_code\cloudflare_worker\HAJIMI-Drop\spike\m0-floating-target\src-tauri)
+    Finished `dev` profile [unoptimized + debuginfo] target(s) in 1.85s
+END=2026-12-13T00:35:37.7267329+08:00
+EXIT=0
