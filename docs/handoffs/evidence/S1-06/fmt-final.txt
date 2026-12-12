@@ -1,0 +1,8 @@
+﻿START=2026-12-13T05:04:48.1217007+08:00
+CWD=D:\Program_code\cloudflare_worker\HAJIMI-Drop
+RUSTUP_HOME=E:\hajimi-tools\rustup
+CARGO_HOME=E:\hajimi-tools\cargo
+PATH_PREFIX=E:\hajimi-tools\cargo\bin
+COMMAND=cargo +stable fmt --check
+EXIT_CODE=0
+END=2026-12-13T05:04:48.4736702+08:00

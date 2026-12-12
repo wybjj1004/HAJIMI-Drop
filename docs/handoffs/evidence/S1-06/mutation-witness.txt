@@ -1,0 +1,50 @@
+﻿START=2026-12-13T05:01:32.1559798+08:00
+CWD=D:\Program_code\cloudflare_worker\HAJIMI-Drop
+RUSTUP_HOME=E:\hajimi-tools\rustup
+CARGO_HOME=E:\hajimi-tools\cargo
+PATH_PREFIX=E:\hajimi-tools\cargo\bin
+COMMAND=cargo +stable test -p hajimi-core --test evaluator_tests reasons_distinguish_all_none_and_only_actual_any_witness
+cargo :    Compiling hajimi-core v0.1.0 (D:\Program_code\cloudflare_worker\HAJIMI-Drop\crates\hajimi-core)
+At line:1 char:1
++ cargo +stable test -p hajimi-core --test evaluator_tests reasons_dist ...
++ ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+    + CategoryInfo          : NotSpecified: (   Compiling ha...es\hajimi-core):String) [], RemoteException
+    + FullyQualifiedErrorId : NativeCommandError
+ 
+warning: unused variable: `index`
+  --> crates\hajimi-core\src\matcher\evaluator.rs:81:67
+   |
+81 |             let matched = rule.matcher.matches_observed(context, |index, value| {
+   |                                                                   ^^^^^ help: if this is intentional, prefix it wi
+th an underscore: `_index`
+   |
+   = note: `#[warn(unused_variables)]` (part of `#[warn(unused)]`) on by default
+
+warning: `hajimi-core` (lib) generated 1 warning (run `cargo fix --lib -p hajimi-core` to apply 1 suggestion)
+    Finished `test` profile [unoptimized + debuginfo] target(s) in 1.28s
+     Running tests\evaluator_tests.rs (target\debug\build\hajimi-core/4e16c301ee804fc7\out\evaluator_tests-4e16c301ee80
+4fc7.exe)
+
+running 1 test
+test reasons_distinguish_all_none_and_only_actual_any_witness ... FAILED
+
+failures:
+
+---- reasons_distinguish_all_none_and_only_actual_any_witness stdout ----
+
+thread 'reasons_distinguish_all_none_and_only_actual_any_witness' (33080) panicked at crates\hajimi-core\tests\evaluator_tests.rs:160:9:
+assertion `left == right` failed
+  left: Object {"condition_index": Number(0)}
+ right: Object {"condition_index": Number(1)}
+note: run with `RUST_BACKTRACE=1` environment variable to display a backtrace
+
+
+failures:
+    reasons_distinguish_all_none_and_only_actual_any_witness
+
+test result: FAILED. 0 passed; 1 failed; 0 ignored; 0 measured; 13 filtered out; finished in 0.00s
+
+error: test failed, to rerun pass `-p hajimi-core --test evaluator_tests`
+EXIT_CODE=101
+END=2026-12-13T05:01:33.5918028+08:00
+RESTORED_ORIGINAL_BYTES=True

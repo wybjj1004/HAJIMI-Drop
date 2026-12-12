@@ -63,6 +63,12 @@
     "hash_invalid": "Invalid SHA-256 at condition {condition_index} ({condition_type}); expected 64 hexadecimal digits",
     "exif_tag_invalid": "Unsupported EXIF tag at condition {condition_index} ({condition_type})"
   },
+  "evaluator": {
+    "all_matched": "All {condition_count} conditions evaluated true (empty All is true)",
+    "any_matched": "Condition {condition_index} evaluated true; later conditions were not evaluated",
+    "none_matched": "All {condition_count} conditions evaluated false (empty None is true)",
+    "rule_invalid": "Invalid enabled rule {rule_index}, condition {condition_index} ({condition_type}): {error_key}"
+  },
   "profile": {
     "schema_version_missing": "Profile schema version is missing",
     "schema_version_unsupported": "Unsupported profile schema version {actual}; expected {expected}",

@@ -63,6 +63,12 @@
     "hash_invalid": "条件 {condition_index} 的 SHA-256 无效（{condition_type}），应为 64 位十六进制字符",
     "exif_tag_invalid": "条件 {condition_index} 的 EXIF 标签不受支持（{condition_type}）"
   },
+  "evaluator": {
+    "all_matched": "全部 {condition_count} 个条件均求值为真（空 All 为真）",
+    "any_matched": "条件 {condition_index} 求值为真；其后的条件未求值",
+    "none_matched": "全部 {condition_count} 个条件均求值为假（空 None 为真）",
+    "rule_invalid": "启用规则 {rule_index} 的条件 {condition_index}（{condition_type}）配置无效：{error_key}"
+  },
   "profile": {
     "schema_version_missing": "配置缺少格式版本号",
     "schema_version_unsupported": "不支持配置格式版本 {actual}；需要版本 {expected}",

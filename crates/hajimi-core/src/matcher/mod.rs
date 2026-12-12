@@ -26,9 +26,11 @@
 //! matches. Values are literal extensions, not glob patterns, and are not trimmed.
 
 mod basic;
+mod evaluator;
 mod metadata;
 
 pub use basic::BasicMatcher;
+pub use evaluator::{Evaluation, Evaluator, RuleMatch};
 pub use metadata::{LazyFileContext, MetadataMatcher};
 
 // Keep unknown metadata unknown through negation, including mixed basic/content rules.

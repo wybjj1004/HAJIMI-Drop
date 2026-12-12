@@ -213,6 +213,15 @@ impl MetadataMatcher {
     }
 
     pub fn matches(&self, context: &LazyFileContext<'_>) -> bool {
+        self.matches_observed(context, |_, _| {})
+    }
+
+    // Observe only consumed values; explanations must not replay IO or defeat short circuits.
+    pub(super) fn matches_observed(
+        &self,
+        context: &LazyFileContext<'_>,
+        mut observe: impl FnMut(usize, Option<bool>),
+    ) -> bool {
         let candidate = &context.candidate;
         if !match self.target_kind {
             TargetKind::File => !candidate.is_dir,
@@ -225,23 +234,30 @@ impl MetadataMatcher {
         let name = path.trim_end_matches('/').rsplit('/').next().unwrap_or("");
         super::combine(
             self.filter_mode,
-            self.conditions.iter().map(|condition| {
-                Some(match condition {
-                    CompiledCondition::Basic(condition) => {
-                        return condition.matches(candidate, &path, name)
-                    }
-                    CompiledCondition::Hash(expected) => context.sha256()? == expected,
-                    CompiledCondition::Text { value, sensitive } => {
-                        let text = context.text()?;
-                        if *sensitive {
-                            text.contains(value)
-                        } else {
-                            text.to_lowercase().contains(value)
+            self.conditions
+                .iter()
+                .map(|condition| {
+                    Some(match condition {
+                        CompiledCondition::Basic(condition) => {
+                            return condition.matches(candidate, &path, name)
                         }
-                    }
-                    CompiledCondition::Exif { tag, value } => context.exif_value(tag)? == *value,
+                        CompiledCondition::Hash(expected) => context.sha256()? == expected,
+                        CompiledCondition::Text { value, sensitive } => {
+                            let text = context.text()?;
+                            if *sensitive {
+                                text.contains(value)
+                            } else {
+                                text.to_lowercase().contains(value)
+                            }
+                        }
+                        CompiledCondition::Exif { tag, value } => {
+                            context.exif_value(tag)? == *value
+                        }
+                    })
                 })
-            }),
+                .enumerate()
+                .inspect(|(index, value)| observe(*index, *value))
+                .map(|(_, value)| value),
         )
     }
 }

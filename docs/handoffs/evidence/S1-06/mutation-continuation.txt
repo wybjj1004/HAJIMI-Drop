@@ -1,0 +1,79 @@
+﻿START=2026-12-13T05:01:27.2831346+08:00
+CWD=D:\Program_code\cloudflare_worker\HAJIMI-Drop
+RUSTUP_HOME=E:\hajimi-tools\rustup
+CARGO_HOME=E:\hajimi-tools\cargo
+PATH_PREFIX=E:\hajimi-tools\cargo\bin
+COMMAND=cargo +stable test -p hajimi-core --test evaluator_tests
+cargo :    Compiling hajimi-core v0.1.0 (D:\Program_code\cloudflare_worker\HAJIMI-Drop\crates\hajimi-core)
+At line:1 char:1
++ cargo +stable test -p hajimi-core --test evaluator_tests
++ ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+    + CategoryInfo          : NotSpecified: (   Compiling ha...es\hajimi-core):String) [], RemoteException
+    + FullyQualifiedErrorId : NativeCommandError
+ 
+    Finished `test` profile [unoptimized + debuginfo] target(s) in 1.55s
+     Running tests\evaluator_tests.rs (target\debug\build\hajimi-core/4e16c301ee804fc7\out\evaluator_tests-4e16c301ee80
+4fc7.exe)
+
+running 14 tests
+test disabled_invalid_conditions_are_not_compiled_and_indices_remain_original ... ok
+test empty_profiles_disabled_profiles_empty_modes_and_targets_preserve_identities ... ok
+test continuation_matches_new_current_path_not_a_precomputed_original_queue ... FAILED
+test explicit_continue_reaches_later_rules_until_next_stopping_hit ... FAILED
+test source_order_first_hit_stops_and_new_session_restarts ... FAILED
+test emitted_reason_and_error_keys_have_exact_bilingual_parameters ... ok
+test reasons_distinguish_all_none_and_only_actual_any_witness ... ok
+test unavailable_metadata_is_never_inverted_into_a_hit ... ok
+test every_enabled_rule_is_validated_before_matching_with_redacted_indexed_errors ... ok
+test text_limit_and_bad_exif_still_fail_closed_in_pipeline ... ok
+test stopped_disabled_and_short_circuited_conditions_do_not_read_content ... FAILED
+test repeated_rules_share_context_cache_and_new_context_refreshes_content ... FAILED
+test successful_content_hash_and_exif_reasons_never_include_sensitive_values ... ok
+test configuration_and_failed_observations_require_explicit_refresh ... ok
+
+failures:
+
+---- continuation_matches_new_current_path_not_a_precomputed_original_queue stdout ----
+
+thread 'continuation_matches_new_current_path_not_a_precomputed_original_queue' (23852) panicked at crates\hajimi-core\tests\evaluator_tests.rs:191:41:
+renamed
+note: run with `RUST_BACKTRACE=1` environment variable to display a backtrace
+
+---- explicit_continue_reaches_later_rules_until_next_stopping_hit stdout ----
+
+thread 'explicit_continue_reaches_later_rules_until_next_stopping_hit' (31916) panicked at crates\hajimi-core\tests\evaluator_tests.rs:85:5:
+assertion `left == right` failed
+  left: [0]
+ right: [0, 2, 3]
+
+---- source_order_first_hit_stops_and_new_session_restarts stdout ----
+
+thread 'source_order_first_hit_stops_and_new_session_restarts' (28028) panicked at crates\hajimi-core\tests\evaluator_tests.rs:72:9:
+assertion failed: run.next_match(&context).is_none()
+
+---- stopped_disabled_and_short_circuited_conditions_do_not_read_content stdout ----
+
+thread 'stopped_disabled_and_short_circuited_conditions_do_not_read_content' (15460) panicked at crates\hajimi-core\tests\evaluator_tests.rs:207:5:
+assertion `left == right` failed
+  left: None
+ right: Some("ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad")
+
+---- repeated_rules_share_context_cache_and_new_context_refreshes_content stdout ----
+
+thread 'repeated_rules_share_context_cache_and_new_context_refreshes_content' (5664) panicked at crates\hajimi-core\tests\evaluator_tests.rs:227:41:
+cached
+
+
+failures:
+    continuation_matches_new_current_path_not_a_precomputed_original_queue
+    explicit_continue_reaches_later_rules_until_next_stopping_hit
+    repeated_rules_share_context_cache_and_new_context_refreshes_content
+    source_order_first_hit_stops_and_new_session_restarts
+    stopped_disabled_and_short_circuited_conditions_do_not_read_content
+
+test result: FAILED. 9 passed; 5 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.01s
+
+error: test failed, to rerun pass `-p hajimi-core --test evaluator_tests`
+EXIT_CODE=101
+END=2026-12-13T05:01:30.7705201+08:00
+RESTORED_ORIGINAL_BYTES=True

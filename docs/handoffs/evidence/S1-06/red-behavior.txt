@@ -1,0 +1,108 @@
+﻿START=2026-12-13T04:58:15.5413502+08:00
+CWD=D:\Program_code\cloudflare_worker\HAJIMI-Drop
+RUSTUP_HOME=E:\hajimi-tools\rustup
+CARGO_HOME=E:\hajimi-tools\cargo
+PATH_PREFIX=E:\hajimi-tools\cargo\bin
+COMMAND=cargo +stable test -p hajimi-core --test evaluator_tests
+cargo :    Compiling hajimi-core v0.1.0 (D:\Program_code\cloudflare_worker\HAJIMI-Drop\crates\hajimi-core)
+At line:1 char:1
++ cargo +stable test -p hajimi-core --test evaluator_tests
++ ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+    + CategoryInfo          : NotSpecified: (   Compiling ha...es\hajimi-core):String) [], RemoteException
+    + FullyQualifiedErrorId : NativeCommandError
+ 
+    Finished `test` profile [unoptimized + debuginfo] target(s) in 2.17s
+     Running tests\evaluator_tests.rs (target\debug\build\hajimi-core/4e16c301ee804fc7\out\evaluator_tests-4e16c301ee80
+4fc7.exe)
+
+running 12 tests
+test continuation_matches_new_current_path_not_a_precomputed_original_queue ... FAILED
+test disabled_invalid_conditions_are_not_compiled_and_indices_remain_original ... FAILED
+test reasons_distinguish_all_none_and_only_actual_any_witness ... FAILED
+test every_enabled_rule_is_validated_before_matching_with_redacted_indexed_errors ... FAILED
+test explicit_continue_reaches_later_rules_until_next_stopping_hit ... FAILED
+test empty_profiles_disabled_profiles_empty_modes_and_targets_preserve_identities ... FAILED
+test unavailable_metadata_is_never_inverted_into_a_hit ... ok
+test emitted_reason_and_error_keys_have_exact_bilingual_parameters ... FAILED
+test source_order_first_hit_stops_and_new_session_restarts ... FAILED
+test stopped_disabled_and_short_circuited_conditions_do_not_read_content ... FAILED
+test repeated_rules_share_context_cache_and_new_context_refreshes_content ... FAILED
+test text_limit_and_bad_exif_still_fail_closed_in_pipeline ... ok
+
+failures:
+
+---- continuation_matches_new_current_path_not_a_precomputed_original_queue stdout ----
+
+thread 'continuation_matches_new_current_path_not_a_precomputed_original_queue' (39488) panicked at crates\hajimi-core\tests\evaluator_tests.rs:189:42:
+first
+note: run with `RUST_BACKTRACE=1` environment variable to display a backtrace
+
+---- disabled_invalid_conditions_are_not_compiled_and_indices_remain_original stdout ----
+
+thread 'disabled_invalid_conditions_are_not_compiled_and_indices_remain_original' (3528) panicked at crates\hajimi-core\tests\evaluator_tests.rs:95:41:
+index out of bounds: the len is 0 but the index is 0
+
+---- reasons_distinguish_all_none_and_only_actual_any_witness stdout ----
+
+thread 'reasons_distinguish_all_none_and_only_actual_any_witness' (28228) panicked at crates\hajimi-core\tests\evaluator_tests.rs:158:9:
+assertion `left == right` failed
+  left: 0
+ right: 1
+
+---- every_enabled_rule_is_validated_before_matching_with_redacted_indexed_errors stdout ----
+
+thread 'every_enabled_rule_is_validated_before_matching_with_redacted_indexed_errors' (33204) panicked at crates\hajimi-core\tests\evaluator_tests.rs:111:56:
+invalid enabled rule
+
+---- explicit_continue_reaches_later_rules_until_next_stopping_hit stdout ----
+
+thread 'explicit_continue_reaches_later_rules_until_next_stopping_hit' (31484) panicked at crates\hajimi-core\tests\evaluator_tests.rs:85:5:
+assertion `left == right` failed
+  left: []
+ right: [0, 2, 3]
+
+---- empty_profiles_disabled_profiles_empty_modes_and_targets_preserve_identities stdout ----
+
+thread 'empty_profiles_disabled_profiles_empty_modes_and_targets_preserve_identities' (43288) panicked at crates\hajimi-core\tests\evaluator_tests.rs:131:9:
+assertion `left == right` failed
+  left: false
+ right: true
+
+---- emitted_reason_and_error_keys_have_exact_bilingual_parameters stdout ----
+
+thread 'emitted_reason_and_error_keys_have_exact_bilingual_parameters' (28928) panicked at crates\hajimi-core\tests\evaluator_tests.rs:258:84:
+removal index (is 0) should be < len (is 0)
+
+---- source_order_first_hit_stops_and_new_session_restarts stdout ----
+
+thread 'source_order_first_hit_stops_and_new_session_restarts' (14296) panicked at crates\hajimi-core\tests\evaluator_tests.rs:71:45:
+hit
+
+---- stopped_disabled_and_short_circuited_conditions_do_not_read_content stdout ----
+
+thread 'stopped_disabled_and_short_circuited_conditions_do_not_read_content' (36004) panicked at crates\hajimi-core\tests\evaluator_tests.rs:205:35:
+index out of bounds: the len is 0 but the index is 0
+
+---- repeated_rules_share_context_cache_and_new_context_refreshes_content stdout ----
+
+thread 'repeated_rules_share_context_cache_and_new_context_refreshes_content' (44276) panicked at crates\hajimi-core\tests\evaluator_tests.rs:225:41:
+first
+
+
+failures:
+    continuation_matches_new_current_path_not_a_precomputed_original_queue
+    disabled_invalid_conditions_are_not_compiled_and_indices_remain_original
+    emitted_reason_and_error_keys_have_exact_bilingual_parameters
+    empty_profiles_disabled_profiles_empty_modes_and_targets_preserve_identities
+    every_enabled_rule_is_validated_before_matching_with_redacted_indexed_errors
+    explicit_continue_reaches_later_rules_until_next_stopping_hit
+    reasons_distinguish_all_none_and_only_actual_any_witness
+    repeated_rules_share_context_cache_and_new_context_refreshes_content
+    source_order_first_hit_stops_and_new_session_restarts
+    stopped_disabled_and_short_circuited_conditions_do_not_read_content
+
+test result: FAILED. 2 passed; 10 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+error: test failed, to rerun pass `-p hajimi-core --test evaluator_tests`
+EXIT_CODE=101
+END=2026-12-13T04:58:18.1651817+08:00

@@ -1,0 +1,158 @@
+﻿START=2026-12-13T04:59:57.7627806+08:00
+CWD=D:\Program_code\cloudflare_worker\HAJIMI-Drop
+RUSTUP_HOME=E:\hajimi-tools\rustup
+CARGO_HOME=E:\hajimi-tools\cargo
+PATH_PREFIX=E:\hajimi-tools\cargo\bin
+COMMAND=cargo +stable test -p hajimi-core
+cargo :    Compiling hajimi-core v0.1.0 (D:\Program_code\cloudflare_worker\HAJIMI-Drop\crates\hajimi-core)
+At line:1 char:1
++ cargo +stable test -p hajimi-core
++ ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+    + CategoryInfo          : NotSpecified: (   Compiling ha...es\hajimi-core):String) [], RemoteException
+    + FullyQualifiedErrorId : NativeCommandError
+ 
+    Finished `test` profile [unoptimized + debuginfo] target(s) in 5.09s
+     Running unittests src\lib.rs (target\debug\build\hajimi-core/80710ac94f730151\out\hajimi_core-80710ac94f730151.exe
+)
+
+running 1 test
+test matcher::metadata::tests::growing_stream_consumes_only_limit_plus_one_probe ... ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+     Running tests\evaluator_tests.rs (target\debug\build\hajimi-core/4e16c301ee804fc7\out\evaluator_tests-4e16c301ee80
+4fc7.exe)
+
+running 12 tests
+test source_order_first_hit_stops_and_new_session_restarts ... ok
+test continuation_matches_new_current_path_not_a_precomputed_original_queue ... ok
+test explicit_continue_reaches_later_rules_until_next_stopping_hit ... ok
+test disabled_invalid_conditions_are_not_compiled_and_indices_remain_original ... ok
+test empty_profiles_disabled_profiles_empty_modes_and_targets_preserve_identities ... ok
+test unavailable_metadata_is_never_inverted_into_a_hit ... ok
+test reasons_distinguish_all_none_and_only_actual_any_witness ... ok
+test emitted_reason_and_error_keys_have_exact_bilingual_parameters ... ok
+test every_enabled_rule_is_validated_before_matching_with_redacted_indexed_errors ... ok
+test text_limit_and_bad_exif_still_fail_closed_in_pipeline ... ok
+test repeated_rules_share_context_cache_and_new_context_refreshes_content ... ok
+test stopped_disabled_and_short_circuited_conditions_do_not_read_content ... ok
+
+test result: ok. 12 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+     Running tests\legacy_template_tests.rs (target\debug\build\hajimi-core/ef00d3446fcef55f\out\legacy_template_tests-
+ef00d3446fcef55f.exe)
+
+running 13 tests
+test diagnostics_keep_input_order_and_utf8_byte_positions ... ok
+test migrated_destination_uses_existing_template_context_and_safety_gate ... ok
+test common_file_tags_preserve_stem_extension_and_parent_leaf_semantics ... ok
+test documented_numeric_dates_map_all_supported_current_created_modified_fields ... ok
+test literal_braces_never_activate_new_placeholders_even_inside_unknown_tokens ... ok
+test all_new_warning_keys_have_matching_bilingual_parameters ... ok
+test percent_boundaries_are_preserved_and_diagnosed_without_inventing_escape_rules ... ok
+test tags_are_ascii_case_insensitive_but_literals_are_unchanged ... ok
+test safe_date_separator_replacements_compose_without_changing_numeric_tokens ... ok
+test unknown_or_semantically_incompatible_tags_are_not_guessed ... ok
+test migrated_name_parts_handle_extensionless_dotfiles_and_multiple_dots ... ok
+test unsupported_modifiers_preserve_the_entire_token_instead_of_dropping_semantics ... ok
+test generated_unicode_brace_percent_boundaries_always_parse_as_new_templates ... ok
+
+test result: ok. 13 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+     Running tests\matcher_basic_tests.rs (target\debug\build\hajimi-core/391b50becbd8c360\out\matcher_basic_tests-391b
+50becbd8c360.exe)
+
+running 17 tests
+test attributes_use_only_supplied_values ... ok
+test empty_condition_modes_have_explicit_identities ... ok
+test extensions_use_the_last_dot_and_one_optional_configured_dot ... ok
+test directory_conditions_match_itself_and_matchers_reuse_fresh_snapshots ... ok
+test date_fields_and_all_comparisons_preserve_i64_domain ... ok
+test size_comparisons_preserve_full_u64_domain ... ok
+test name_glob_matches_whole_unicode_leaf_with_explicit_case ... ok
+test path_glob_is_lexical_and_component_bounded ... ok
+test modes_combine_known_conditions ... ok
+test compile_validates_every_condition_in_order_before_matching ... ok
+test matcher_errors_have_bilingual_keys_and_identical_parameter_sets ... ok
+test target_kind_only_selects_the_current_candidate ... ok
+test unicode_folding_and_glob_literals_have_documented_limits ... ok
+test unknown_metadata_is_not_inverted_and_known_results_still_decide ... ok
+test malformed_patterns_return_stable_messages_without_raw_input ... ok
+test serialized_default_case_insensitivity_reaches_all_string_conditions ... ok
+test regex_searches_leaf_and_respects_unicode_case_defaults ... ok
+
+test result: ok. 17 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+     Running tests\matcher_metadata_tests.rs (target\debug\build\hajimi-core/eeefeedb429e3068\out\matcher_metadata_test
+s-eeefeedb429e3068.exe)
+
+running 14 tests
+test invalid_hash_and_exif_are_structured_before_matching ... ok
+test metadata_errors_have_bilingual_keys_and_matching_placeholders ... ok
+test all_any_none_combine_unknown_metadata_safely ... ok
+test text_limit_checks_growth_after_context_creation ... ok
+test text_substrings_use_documented_unicode_lowercase ... ok
+test unavailable_results_are_cached_independently ... ok
+test missing_hash_composition_and_lazy_text ... ok
+test directories_and_target_mismatch_do_not_read_content ... ok
+test jpeg_and_tiff_primary_ascii_exif_match_and_cache ... ok
+test exif_numeric_endianness_primary_ifd_and_container_boundaries ... ok
+test basic_and_short_circuited_rules_leave_hash_and_exif_unread ... ok
+test sha256_known_vectors_cache_and_template_consumption ... ok
+test damaged_or_oversized_exif_is_unknown_even_for_none ... ok
+test text_is_whole_bounded_strict_utf8_and_cached ... ok
+
+test result: ok. 14 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.03s
+
+     Running tests\model_tests.rs (target\debug\build\hajimi-core/b0a1fc8a1242729e\out\model_tests-b0a1fc8a1242729e.exe
+)
+
+running 16 tests
+test constructor_only_produces_current_schema ... ok
+test enum_values_roundtrip_and_unknown_values_fail_closed ... ok
+test absent_action_options_default_to_non_destructive_policies ... ok
+test absent_rule_options_are_safe_and_serialized_explicitly ... ok
+test duplicate_action_fields_cannot_override_safety_options ... ok
+test duplicate_profile_versions_are_rejected_at_both_boundaries ... ok
+test condition_contract_covers_future_matcher_inputs_without_evaluation ... ok
+test invalid_profile_and_rule_fields_are_not_silently_ignored ... ok
+test localized_message_roundtrip_retains_typed_parameters ... ok
+test json_boundary_errors_are_structured_without_raw_serde_messages ... ok
+test malformed_known_actions_never_fall_back_to_unknown ... ok
+test missing_schema_version_is_rejected ... ok
+test unknown_action_is_losslessly_preserved_but_rejected_for_execution ... ok
+test profile_roundtrip_preserves_all_m1_actions_and_explicit_options ... ok
+test incompatible_schema_versions_are_rejected ... ok
+test both_builtin_locales_cover_emitted_keys_and_parameters ... ok
+
+test result: ok. 16 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+     Running tests\template_tests.rs (target\debug\build\hajimi-core/8db55459ea862e09\out\template_tests-8db55459ea862e
+09.exe)
+
+running 14 tests
+test braces_escape_without_consuming_windows_separators_or_expanding_values ... ok
+test dates_accept_only_documented_tokens_and_safe_literals ... ok
+test destination_preserves_trusted_absolute_relative_unc_and_directory_paths ... ok
+test empty_extension_cannot_erase_a_destination_component_or_change_its_root ... ok
+test all_template_messages_have_bilingual_keys_and_exact_structured_params ... ok
+test filename_parts_cover_extensionless_multidot_and_dotfiles ... ok
+test missing_metadata_is_on_demand_not_an_implicit_fallback ... ok
+test rejects_trusted_traversal_device_paths_drive_relative_and_illegal_components ... ok
+test rejects_unknown_nested_unclosed_and_unmatched_placeholders_with_byte_offsets ... ok
+test expands_all_explicit_values_and_dates_deterministically ... ok
+test rename_never_accepts_trusted_path_structure_and_checks_composed_components ... ok
+test sanitizes_each_untrusted_string_as_one_component_with_localized_warnings ... ok
+test interpolated_values_cannot_supply_drive_prefixes_even_with_trusted_colons ... ok
+test dot_empty_reserved_and_trailing_dot_values_cannot_be_special_components ... ok
+
+test result: ok. 14 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+   Doc-tests hajimi_core
+
+running 0 tests
+
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+EXIT_CODE=0
+END=2026-12-13T05:00:06.5284335+08:00
