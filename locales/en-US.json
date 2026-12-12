@@ -1,0 +1,61 @@
+{
+  "_meta": {
+    "code": "en-US",
+    "name": "English",
+    "native_name": "English",
+    "schema_version": 1
+  },
+  "app": {
+    "name": "HAJIMI-Drop",
+    "tagline": "Lightweight, safe, rule-based file organizer"
+  },
+  "tray": {
+    "open_settings": "Open Settings",
+    "show_floating": "Show Floating Target",
+    "hide_floating": "Hide Floating Target",
+    "pause_watches": "Pause All Watches",
+    "resume_watches": "Resume All Watches",
+    "quit": "Quit"
+  },
+  "nav": {
+    "rules": "Rules & Profiles",
+    "watches": "Watched Folders",
+    "review": "Review Queue",
+    "history": "History & Undo",
+    "settings": "Settings"
+  },
+  "watch_mode": {
+    "auto": "Auto",
+    "review": "Review",
+    "paused": "Paused"
+  },
+  "action": {
+    "move": "Move",
+    "copy": "Copy",
+    "rename": "Rename",
+    "delete_trash": "Move to Recycle Bin",
+    "delete_permanent": "Delete Permanently",
+    "ignore": "Ignore",
+    "compress": "Compress",
+    "extract": "Extract"
+  },
+  "status": {
+    "success": "Success",
+    "skipped": "Skipped",
+    "stale": "Source file changed since preview; execution rejected",
+    "conflict": "New destination conflict detected; execution rejected",
+    "failed": "Failed",
+    "cancelled": "Cancelled"
+  },
+  "risk": {
+    "permanent_delete": "High Risk: Permanent delete cannot be undone",
+    "deceptive_executable": "High Risk: Misleading double-extension executable",
+    "external_script": "High Risk: Runs external program or script"
+  },
+  "undo": {
+    "not_supported": "This action does not support in-app undo",
+    "source_occupied": "Original path is occupied; undo skipped",
+    "target_modified": "Organized file was modified; undo skipped",
+    "target_missing": "Organized file is missing; cannot undo"
+  }
+}

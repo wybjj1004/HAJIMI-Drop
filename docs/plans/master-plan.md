@@ -1,0 +1,23 @@
+# HAJIMI-Drop 总实施计划（细粒度多阶段路线图）
+
+关联设计文档：[2026-12-12-hajimi-drop-design.md](../specs/2026-12-12-hajimi-drop-design.md)  
+协作机制：[session-protocol.md](../workflow/session-protocol.md)
+
+## 阶段总览（先稳步交付 M0 + M1 共 5 个阶段、30 个原子步骤）
+
+| 阶段 | 目标与交付物 | 分支 | 原子步骤数 | 详细计划 | 状态 |
+|---|---|---|---|---|---|
+| **Stage 0** | 工程初始化、Windows 工具链就绪、M0 悬浮框原型与内存实测 | `stage/s0-bootstrap-spike` | 4 (`S0-01`~`S0-04`) | [stage-00-bootstrap-spike.md](stage-00-bootstrap-spike.md) | `in_progress` |
+| **Stage 1** | `hajimi-core` 上半：模型、模板、匹配、规则评估、计划器、旧版 INI 导入 | `stage/s1-core-engine` | 7 (`S1-01`~`S1-07`) | [stage-01-core-engine.md](stage-01-core-engine.md) | `pending` |
+| **Stage 2** | `hajimi-platform` + `hajimi-core` 下半：Windows 适配、原子提交、纯 Rust 归档、SQLite 账本、执行器与条件撤销 | `stage/s2-platform-executor` | 7 (`S2-01`~`S2-07`) | [stage-02-platform-executor.md](stage-02-platform-executor.md) | `pending` |
+| **Stage 3** | 目录监控引擎（防误路由/去抖/补扫/待审队列）、`hajimi-ipc`、`hajimi-cli` | `stage/s3-watcher-ipc-cli` | 5 (`S3-01`~`S3-05`) | [stage-03-watcher-ipc-cli.md](stage-03-watcher-ipc-cli.md) | `pending` |
+| **Stage 4** | `apps/desktop` Tauri v2 壳、可插拔多语言（`zh-CN`/`en-US`）、悬浮框、预览/规则/监控/历史撤销 UI 与 M1 验收（`v0.1.0-m1`） | `stage/s4-desktop-mvp` | 7 (`S4-01`~`S4-07`) | [stage-04-desktop-mvp.md](stage-04-desktop-mvp.md) | `pending` |
+| **Stage 5 (M2)** | 12 个本地特色动作（AEAD 加解密、二进制 Split/Join、快捷方式/剪贴板/属性/打印/外部打开、列表/播放列表/图库）+ PDF/Office/ID3 + 签名更新 | `stage/s5-local-actions` | Stage 4 验收后细化 | 待创建 | `planned` |
+| **Stage 6 (M3)** | FTP/SFTP 上传（主机密钥校验 + 系统凭据库）+ SMTP/TLS 邮件 + 压测回归 + 1.0 发行打包 | `stage/s6-network-release` | Stage 5 验收后细化 | 待创建 | `planned` |
+| **Stage 7 (Post-1.0)** | 规则云/P2P 同步、AI 对接（必须走 ExecutionPlan 审批）、精确去重/入门包/暂存篮、macOS/Linux 正式适配 | `stage/s7-extensions` | 1.0 稳定后按需拆分 | 待创建 | `planned` |
+
+## 阶段推进门禁
+
+1. 每个原子步骤由独立**开发子会话**完成 TDD 实现与本地自测，写入 `docs/handoffs/<step-id>.md`，不直接提交 `main`。
+2. **阶段主会话**独立核查 `git diff`、重跑测试/clippy、确认未越界后在阶段分支 `git commit`，再派发下一步开发子会话。
+3. 本阶段全部步骤完成后，**阶段主会话**写 `docs/handoffs/stage-<NN>-summary.md` 交回**项目主会话**；项目主会话完成整阶段验收并合入 `main` 后，再派发下一阶段主会话。

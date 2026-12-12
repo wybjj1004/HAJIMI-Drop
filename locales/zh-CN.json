@@ -1,0 +1,61 @@
+{
+  "_meta": {
+    "code": "zh-CN",
+    "name": "Simplified Chinese",
+    "native_name": "简体中文",
+    "schema_version": 1
+  },
+  "app": {
+    "name": "HAJIMI-Drop",
+    "tagline": "轻量、安全、规则驱动的文件自动整理工具"
+  },
+  "tray": {
+    "open_settings": "打开设置",
+    "show_floating": "显示悬浮目标框",
+    "hide_floating": "隐藏悬浮目标框",
+    "pause_watches": "暂停全部监控",
+    "resume_watches": "恢复全部监控",
+    "quit": "退出"
+  },
+  "nav": {
+    "rules": "规则与配置",
+    "watches": "目录监控",
+    "review": "待审队列",
+    "history": "历史与撤销",
+    "settings": "通用设置"
+  },
+  "watch_mode": {
+    "auto": "自动执行",
+    "review": "仅收集待确认",
+    "paused": "已暂停"
+  },
+  "action": {
+    "move": "移动",
+    "copy": "复制",
+    "rename": "重命名",
+    "delete_trash": "移至回收站",
+    "delete_permanent": "永久删除",
+    "ignore": "忽略",
+    "compress": "压缩",
+    "extract": "解压"
+  },
+  "status": {
+    "success": "成功",
+    "skipped": "已跳过",
+    "stale": "源文件已变更，已拒绝执行",
+    "conflict": "目标路径存在新冲突，已拒绝执行",
+    "failed": "失败",
+    "cancelled": "已取消"
+  },
+  "risk": {
+    "permanent_delete": "高危：永久删除不可恢复",
+    "deceptive_executable": "高危：疑似伪装扩展名的可执行文件",
+    "external_script": "高危：执行外部程序或脚本"
+  },
+  "undo": {
+    "not_supported": "该动作不支持应用内撤销",
+    "source_occupied": "原路径已被占用，已跳过撤销",
+    "target_modified": "目标文件已被修改，已跳过撤销",
+    "target_missing": "目标文件不存在，无法撤销"
+  }
+}

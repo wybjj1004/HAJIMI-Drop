@@ -1,0 +1,33 @@
+# Rust / Cargo
+/target/
+**/target/
+**/*.rs.bk
+*.pdb
+
+# Node / Frontend / Tauri
+node_modules/
+dist/
+apps/desktop/dist/
+apps/desktop/src-tauri/gen/
+apps/desktop/src-tauri/target/
+*.log
+npm-debug.log*
+pnpm-debug.log*
+
+# Local runtime data & SQLite WAL
+*.db
+*.db-wal
+*.db-shm
+data/
+portable.flag
+
+# OS & Editors
+.DS_Store
+Thumbs.db
+desktop.ini
+.vscode/*
+!.vscode/extensions.json
+!.vscode/settings.json
+.idea/
+*.swp
+*.swo
