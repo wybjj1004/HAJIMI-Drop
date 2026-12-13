@@ -102,6 +102,9 @@
   "fs": {
     "operation_failed": "文件操作失败：{reason}；目标已提交：{committed}"
   },
+  "executor": {
+    "result": "执行结果：{reason}"
+  },
   "ledger": {
     "operation_failed": "账本操作失败：{reason}",
     "schema_unsupported": "不支持账本版本 {actual}；支持版本：{expected}"

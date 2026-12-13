@@ -1,4 +1,4 @@
-//! OS-independent platform contracts; no dependency on the core or UI crates.
+//! Platform contracts and adapters; filesystem adapters implement core authority ports.
 //!
 //! Adapters own their OS configuration (including the current application's autostart
 //! command). Callers inject a provider, never select an OS implementation in core.
@@ -10,6 +10,8 @@ use std::path::Path;
 pub mod mock;
 #[cfg(windows)]
 pub mod windows;
+#[cfg(windows)]
+pub mod windows_fs;
 
 /// Stable operation codes for localized diagnostics and fault injection.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]

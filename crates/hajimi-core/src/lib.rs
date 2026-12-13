@@ -2,6 +2,7 @@
 
 pub mod archive;
 pub mod error;
+pub mod executor;
 pub mod fs_ops;
 pub mod i18n;
 pub mod ledger;

@@ -4,7 +4,6 @@ use crate::{fs_ops::*, ArchiveFormat};
 use sha2::{Digest, Sha256};
 use std::{
     collections::BTreeMap,
-    fs::File,
     io::{self, Read, Seek, SeekFrom, Write},
     path::{Path, PathBuf},
     sync::atomic::{AtomicU64, Ordering},
@@ -269,7 +268,7 @@ fn encode(
     platform: &dyn FsPlatform,
     source: &Path,
     temp: &Path,
-    file: &mut File,
+    file: &mut BoundFile,
     format: ArchiveFormat,
     original: &Manifest,
     control: &mut dyn OperationControl,
@@ -416,7 +415,7 @@ impl<R: Read> Read for ControlledReader<'_, R> {
 // The public indexed ZIP reader allocates from EOCD counts before exposing len().
 // Bound every candidate (including fallback candidates) before invoking it. ZIP64 is
 // deliberately unsupported until a bounded public metadata iterator is available.
-fn zip_preflight(file: &mut File) -> Result<()> {
+fn zip_preflight(file: &mut BoundFile) -> Result<()> {
     let mut window = [0u8; 65536 + 21];
     let mut carry = 0;
     loop {
@@ -605,10 +604,25 @@ pub fn compress(
     format: ArchiveFormat,
     control: &mut dyn OperationControl,
 ) -> std::result::Result<(), FsError> {
+    let expected = snapshot(platform, source).map_err(|k| error(k, false))?;
+    compress_verified(platform, source, target, format, &expected, control)
+}
+
+pub fn compress_verified(
+    platform: &dyn FsPlatform,
+    source: &Path,
+    target: &Path,
+    format: ArchiveFormat,
+    expected: &Manifest,
+    control: &mut dyn OperationControl,
+) -> std::result::Result<(), FsError> {
     let mut owned = OwnedArtifacts::new(platform);
     let result = (|| {
         checked_paths(platform, source, target)?;
-        let original = snapshot(platform, source)?;
+        let original = expected.clone();
+        if snapshot(platform, source)? != original {
+            return Err(FsErrorKind::SourceChanged);
+        }
         let expected = expected_contents(source, &original)?;
         let temp = temporary(target)?;
         let mut file = owned.create_file(&temp).map_err(io_kind)?;
@@ -707,10 +721,29 @@ pub fn extract(
     target: &Path,
     control: &mut dyn OperationControl,
 ) -> std::result::Result<(), FsError> {
+    let expected = snapshot(platform, source).map_err(|k| error(k, false))?;
+    extract_verified(platform, source, target, &expected, control)
+}
+
+pub fn extract_verified(
+    platform: &dyn FsPlatform,
+    source: &Path,
+    target: &Path,
+    expected: &Manifest,
+    control: &mut dyn OperationControl,
+) -> std::result::Result<(), FsError> {
     let mut owned = OwnedArtifacts::new(platform);
     let result = (|| {
         checked_paths(platform, source, target)?;
-        let metadata = platform.inspect(source).map_err(io_kind)?;
+        if snapshot(platform, source)? != *expected {
+            return Err(FsErrorKind::SourceChanged);
+        }
+        let metadata = expected
+            .entries
+            .get(Path::new(""))
+            .ok_or(FsErrorKind::Verification)?
+            .metadata
+            .clone();
         let temp = temporary(target)?;
         owned.create_dir(&temp).map_err(io_kind)?;
         let mut names = Names::default();
@@ -767,6 +800,9 @@ pub fn extract(
             }
         }
         control.checkpoint(Checkpoint::BeforePublish, source, &temp)?;
+        if snapshot(platform, source)? != *expected {
+            return Err(FsErrorKind::SourceChanged);
+        }
         owned.publish(&temp, target, &manifest).map_err(io_kind)
     })();
     result.map_err(|kind| {
@@ -774,4 +810,29 @@ pub fn extract(
         e.cleanup_failures = owned.cleanup();
         e
     })
+}
+
+/// Fully decode and validate untrusted archive names/content before preview approval.
+/// Does not create outputs; execution revalidates the frozen source manifest.
+pub fn preview_extract(
+    platform: &dyn FsPlatform,
+    source: &Path,
+) -> std::result::Result<(), FsError> {
+    let result = (|| {
+        let m = platform.inspect(source).map_err(io_kind)?;
+        let mut names = Names::default();
+        decode(platform, source, &m, |raw, dir, size, reader| {
+            names.add(raw, dir, size)?;
+            stream(
+                reader,
+                &mut io::sink(),
+                size,
+                &mut NoCancellation,
+                source,
+                source,
+            )?;
+            Ok(())
+        })
+    })();
+    result.map_err(|kind| error(kind, false))
 }

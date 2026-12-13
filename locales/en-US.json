@@ -102,6 +102,9 @@
   "fs": {
     "operation_failed": "File operation failed: {reason}; target committed: {committed}"
   },
+  "executor": {
+    "result": "Execution result: {reason}"
+  },
   "ledger": {
     "operation_failed": "Ledger operation failed: {reason}",
     "schema_unsupported": "Unsupported ledger schema {actual}; supported version: {expected}"

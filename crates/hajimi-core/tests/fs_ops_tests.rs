@@ -115,19 +115,19 @@ impl FsPlatform for Fixture {
     fn children(&self, path: &Path) -> io::Result<Vec<PathBuf>> {
         fs::read_dir(path)?.map(|e| e.map(|e| e.path())).collect()
     }
-    fn open_read(&self, path: &Path, expected: &NodeMetadata) -> io::Result<File> {
+    fn open_read(&self, path: &Path, expected: &NodeMetadata) -> io::Result<BoundFile> {
         if self.inspect(path)? != *expected {
             return Err(io::ErrorKind::InvalidData.into());
         }
-        File::open(path)
+        File::open(path).map(Into::into)
     }
-    fn create_file(&self, path: &Path) -> io::Result<(File, NodeMetadata)> {
+    fn create_file(&self, path: &Path) -> io::Result<(BoundFile, NodeMetadata)> {
         let f = OpenOptions::new()
             .read(true)
             .write(true)
             .create_new(true)
             .open(path)?;
-        Ok((f, self.inspect(path)?))
+        Ok((f.into(), self.inspect(path)?))
     }
     fn create_dir(&self, path: &Path) -> io::Result<NodeMetadata> {
         fs::create_dir(path)?;

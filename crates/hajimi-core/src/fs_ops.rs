@@ -31,6 +31,56 @@ pub struct Manifest {
     pub entries: BTreeMap<PathBuf, Entry>,
 }
 
+/// Keeps platform authority (for example ancestor handles) alive until the I/O handle closes.
+pub struct BoundFile {
+    file: File,
+    _authority: Option<Box<dyn std::any::Any>>,
+}
+impl BoundFile {
+    pub fn new(file: File, authority: Box<dyn std::any::Any>) -> Self {
+        Self {
+            file,
+            _authority: Some(authority),
+        }
+    }
+}
+impl From<File> for BoundFile {
+    fn from(file: File) -> Self {
+        Self {
+            file,
+            _authority: None,
+        }
+    }
+}
+impl std::ops::Deref for BoundFile {
+    type Target = File;
+    fn deref(&self) -> &File {
+        &self.file
+    }
+}
+impl std::ops::DerefMut for BoundFile {
+    fn deref_mut(&mut self) -> &mut File {
+        &mut self.file
+    }
+}
+impl io::Read for BoundFile {
+    fn read(&mut self, bytes: &mut [u8]) -> io::Result<usize> {
+        io::Read::read(&mut self.file, bytes)
+    }
+}
+impl io::Write for BoundFile {
+    fn write(&mut self, bytes: &[u8]) -> io::Result<usize> {
+        io::Write::write(&mut self.file, bytes)
+    }
+    fn flush(&mut self) -> io::Result<()> {
+        io::Write::flush(&mut self.file)
+    }
+}
+impl io::Seek for BoundFile {
+    fn seek(&mut self, pos: io::SeekFrom) -> io::Result<u64> {
+        io::Seek::seek(&mut self.file, pos)
+    }
+}
 /// Platform authority, not a plain std::fs wrapper. All methods must reject symlinks,
 /// reparse points, unsupported objects, and linked/replaced ancestors without following them.
 /// Identity must uniquely bind a live object (including volume); size/mtime are real observations.
@@ -42,15 +92,54 @@ pub struct Manifest {
 /// An adapter unable to enforce a contract must return Unsupported, never emulate check+act.
 /// The port belongs in the platform adapter; this module supplies no unsafe std fallback.
 /// Methods must reject namespace aliases (including Windows ADS/device/trailing-dot names)
-/// and ensure an ancestor cannot be moved/replaced between validation and mutation. Read
+/// and bind/check ancestors at open and publish. Standard user-mode adapters do not prevent
+/// privileged or in-place ancestor reparse mutation for the entire handle lifetime. Read
 /// handles must bind regular objects; writes must not escape a created temporary tree.
 /// Err from rename_noreplace guarantees NOT published (no ambiguous post-rename error).
 /// An empty Entry.sha256 is permitted only for identity-bound owned-temporary cleanup.
 pub trait FsPlatform {
+    fn same_volume(&self, _source: &Path, _target_parent: &Path) -> io::Result<bool> {
+        Err(io::ErrorKind::Unsupported.into())
+    }
+    /// Bind preview-observed ancestors for an entire executor step. No filesystem work on failure.
+    fn bind_ancestors(
+        &self,
+        _expected: &[(PathBuf, Vec<u8>)],
+    ) -> io::Result<Box<dyn std::any::Any>> {
+        Err(io::ErrorKind::Unsupported.into())
+    }
+    /// Evidence captured under the successful publish authority, not a post-commit path rescan.
+    fn take_publish_receipt(&self, _target: &Path) -> Option<Manifest> {
+        None
+    }
+    /// Permanent deletion requires an isolated complete manifest, including membership.
+    fn delete_verified(&self, _path: &Path, _expected: &Manifest) -> io::Result<()> {
+        Err(io::ErrorKind::Unsupported.into())
+    }
+    /// Recycle the verified source, restoring its path on failure when possible.
+    fn trash_verified(
+        &self,
+        _path: &Path,
+        _isolation: &Path,
+        _expected: &Manifest,
+    ) -> Result<(), FsError> {
+        Err(error(FsErrorKind::Unsupported, false))
+    }
+    /// Publish a staged verified object over a frozen target; Err reports any retained artifacts.
+    fn replace_verified(
+        &self,
+        _staged: &Path,
+        _target: &Path,
+        _new: &Manifest,
+        _old: &Manifest,
+        _trash_existing: bool,
+    ) -> Result<(), FsError> {
+        Err(error(FsErrorKind::Unsupported, false))
+    }
     fn inspect(&self, path: &Path) -> io::Result<NodeMetadata>;
     fn children(&self, path: &Path) -> io::Result<Vec<PathBuf>>;
-    fn open_read(&self, path: &Path, expected: &NodeMetadata) -> io::Result<File>;
-    fn create_file(&self, path: &Path) -> io::Result<(File, NodeMetadata)>;
+    fn open_read(&self, path: &Path, expected: &NodeMetadata) -> io::Result<BoundFile>;
+    fn create_file(&self, path: &Path) -> io::Result<(BoundFile, NodeMetadata)>;
     fn create_dir(&self, path: &Path) -> io::Result<NodeMetadata>;
     fn rename_noreplace(&self, from: &Path, to: &Path, expected: &Manifest) -> io::Result<()>;
     fn remove_file_checked(&self, path: &Path, expected: &Entry) -> io::Result<()>;
@@ -151,7 +240,7 @@ impl<'a> OwnedArtifacts<'a> {
             entries: Vec::new(),
         }
     }
-    pub fn create_file(&mut self, path: &Path) -> io::Result<File> {
+    pub fn create_file(&mut self, path: &Path) -> io::Result<BoundFile> {
         let (file, metadata) = self.platform.create_file(path)?;
         self.entries.push((path.to_owned(), metadata));
         Ok(file)
@@ -277,7 +366,7 @@ fn regular(metadata: &NodeMetadata) -> Result<(), FsErrorKind> {
         Ok(())
     }
 }
-fn hash(file: &mut File) -> Result<[u8; 32], FsErrorKind> {
+fn hash(file: &mut BoundFile) -> Result<[u8; 32], FsErrorKind> {
     use sha2::{Digest, Sha256};
     use std::io::Read;
     let mut digest = Sha256::new();
@@ -298,7 +387,7 @@ fn at(root: &Path, rel: &Path) -> PathBuf {
         root.join(rel)
     }
 }
-fn manifest(platform: &dyn FsPlatform, root: &Path) -> Result<Manifest, FsErrorKind> {
+pub fn manifest(platform: &dyn FsPlatform, root: &Path) -> Result<Manifest, FsErrorKind> {
     fn walk(
         platform: &dyn FsPlatform,
         root: &Path,
@@ -411,7 +500,7 @@ pub(crate) fn checked_paths(
         Err(e) => Err(io_kind(e)),
     }
 }
-fn temp_path(target: &Path) -> Result<PathBuf, FsErrorKind> {
+pub(crate) fn temp_path(target: &Path) -> Result<PathBuf, FsErrorKind> {
     use std::sync::atomic::{AtomicU64, Ordering};
     static NEXT: AtomicU64 = AtomicU64::new(0);
     let parent = target.parent().ok_or(FsErrorKind::InvalidPath)?;
@@ -517,7 +606,7 @@ fn copy_tree(
     }
     Ok(copied)
 }
-fn remove_source(
+pub(crate) fn remove_source(
     platform: &dyn FsPlatform,
     source: &Path,
     target: &Path,
@@ -557,11 +646,25 @@ pub fn move_path(
     mode: MoveMode,
     control: &mut dyn OperationControl,
 ) -> Result<MoveOutcome, FsError> {
+    let expected = manifest(platform, source).map_err(|k| error(k, false))?;
+    move_verified(platform, source, target, mode, &expected, control)
+}
+
+/// Execute against the preview's immutable identity/content evidence, never recapture a new plan.
+pub fn move_verified(
+    platform: &dyn FsPlatform,
+    source: &Path,
+    target: &Path,
+    mode: MoveMode,
+    expected: &Manifest,
+    control: &mut dyn OperationControl,
+) -> Result<MoveOutcome, FsError> {
     let mut owned = OwnedArtifacts::new(platform);
     let mut committed = false;
     let result = (|| {
         checked_paths(platform, source, target)?;
-        let original = manifest(platform, source)?;
+        let original = expected.clone();
+        unchanged(platform, source, &original)?;
         match mode {
             MoveMode::AtomicRename => {
                 control.checkpoint(Checkpoint::BeforePublish, source, target)?;
@@ -591,5 +694,30 @@ pub fn move_path(
         let mut failure = error(kind, committed);
         failure.cleanup_failures = owned.cleanup();
         failure
+    })
+}
+
+/// Copy without source deletion, publishing only the frozen preview manifest's content.
+pub fn copy_verified(
+    platform: &dyn FsPlatform,
+    source: &Path,
+    target: &Path,
+    expected: &Manifest,
+    control: &mut dyn OperationControl,
+) -> Result<(), FsError> {
+    let mut owned = OwnedArtifacts::new(platform);
+    let result = (|| {
+        checked_paths(platform, source, target)?;
+        unchanged(platform, source, expected)?;
+        let temp = temp_path(target)?;
+        let copied = copy_tree(platform, source, &temp, expected, &mut owned, control)?;
+        control.checkpoint(Checkpoint::BeforePublish, source, &temp)?;
+        unchanged(platform, source, expected)?;
+        owned.publish(&temp, target, &copied).map_err(io_kind)
+    })();
+    result.map_err(|kind| {
+        let mut e = error(kind, false);
+        e.cleanup_failures = owned.cleanup();
+        e
     })
 }
