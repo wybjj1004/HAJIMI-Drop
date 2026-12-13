@@ -1,0 +1,43 @@
+﻿COMMAND: read-only test-prefix cleanup audit; no deletion
+CredEnumerateW error: 1168 (1168 means no matching credentials)
+test-prefix Run value count: 0
+test-prefix temporary directory count: 0
+Recycle-bin fixtures intentionally retained: no emptying, restore, enumeration or removal of existing contents.
+COMMAND: git diff --check
+EXIT: 0
+COMMAND: git status --short; git branch --show-current; git rev-parse HEAD
+ M Cargo.lock
+ M crates/hajimi-platform/Cargo.toml
+ M crates/hajimi-platform/src/lib.rs
+?? crates/hajimi-platform/src/windows.rs
+?? crates/hajimi-platform/tests/windows_platform_tests.rs
+?? docs/handoffs/evidence/S2-02/
+stage/s2-platform-executor
+4e38c8b296b312a0995a13c72025b9aae947fc3e
+COMMAND: cargo tree -p hajimi-platform --edges normal
+hajimi-platform v0.1.0 (D:\Program_code\cloudflare_worker\HAJIMI-Drop\crates\hajimi-platform)
+└── windows v0.58.0
+    ├── windows-core v0.58.0
+    │   ├── windows-implement v0.58.0 (proc-macro)
+    │   │   ├── proc-macro2 v1.0.107
+    │   │   │   └── unicode-ident v1.0.27
+    │   │   ├── quote v1.0.47
+    │   │   │   └── proc-macro2 v1.0.107 (*)
+    │   │   └── syn v2.0.119
+    │   │       ├── proc-macro2 v1.0.107 (*)
+    │   │       ├── quote v1.0.47 (*)
+    │   │       └── unicode-ident v1.0.27
+    │   ├── windows-interface v0.58.0 (proc-macro)
+    │   │   ├── proc-macro2 v1.0.107 (*)
+    │   │   ├── quote v1.0.47 (*)
+    │   │   └── syn v2.0.119 (*)
+    │   ├── windows-result v0.2.0
+    │   │   └── windows-targets v0.52.6
+    │   │       └── windows_x86_64_msvc v0.52.6
+    │   ├── windows-strings v0.1.0
+    │   │   ├── windows-result v0.2.0 (*)
+    │   │   └── windows-targets v0.52.6 (*)
+    │   └── windows-targets v0.52.6 (*)
+    └── windows-targets v0.52.6 (*)
+EXIT: 0
+AUDIT FINISHED: 2026-12-13T06:40:17.4831240+08:00

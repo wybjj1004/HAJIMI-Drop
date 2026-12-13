@@ -1,0 +1,22 @@
+S2-03 stability audit 2026-12-13T07:08:29.2632254+08:00
+HEAD=ef3ae21f689b12f400f3f19a4ac377ab3ae3bfc6
+branch=stage/s2-platform-executor
+git_diff_check_exit=0
+status:
+ M crates/hajimi-core/src/lib.rs
+ M locales/en-US.json
+ M locales/zh-CN.json
+?? crates/hajimi-core/src/fs_ops.rs
+?? crates/hajimi-core/tests/fs_ops_tests.rs
+?? docs/handoffs/S2-03.md
+?? docs/handoffs/evidence/S2-03/
+two_read_only_samples_files=27 changed=0
+No background tasks (manage_task list 07:06:40); final verification task exited0; no daemon or delayed writer started.
+Core source audit: no std::os/Win32/UI, remove_dir_all, or exists calls. Native authority adapter deliberately absent.
+source/handoff SHA256:
+1243FC31641CB5A332EBA09E61CC80A9F0D0912F88CDD512BC5943565717087F  D:\Program_code\cloudflare_worker\HAJIMI-Drop\crates\hajimi-core\src\fs_ops.rs
+21CE8DAD31604FE6122F1A9E14C450DDF2146F08B0C7806DFF0FB0BAE3AF789C  D:\Program_code\cloudflare_worker\HAJIMI-Drop\crates\hajimi-core\tests\fs_ops_tests.rs
+B03FE0E46933F5E03B049E12EEDB73C7C605F1D3280021C0642DC6AF1CF6024D  D:\Program_code\cloudflare_worker\HAJIMI-Drop\crates\hajimi-core\src\lib.rs
+386BCF5DBAE617D14F0369A906F3C9991D0AE1298286ADFD4241F97A6BBF3703  D:\Program_code\cloudflare_worker\HAJIMI-Drop\locales\en-US.json
+7EE4BBD094FF61B785F2A65D6F60141B2B0EBABB08136333E25EE820298BAA14  D:\Program_code\cloudflare_worker\HAJIMI-Drop\locales\zh-CN.json
+0B7BCCCE4F26F596A3640C70688B7D01204697C65D5937ABB8A3A1CE6D7570AE  D:\Program_code\cloudflare_worker\HAJIMI-Drop\docs\handoffs\S2-03.md

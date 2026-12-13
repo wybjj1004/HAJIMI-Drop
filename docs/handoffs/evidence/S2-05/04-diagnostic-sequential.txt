@@ -1,0 +1,145 @@
+    Finished `test` profile [unoptimized + debuginfo] target(s) in 0.11s
+     Running tests\ledger_tests.rs (target\debug\build\hajimi-core/ca5a7e075eadcfa3\out\ledger_tests-ca5a7e075eadcfa3.exe)
+
+running 11 tests
+test all_locale_keys_and_placeholder_sets_match_including_ledger_errors ... ok
+test busy_timeout_waits_for_writer_while_independent_reader_still_reads ... ok
+test failed_guard_or_foreign_key_rolls_back_record_without_losing_history ... ok
+test history_filters_literal_basename_rule_half_open_time_and_stable_pages ... ok
+test independent_threads_open_migrate_and_write_without_lost_events ... 
+thread '<unnamed>' (38680) panicked at crates\hajimi-core\tests\ledger_tests.rs:465:53:
+called `Result::unwrap()` on an `Err` value: LedgerError { kind: Busy, message: LocalizedMessage { key: "ledger.operation_failed", params: {"reason": String("busy")} } }
+note: run with `RUST_BACKTRACE=1` environment variable to display a backtrace
+
+thread '<unnamed>' (19860) panicked at crates\hajimi-core\tests\ledger_tests.rs:465:53:
+called `Result::unwrap()` on an `Err` value: LedgerError { kind: Busy, message: LocalizedMessage { key: "ledger.operation_failed", params: {"reason": String("busy")} } }
+
+thread '<unnamed>' (42612) panicked at crates\hajimi-core\tests\ledger_tests.rs:465:53:
+called `Result::unwrap()` on an `Err` value: LedgerError { kind: Busy, message: LocalizedMessage { key: "ledger.operation_failed", params: {"reason": String("busy")} } }
+
+thread 'independent_threads_open_migrate_and_write_without_lost_events' (25856) panicked at crates\hajimi-core\tests\ledger_tests.rs:478:23:
+called `Result::unwrap()` on an `Err` value: Any { .. }
+
+thread 'independent_threads_open_migrate_and_write_without_lost_events' (25856) panicked at crates\hajimi-core\tests\ledger_tests.rs:42:37:
+called `Result::unwrap()` on an `Err` value: Os { code: 32, kind: Uncategorized, message: "另一个程序正在使用此文件，进程无法访问。" }
+stack backtrace:
+   0:     0x7ff75f304e49 - std::backtrace_rs::backtrace::win64::trace
+                               at /rustc/20ddd01716a87c0fcf06ae4752d85a4abc15bcdf/library/std\src\..\..\backtrace\src\backtrace\win64.rs:85
+   1:     0x7ff75f304e49 - std::backtrace_rs::backtrace::trace_unsynchronized
+                               at /rustc/20ddd01716a87c0fcf06ae4752d85a4abc15bcdf/library/std\src\..\..\backtrace\src\backtrace\mod.rs:66
+   2:     0x7ff75f304e49 - std::sys::backtrace::_print_fmt
+                               at /rustc/20ddd01716a87c0fcf06ae4752d85a4abc15bcdf/library/std\src\sys\backtrace.rs:74
+   3:     0x7ff75f304e49 - std::sys::backtrace::impl$0::print::impl$0::fmt
+                               at /rustc/20ddd01716a87c0fcf06ae4752d85a4abc15bcdf/library/std\src\sys\backtrace.rs:44
+   4:     0x7ff75f31515e - core::fmt::write
+                               at /rustc/20ddd01716a87c0fcf06ae4752d85a4abc15bcdf/library/core\src\fmt\mod.rs:0
+   5:     0x7ff75f309c94 - core::io::write::default_write_fmt
+                               at /rustc/20ddd01716a87c0fcf06ae4752d85a4abc15bcdf/library/core\src\io\write.rs:402
+   6:     0x7ff75f309c94 - core::io::write::Write::write_fmt<std::sys::stdio::windows::Stderr>
+                               at /rustc/20ddd01716a87c0fcf06ae4752d85a4abc15bcdf/library/core\src\io\write.rs:335
+   7:     0x7ff75f2e9dc5 - std::sys::backtrace::BacktraceLock::print
+                               at /rustc/20ddd01716a87c0fcf06ae4752d85a4abc15bcdf/library/std\src\sys\backtrace.rs:47
+   8:     0x7ff75f2e9dc5 - std::panicking::default_hook::closure$0
+                               at /rustc/20ddd01716a87c0fcf06ae4752d85a4abc15bcdf/library/std\src\panicking.rs:289
+   9:     0x7ff75f2fc86c - std::panicking::default_hook
+                               at /rustc/20ddd01716a87c0fcf06ae4752d85a4abc15bcdf/library/std\src\panicking.rs:316
+  10:     0x7ff75f2fca73 - std::panicking::panic_with_hook
+                               at /rustc/20ddd01716a87c0fcf06ae4752d85a4abc15bcdf/library/std\src\panicking.rs:811
+  11:     0x7ff75f2e9e9e - std::panicking::panic_handler::closure$0
+                               at /rustc/20ddd01716a87c0fcf06ae4752d85a4abc15bcdf/library/std\src\panicking.rs:685
+  12:     0x7ff75f2e736f - std::sys::backtrace::__rust_end_short_backtrace<std::panicking::panic_handler::closure_env$0,never$>
+                               at /rustc/20ddd01716a87c0fcf06ae4752d85a4abc15bcdf/library/std\src\sys\backtrace.rs:182
+  13:     0x7ff75f2ea6de - std::panicking::panic_handler
+                               at /rustc/20ddd01716a87c0fcf06ae4752d85a4abc15bcdf/library/std\src\panicking.rs:676
+  14:     0x7ff75f49d9bd - core::panicking::panic_fmt
+                               at /rustc/20ddd01716a87c0fcf06ae4752d85a4abc15bcdf/library/core\src\panicking.rs:80
+  15:     0x7ff75f49d6f7 - core::result::unwrap_failed
+                               at /rustc/20ddd01716a87c0fcf06ae4752d85a4abc15bcdf/library/core\src\result.rs:1870
+  16:     0x7ff75f18986c - enum2$<core::result::Result<tuple$<>,core::io::error::Error> >::unwrap
+                               at /rustc/20ddd01716a87c0fcf06ae4752d85a4abc15bcdf/library/core\src\result.rs:1232
+  17:     0x7ff75f18986c - ledger_tests::impl$1::drop
+                               at D:\Program_code\cloudflare_worker\HAJIMI-Drop\crates\hajimi-core\tests\ledger_tests.rs:42
+  18:     0x7ff75f18772f - core::ptr::drop_glue<ledger_tests::Fixture>
+                               at /rustc/20ddd01716a87c0fcf06ae4752d85a4abc15bcdf/library/core\src\ptr\mod.rs:848
+  19:     0x7ff75f1a69aa - ledger_tests::independent_threads_open_migrate_and_write_without_lost_events
+                               at D:\Program_code\cloudflare_worker\HAJIMI-Drop\crates\hajimi-core\tests\ledger_tests.rs:489
+  20:     0x7ffa3504a4a0 - _CxxFrameHandler3
+  21:     0x7ffa35033ac0 - is_exception_typeof
+  22:     0x7ffa35049827 - _C_specific_handler
+  23:     0x7ffa35032d14 - is_exception_typeof
+  24:     0x7ffa3504a29f - _CxxFrameHandler3
+  25:     0x7ffa401154df - _chkstk
+  26:     0x7ffa40090174 - RtlUnwindEx
+  27:     0x7ffa35049d76 - _C_specific_handler
+  28:     0x7ffa35031cfc - is_exception_typeof
+  29:     0x7ffa35032e0d - is_exception_typeof
+  30:     0x7ffa3504a29f - _CxxFrameHandler3
+  31:     0x7ffa4011545f - _chkstk
+  32:     0x7ffa4008e886 - RtlFindCharInUnicodeString
+  33:     0x7ffa400c4955 - RtlRaiseException
+  34:     0x7ffa3d3ffe3c - RaiseException
+  35:     0x7ffa350355f2 - CxxThrowException
+  36:     0x7ff75f30a04d - panic_unwind::imp::throw_exception
+                               at /rustc/20ddd01716a87c0fcf06ae4752d85a4abc15bcdf/library/panic_unwind\src\seh.rs:279
+  37:     0x7ff75f309fa5 - panic_unwind::imp::panic
+                               at /rustc/20ddd01716a87c0fcf06ae4752d85a4abc15bcdf/library/panic_unwind\src\seh.rs:196
+  38:     0x7ff75f309fa5 - panic_unwind::__rust_start_panic
+                               at /rustc/20ddd01716a87c0fcf06ae4752d85a4abc15bcdf/library/panic_unwind\src\lib.rs:91
+  39:     0x7ff75f2ea4cf - std::panicking::rust_panic
+                               at /rustc/20ddd01716a87c0fcf06ae4752d85a4abc15bcdf/library/std\src\panicking.rs:883
+  40:     0x7ff75f2fcaee - std::panicking::panic_with_hook
+                               at /rustc/20ddd01716a87c0fcf06ae4752d85a4abc15bcdf/library/std\src\panicking.rs:836
+  41:     0x7ff75f2e9e9e - std::panicking::panic_handler::closure$0
+                               at /rustc/20ddd01716a87c0fcf06ae4752d85a4abc15bcdf/library/std\src\panicking.rs:685
+  42:     0x7ff75f2e736f - std::sys::backtrace::__rust_end_short_backtrace<std::panicking::panic_handler::closure_env$0,never$>
+                               at /rustc/20ddd01716a87c0fcf06ae4752d85a4abc15bcdf/library/std\src\sys\backtrace.rs:182
+  43:     0x7ff75f2ea6de - std::panicking::panic_handler
+                               at /rustc/20ddd01716a87c0fcf06ae4752d85a4abc15bcdf/library/std\src\panicking.rs:676
+  44:     0x7ff75f49d9bd - core::panicking::panic_fmt
+                               at /rustc/20ddd01716a87c0fcf06ae4752d85a4abc15bcdf/library/core\src\panicking.rs:80
+  45:     0x7ff75f49d6f7 - core::result::unwrap_failed
+                               at /rustc/20ddd01716a87c0fcf06ae4752d85a4abc15bcdf/library/core\src\result.rs:1870
+  46:     0x7ff75f1a6982 - enum2$<core::result::Result<tuple$<>,alloc::boxed::Box<dyn$<core::any::Any,core::marker::Send>,alloc::alloc::Global> > >::unwrap
+                               at /rustc/20ddd01716a87c0fcf06ae4752d85a4abc15bcdf/library/core\src\result.rs:1232
+  47:     0x7ff75f1a6982 - ledger_tests::independent_threads_open_migrate_and_write_without_lost_events
+                               at D:\Program_code\cloudflare_worker\HAJIMI-Drop\crates\hajimi-core\tests\ledger_tests.rs:478
+  48:     0x7ff75f1bc858 - ledger_tests::independent_threads_open_migrate_and_write_without_lost_events::closure$0
+                               at D:\Program_code\cloudflare_worker\HAJIMI-Drop\crates\hajimi-core\tests\ledger_tests.rs:456
+  49:     0x7ff75f189e46 - core::ops::function::FnOnce::call_once<ledger_tests::independent_threads_open_migrate_and_write_without_lost_events::closure_env$0,tuple$<> >
+                               at /rustc/20ddd01716a87c0fcf06ae4752d85a4abc15bcdf/library/core\src\ops\function.rs:250
+  50:     0x7ff75f1bf000 - core::ops::function::FnOnce::call_once
+                               at /rustc/20ddd01716a87c0fcf06ae4752d85a4abc15bcdf/library/core\src\ops\function.rs:250
+  51:     0x7ff75f1bf000 - test::__rust_begin_short_backtrace<enum2$<core::result::Result<tuple$<>,alloc::string::String> >,enum2$<core::result::Result<tuple$<>,alloc::string::String> > (*)()>
+                               at /rustc/20ddd01716a87c0fcf06ae4752d85a4abc15bcdf/library/test\src\lib.rs:701
+  52:     0x7ff75f1cc5cb - test::run_test_in_process
+                               at /rustc/20ddd01716a87c0fcf06ae4752d85a4abc15bcdf/library/test\src\lib.rs:724
+  53:     0x7ff75f1cc5cb - test::run_test::closure$0
+                               at /rustc/20ddd01716a87c0fcf06ae4752d85a4abc15bcdf/library/test\src\lib.rs:645
+  54:     0x7ff75f1c69ed - test::run_test::closure$1
+                               at /rustc/20ddd01716a87c0fcf06ae4752d85a4abc15bcdf/library/test\src\lib.rs:675
+  55:     0x7ff75f1c69ed - std::sys::backtrace::__rust_begin_short_backtrace<test::run_test::closure_env$1,tuple$<> >
+                               at /rustc/20ddd01716a87c0fcf06ae4752d85a4abc15bcdf/library/std\src\sys\backtrace.rs:166
+  56:     0x7ff75f1d0565 - std::thread::lifecycle::spawn_unchecked::closure$1::closure$0
+                               at /rustc/20ddd01716a87c0fcf06ae4752d85a4abc15bcdf/library/std\src\thread\lifecycle.rs:70
+  57:     0x7ff75f1d0565 - core::panic::unwind_safe::impl$25::call_once
+                               at /rustc/20ddd01716a87c0fcf06ae4752d85a4abc15bcdf/library/core\src\panic\unwind_safe.rs:275
+  58:     0x7ff75f1d0565 - std::panicking::catch_unwind::do_call
+                               at /rustc/20ddd01716a87c0fcf06ae4752d85a4abc15bcdf/library/std\src\panicking.rs:573
+  59:     0x7ff75f1d0565 - std::panicking::catch_unwind
+                               at /rustc/20ddd01716a87c0fcf06ae4752d85a4abc15bcdf/library/std\src\panicking.rs:541
+  60:     0x7ff75f1d0565 - std::panic::catch_unwind
+                               at /rustc/20ddd01716a87c0fcf06ae4752d85a4abc15bcdf/library/std\src\panic.rs:359
+  61:     0x7ff75f1d0565 - std::thread::lifecycle::spawn_unchecked::closure$1
+                               at /rustc/20ddd01716a87c0fcf06ae4752d85a4abc15bcdf/library/std\src\thread\lifecycle.rs:68
+  62:     0x7ff75f1d0565 - core::ops::function::FnOnce::call_once<std::thread::lifecycle::spawn_unchecked::closure_env$1<test::run_test::closure_env$1,tuple$<> >,tuple$<> >
+                               at /rustc/20ddd01716a87c0fcf06ae4752d85a4abc15bcdf/library/core\src\ops\function.rs:250
+  63:     0x7ff75f3037e7 - std::sys::thread::windows::impl$0::new::thread_start
+                               at /rustc/20ddd01716a87c0fcf06ae4752d85a4abc15bcdf/library/std\src\sys\thread\windows.rs:58
+  64:     0x7ffa3ece259d - BaseThreadInitThunk
+  65:     0x7ffa400caf38 - RtlUserThreadStart
+error: test failed, to rerun pass `-p hajimi-core --test ledger_tests`
+
+Caused by:
+  process didn't exit successfully: `D:\Program_code\cloudflare_worker\HAJIMI-Drop\target\debug\build\hajimi-core/ca5a7e075eadcfa3\out\ledger_tests-ca5a7e075eadcfa3.exe --test-threads=1 --nocapture` (exit code: 0xc0000409, STATUS_STACK_BUFFER_OVERRUN)
+
+EXIT_CODE=-1073740791

@@ -1,0 +1,29 @@
+cargo :    Compiling hajimi-core v0.1.0 (D:\Program_code\cloudflare_worker\HAJIMI-Drop\crates\hajimi-core)
+At line:1 char:373
++ ... dows-msvc'; cargo test -p hajimi-core --test fs_ops_tests aliased_des ...
++                 ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+    + CategoryInfo          : NotSpecified: (   Compiling ha...es\hajimi-core):String) [], RemoteException
+    + FullyQualifiedErrorId : NativeCommandError
+ 
+    Finished `test` profile [unoptimized + debuginfo] target(s) in 1.52s
+     Running tests\fs_ops_tests.rs (target\debug\build\hajimi-core/9e663d30f0bb2447\out\fs_ops_tests-9e663d30f0bb2447.e
+xe)
+
+running 1 test
+test aliased_destination_ancestor_is_rejected_by_identity ... FAILED
+
+failures:
+
+---- aliased_destination_ancestor_is_rejected_by_identity stdout ----
+
+thread 'aliased_destination_ancestor_is_rejected_by_identity' (27608) panicked at crates\hajimi-core\tests\fs_ops_tests.rs:966:66:
+called `Result::unwrap_err()` on an `Ok` value: CopiedAndRemoved
+note: run with `RUST_BACKTRACE=1` environment variable to display a backtrace
+
+
+failures:
+    aliased_destination_ancestor_is_rejected_by_identity
+
+test result: FAILED. 0 passed; 1 failed; 0 ignored; 0 measured; 36 filtered out; finished in 0.04s
+
+error: test failed, to rerun pass `-p hajimi-core --test fs_ops_tests`

@@ -1,0 +1,26 @@
+﻿[
+    {
+        "exitCode":  0,
+        "command":  "cargo test --workspace",
+        "end":  "2026-12-13T06:18:22.8866194+08:00",
+        "start":  "2026-12-13T06:18:22.1859768+08:00"
+    },
+    {
+        "exitCode":  0,
+        "command":  "cargo clippy --workspace --all-targets -- -D warnings",
+        "end":  "2026-12-13T06:18:23.3694048+08:00",
+        "start":  "2026-12-13T06:18:22.9036446+08:00"
+    },
+    {
+        "exitCode":  0,
+        "command":  "cargo fmt --check",
+        "end":  "2026-12-13T06:18:23.7168654+08:00",
+        "start":  "2026-12-13T06:18:23.3716576+08:00"
+    },
+    {
+        "exitCode":  0,
+        "command":  "cargo tree -p hajimi-platform --edges normal",
+        "end":  "2026-12-13T06:18:23.8668732+08:00",
+        "start":  "2026-12-13T06:18:23.7168654+08:00"
+    }
+]

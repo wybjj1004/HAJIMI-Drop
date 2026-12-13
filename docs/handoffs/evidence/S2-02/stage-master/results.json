@@ -1,0 +1,26 @@
+﻿[
+    {
+        "exitCode":  0,
+        "command":  "cargo test --workspace",
+        "end":  "2026-12-13T06:45:49.5098150+08:00",
+        "start":  "2026-12-13T06:45:47.5239996+08:00"
+    },
+    {
+        "exitCode":  0,
+        "command":  "cargo clippy --workspace --all-targets -- -D warnings",
+        "end":  "2026-12-13T06:45:49.9973728+08:00",
+        "start":  "2026-12-13T06:45:49.5268147+08:00"
+    },
+    {
+        "exitCode":  0,
+        "command":  "cargo fmt --check",
+        "end":  "2026-12-13T06:45:50.3631964+08:00",
+        "start":  "2026-12-13T06:45:49.9986701+08:00"
+    },
+    {
+        "exitCode":  0,
+        "command":  "cargo tree --workspace --target all --edges normal,build,dev",
+        "end":  "2026-12-13T06:45:50.5705984+08:00",
+        "start":  "2026-12-13T06:45:50.3641977+08:00"
+    }
+]

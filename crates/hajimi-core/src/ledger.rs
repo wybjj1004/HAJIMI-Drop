@@ -1,0 +1,576 @@
+//! SQLite history and private engine provenance. Public history inserts never authorize undo.
+use crate::{fs_ops::Manifest, planner::SourceSnapshot, ActionSpec, LocalizedMessage};
+use rusqlite::{params, Connection, OpenFlags, OptionalExtension, TransactionBehavior};
+use serde::{de::DeserializeOwned, Deserialize, Serialize};
+use std::{path::Path, time::Duration};
+
+pub const LEDGER_SCHEMA_VERSION: i64 = 2;
+/// Per connection; callers receive Busy instead of unbounded retries.
+pub const BUSY_TIMEOUT: Duration = Duration::from_millis(1500);
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum LedgerErrorKind {
+    Busy,
+    UnsupportedSchema,
+    InvalidInput,
+    InvalidData,
+    NotFound,
+    Storage,
+}
+#[derive(Debug, Clone, PartialEq)]
+pub struct LedgerError {
+    pub kind: LedgerErrorKind,
+    pub message: LocalizedMessage,
+}
+impl std::fmt::Display for LedgerError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(&self.message.key)
+    }
+}
+impl std::error::Error for LedgerError {}
+fn failure(kind: LedgerErrorKind) -> LedgerError {
+    let mut message = LocalizedMessage::new("ledger.operation_failed");
+    message.params.insert(
+        "reason".into(),
+        serde_json::json!(match kind {
+            LedgerErrorKind::Busy => "busy",
+            LedgerErrorKind::UnsupportedSchema => "unsupported_schema",
+            LedgerErrorKind::InvalidInput => "invalid_input",
+            LedgerErrorKind::InvalidData => "invalid_data",
+            LedgerErrorKind::NotFound => "not_found",
+            LedgerErrorKind::Storage => "storage",
+        }),
+    );
+    LedgerError { kind, message }
+}
+impl From<rusqlite::Error> for LedgerError {
+    fn from(error: rusqlite::Error) -> Self {
+        use rusqlite::ErrorCode;
+        failure(match error.sqlite_error_code() {
+            Some(ErrorCode::DatabaseBusy | ErrorCode::DatabaseLocked) => LedgerErrorKind::Busy,
+            Some(ErrorCode::DatabaseCorrupt | ErrorCode::NotADatabase) => {
+                LedgerErrorKind::InvalidData
+            }
+            _ => LedgerErrorKind::Storage,
+        })
+    }
+}
+type Result<T> = std::result::Result<T, LedgerError>;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum RunStatus {
+    Running,
+    Completed,
+    Failed,
+    Cancelled,
+}
+#[derive(Debug, Clone, PartialEq)]
+pub struct Run {
+    pub id: i64,
+    pub profile_id: String,
+    pub started_at_ms: i64,
+    pub finished_at_ms: Option<i64>,
+    pub status: RunStatus,
+    pub message: Option<LocalizedMessage>,
+}
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ActionStatus {
+    Started,
+    Succeeded,
+    Failed,
+    Skipped,
+    Stale,
+    Conflict,
+    Cancelled,
+}
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum RecordPhase {
+    Execution,
+    Undo,
+}
+/// An append-only event for one plan step. `source` is the actual step input,
+/// not necessarily the original chain source; indices refer to the frozen plan.
+/// `verification` is the observed committed target manifest, not a size/mtime guess.
+/// None means no verification material: consumers MUST refuse conditional undo.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ActionRecordDraft {
+    pub run_id: i64,
+    pub chain_index: u32,
+    pub step_index: u32,
+    pub rule_id: String,
+    pub action: ActionSpec,
+    pub source: SourceSnapshot,
+    pub target: Option<String>,
+    pub verification: Option<Manifest>,
+    pub status: ActionStatus,
+    pub phase: RecordPhase,
+    /// Target may be published even when status is Failed (e.g. source removal failed).
+    pub committed: bool,
+    pub message: LocalizedMessage,
+    pub recorded_at_ms: i64,
+    /// Link to a prior event in the SAME run (e.g. intent -> outcome, execution -> undo).
+    pub related_record_id: Option<i64>,
+}
+#[derive(Debug, Clone, PartialEq)]
+pub struct ActionRecord {
+    pub id: i64,
+    pub data: ActionRecordDraft,
+}
+/// Paths/rule IDs are exact, caller-normalized identities; no OS canonicalization here.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct AntiRetriggerDraft {
+    pub path: String,
+    pub rule_id: String,
+    pub expires_at_ms: i64,
+}
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ReviewDraft {
+    pub run_id: i64,
+    pub chain_index: u32,
+    pub source: SourceSnapshot,
+    pub reason: LocalizedMessage,
+    pub created_at_ms: i64,
+}
+#[derive(Debug, Clone, PartialEq)]
+pub struct ReviewItem {
+    pub id: i64,
+    pub data: ReviewDraft,
+}
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ReviewDecision {
+    Approved,
+    Rejected,
+}
+/// Literal case-sensitive source-basename substring, exact rule/run, time [from,to).
+/// Newest (recorded_at_ms,id) first; OFFSET pages are stable only without new inserts.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct HistoryQuery {
+    pub filename_contains: Option<String>,
+    pub rule_id: Option<String>,
+    pub run_id: Option<i64>,
+    pub from_ms: Option<i64>,
+    pub to_ms: Option<i64>,
+    pub limit: u32,
+    pub offset: u64,
+}
+impl Default for HistoryQuery {
+    fn default() -> Self {
+        Self {
+            filename_contains: None,
+            rule_id: None,
+            run_id: None,
+            from_ms: None,
+            to_ms: None,
+            limit: 50,
+            offset: 0,
+        }
+    }
+}
+/// One synchronous connection per worker. Never share a transaction across filesystem I/O.
+pub struct Ledger {
+    connection: Connection,
+}
+impl Ledger {
+    /// Open a trusted local application-data path (parent must already exist).
+    /// Reject unknown versions before persistent PRAGMAs; never erase/rebuild history.
+    pub fn open(path: impl AsRef<Path>) -> Result<Self> {
+        let mut connection = Connection::open_with_flags(
+            path,
+            OpenFlags::SQLITE_OPEN_READ_WRITE
+                | OpenFlags::SQLITE_OPEN_CREATE
+                | OpenFlags::SQLITE_OPEN_NO_MUTEX,
+        )?;
+        connection.busy_timeout(BUSY_TIMEOUT)?;
+        let preflight = connection.transaction()?;
+        let version = schema_version(&preflight)?;
+        check_version(version)?;
+        if version == 0 {
+            check_empty(&preflight)?;
+        }
+        preflight.commit()?;
+        let mode = enable_wal(&connection)?;
+        if mode != "wal" {
+            return Err(failure(LedgerErrorKind::Storage));
+        }
+        connection.execute_batch("PRAGMA foreign_keys=ON; PRAGMA synchronous=FULL;")?;
+        if version < LEDGER_SCHEMA_VERSION {
+            let transaction =
+                connection.transaction_with_behavior(TransactionBehavior::Immediate)?;
+            // Another opener may have migrated while this connection waited for the writer.
+            let current = schema_version(&transaction)?;
+            check_version(current)?;
+            if current == 0 {
+                check_empty(&transaction)?;
+                transaction.execute_batch(SCHEMA_V1)?;
+            }
+            if current < 2 {
+                // Validate v1 before migration; never repair an incomplete legacy database.
+                transaction.prepare(SCHEMA_PREFLIGHT_V1)?;
+                transaction.execute_batch(SCHEMA_V2)?;
+                transaction.pragma_update(None, "user_version", LEDGER_SCHEMA_VERSION)?;
+            }
+            transaction.commit()?;
+        }
+        // Fail closed on incomplete schema; do not silently CREATE IF NOT EXISTS.
+        connection.prepare(SCHEMA_PREFLIGHT_V1)?;
+        connection.prepare("SELECT e.record_id,e.source_manifest,c.execution_id,c.intent_id FROM engine_events e,undo_claims c LIMIT 0")?;
+        Ok(Self { connection })
+    }
+    pub fn start_run(&mut self, profile_id: &str, started_at_ms: i64) -> Result<i64> {
+        nonempty(profile_id)?;
+        self.connection.execute(
+            "INSERT INTO runs(profile_id,started_at_ms,status) VALUES(?1,?2,?3)",
+            params![profile_id, started_at_ms, encode(&RunStatus::Running)?],
+        )?;
+        Ok(self.connection.last_insert_rowid())
+    }
+    /// Terminal summary only; late recovery events can still be appended to this run.
+    pub fn finish_run(
+        &mut self,
+        id: i64,
+        time: i64,
+        status: RunStatus,
+        message: LocalizedMessage,
+    ) -> Result<()> {
+        if status == RunStatus::Running {
+            return Err(failure(LedgerErrorKind::InvalidInput));
+        }
+        nonempty(&message.key)?;
+        let changed = self.connection.execute("UPDATE runs SET finished_at_ms=?2,status=?3,message=?4 WHERE id=?1 AND status=?5 AND started_at_ms<=?2",
+            params![id, time, encode(&status)?, encode(&message)?, encode(&RunStatus::Running)?])?;
+        require_changed(changed)
+    }
+    pub fn run(&self, id: i64) -> Result<Option<Run>> {
+        let row = self.connection.query_row("SELECT profile_id,started_at_ms,finished_at_ms,status,message FROM runs WHERE id=?1", [id], |r| {
+            Ok((r.get::<_, String>(0)?, r.get::<_, i64>(1)?, r.get::<_, Option<i64>>(2)?, r.get::<_, String>(3)?, r.get::<_, Option<String>>(4)?))
+        }).optional()?;
+        row.map(
+            |(profile_id, started_at_ms, finished_at_ms, status, message)| {
+                Ok(Run {
+                    id,
+                    profile_id,
+                    started_at_ms,
+                    finished_at_ms,
+                    status: decode(&status)?,
+                    message: message.map(|v| decode(&v)).transpose()?,
+                })
+            },
+        )
+        .transpose()
+    }
+    /// Commit event + optional suppression atomically. No REPLACE/UPDATE/delete history.
+    /// Persist Started before OS work, then append its outcome linked by related_record_id.
+    /// A crash between OS commit and this call is NOT an automatic retry authorization.
+    pub fn record_action(
+        &mut self,
+        record: &ActionRecordDraft,
+        guard: Option<&AntiRetriggerDraft>,
+    ) -> Result<i64> {
+        self.append_internal(record, guard, None, None)
+    }
+    pub(crate) fn append_engine(
+        &mut self,
+        record: &ActionRecordDraft,
+        source: Option<&Manifest>,
+        guard: Option<&AntiRetriggerDraft>,
+        claim: Option<i64>,
+    ) -> Result<i64> {
+        self.append_internal(record, guard, Some(source), claim)
+    }
+    fn append_internal(
+        &mut self,
+        record: &ActionRecordDraft,
+        guard: Option<&AntiRetriggerDraft>,
+        engine_source: Option<Option<&Manifest>>,
+        claim: Option<i64>,
+    ) -> Result<i64> {
+        nonempty(&record.source.path)?;
+        nonempty(&record.rule_id)?;
+        nonempty(&record.message.key)?;
+        if let Some(target) = &record.target {
+            nonempty(target)?;
+        }
+        let payload = encode(record)?;
+        let filename = record
+            .source
+            .path
+            .rsplit(['/', '\\'])
+            .next()
+            .unwrap_or_default();
+        let transaction = self
+            .connection
+            .transaction_with_behavior(TransactionBehavior::Immediate)?;
+        transaction.execute("INSERT INTO action_records(run_id,filename,rule_id,recorded_at_ms,related_record_id,payload) VALUES(?1,?2,?3,?4,?5,?6)",
+            params![record.run_id, filename, record.rule_id, record.recorded_at_ms, record.related_record_id, payload])?;
+        let id = transaction.last_insert_rowid();
+        if let Some(source) = engine_source {
+            transaction.execute(
+                "INSERT INTO engine_events(record_id,source_manifest) VALUES(?1,?2)",
+                params![id, source.map(encode).transpose()?],
+            )?;
+        }
+        if let Some(execution) = claim {
+            transaction.execute(
+                "INSERT INTO undo_claims(execution_id,intent_id) VALUES(?1,?2)",
+                params![execution, id],
+            )?;
+        }
+        if let Some(guard) = guard {
+            nonempty(&guard.path)?;
+            nonempty(&guard.rule_id)?;
+            transaction.execute("INSERT INTO anti_retrigger(record_id,path,rule_id,created_at_ms,expires_at_ms) VALUES(?1,?2,?3,?4,?5)",
+                params![id, guard.path, guard.rule_id, record.recorded_at_ms, guard.expires_at_ms])?;
+        }
+        transaction.commit()?;
+        Ok(id)
+    }
+    pub(crate) fn engine_source(&self, id: i64) -> Result<Option<Option<Manifest>>> {
+        let row: Option<Option<String>> = self
+            .connection
+            .query_row(
+                "SELECT source_manifest FROM engine_events WHERE record_id=?1",
+                [id],
+                |r| r.get(0),
+            )
+            .optional()?;
+        row.map(|s| s.map(|v| decode(&v)).transpose()).transpose()
+    }
+    pub(crate) fn undo_claim(&self, id: i64) -> Result<Option<i64>> {
+        Ok(self
+            .connection
+            .query_row(
+                "SELECT intent_id FROM undo_claims WHERE execution_id=?1",
+                [id],
+                |r| r.get(0),
+            )
+            .optional()?)
+    }
+    /// Stable append order, not wall-clock order. Used only for bounded run recovery/undo.
+    pub(crate) fn run_events(&self, run: i64) -> Result<Vec<ActionRecord>> {
+        let mut statement = self
+            .connection
+            .prepare("SELECT id,payload FROM action_records WHERE run_id=?1 ORDER BY id DESC")?;
+        let rows =
+            statement.query_map([run], |r| Ok((r.get::<_, i64>(0)?, r.get::<_, String>(1)?)))?;
+        rows.map(|r| {
+            let (id, payload) = r?;
+            Ok(ActionRecord {
+                id,
+                data: decode(&payload)?,
+            })
+        })
+        .collect()
+    }
+    pub fn action(&self, id: i64) -> Result<Option<ActionRecord>> {
+        let payload: Option<String> = self
+            .connection
+            .query_row(
+                "SELECT payload FROM action_records WHERE id=?1",
+                [id],
+                |r| r.get(0),
+            )
+            .optional()?;
+        payload
+            .map(|payload| {
+                Ok(ActionRecord {
+                    id,
+                    data: decode(&payload)?,
+                })
+            })
+            .transpose()
+    }
+    pub fn history(&self, query: &HistoryQuery) -> Result<Vec<ActionRecord>> {
+        let offset = page(query.limit, query.offset)?;
+        if matches!((query.from_ms, query.to_ms), (Some(from), Some(to)) if from > to) {
+            return Err(failure(LedgerErrorKind::InvalidInput));
+        }
+        let mut statement = self.connection.prepare("SELECT id,payload FROM action_records WHERE (?1 IS NULL OR instr(filename,?1)>0) AND (?2 IS NULL OR rule_id=?2) AND (?3 IS NULL OR recorded_at_ms>=?3) AND (?4 IS NULL OR recorded_at_ms<?4) AND (?5 IS NULL OR run_id=?5) ORDER BY recorded_at_ms DESC,id DESC LIMIT ?6 OFFSET ?7")?;
+        let rows = statement.query_map(
+            params![
+                query.filename_contains,
+                query.rule_id,
+                query.from_ms,
+                query.to_ms,
+                query.run_id,
+                query.limit,
+                offset
+            ],
+            |r| Ok((r.get::<_, i64>(0)?, r.get::<_, String>(1)?)),
+        )?;
+        rows.map(|row| {
+            let (id, payload) = row?;
+            Ok(ActionRecord {
+                id,
+                data: decode(&payload)?,
+            })
+        })
+        .collect()
+    }
+    pub fn is_suppressed(&self, path: &str, rule_id: &str, now_ms: i64) -> Result<bool> {
+        Ok(self.connection.query_row("SELECT EXISTS(SELECT 1 FROM anti_retrigger WHERE path=?1 AND rule_id=?2 AND created_at_ms<=?3 AND expires_at_ms>?3)", params![path, rule_id, now_ms], |r| r.get(0))?)
+    }
+    pub fn enqueue_review(&mut self, item: &ReviewDraft) -> Result<i64> {
+        nonempty(&item.source.path)?;
+        nonempty(&item.reason.key)?;
+        self.connection.execute("INSERT INTO review_queue(run_id,chain_index,created_at_ms,payload) VALUES(?1,?2,?3,?4)",
+            params![item.run_id, item.chain_index, item.created_at_ms, encode(item)?])?;
+        Ok(self.connection.last_insert_rowid())
+    }
+    /// FIFO pending queue, bounded just like history. Decisions retain rows for audit.
+    pub fn pending_reviews(&self, limit: u32, offset: u64) -> Result<Vec<ReviewItem>> {
+        let offset = page(limit, offset)?;
+        let mut statement = self.connection.prepare("SELECT id,payload FROM review_queue WHERE decision IS NULL ORDER BY created_at_ms,id LIMIT ?1 OFFSET ?2")?;
+        let rows = statement.query_map(params![limit, offset], |r| {
+            Ok((r.get::<_, i64>(0)?, r.get::<_, String>(1)?))
+        })?;
+        rows.map(|row| {
+            let (id, payload) = row?;
+            Ok(ReviewItem {
+                id,
+                data: decode(&payload)?,
+            })
+        })
+        .collect()
+    }
+    pub fn resolve_review(&mut self, id: i64, decision: ReviewDecision) -> Result<()> {
+        require_changed(self.connection.execute(
+            "UPDATE review_queue SET decision=?2 WHERE id=?1 AND decision IS NULL",
+            params![id, encode(&decision)?],
+        )?)
+    }
+}
+// Journal-mode conversion can return BUSY without invoking SQLite's busy handler.
+// Bound only this initialization retry; normal writes use busy_timeout directly.
+fn enable_wal(connection: &Connection) -> Result<String> {
+    let deadline = std::time::Instant::now() + BUSY_TIMEOUT;
+    loop {
+        match connection.query_row("PRAGMA journal_mode=WAL", [], |row| row.get(0)) {
+            Ok(mode) => return Ok(mode),
+            Err(error) => {
+                let error = LedgerError::from(error);
+                if error.kind != LedgerErrorKind::Busy || std::time::Instant::now() >= deadline {
+                    return Err(error);
+                }
+                std::thread::sleep(Duration::from_millis(10));
+            }
+        }
+    }
+}
+fn nonempty(value: &str) -> Result<()> {
+    if value.is_empty() || value.contains('\0') {
+        Err(failure(LedgerErrorKind::InvalidInput))
+    } else {
+        Ok(())
+    }
+}
+fn page(limit: u32, offset: u64) -> Result<i64> {
+    if !(1..=500).contains(&limit) {
+        return Err(failure(LedgerErrorKind::InvalidInput));
+    }
+    offset
+        .try_into()
+        .map_err(|_| failure(LedgerErrorKind::InvalidInput))
+}
+fn require_changed(count: usize) -> Result<()> {
+    if count == 1 {
+        Ok(())
+    } else {
+        Err(failure(LedgerErrorKind::NotFound))
+    }
+}
+fn encode(value: &impl Serialize) -> Result<String> {
+    serde_json::to_string(value).map_err(|_| failure(LedgerErrorKind::InvalidInput))
+}
+fn decode<T: DeserializeOwned>(value: &str) -> Result<T> {
+    serde_json::from_str(value).map_err(|_| failure(LedgerErrorKind::InvalidData))
+}
+fn schema_version(connection: &Connection) -> Result<i64> {
+    Ok(connection.query_row("PRAGMA user_version", [], |r| r.get(0))?)
+}
+fn check_version(version: i64) -> Result<()> {
+    if !(0..=LEDGER_SCHEMA_VERSION).contains(&version) {
+        let mut message = LocalizedMessage::new("ledger.schema_unsupported");
+        message.params.insert("actual".into(), version.into());
+        message
+            .params
+            .insert("expected".into(), LEDGER_SCHEMA_VERSION.into());
+        Err(LedgerError {
+            kind: LedgerErrorKind::UnsupportedSchema,
+            message,
+        })
+    } else {
+        Ok(())
+    }
+}
+fn check_empty(connection: &Connection) -> Result<()> {
+    let count: i64 = connection.query_row(
+        "SELECT count(*) FROM sqlite_schema WHERE name NOT LIKE 'sqlite_%'",
+        [],
+        |r| r.get(0),
+    )?;
+    if count != 0 {
+        Err(failure(LedgerErrorKind::InvalidData))
+    } else {
+        Ok(())
+    }
+}
+const SCHEMA_PREFLIGHT_V1: &str = "SELECT r.id,r.profile_id,r.started_at_ms,r.finished_at_ms,r.status,r.message,a.id,a.run_id,a.filename,a.rule_id,a.recorded_at_ms,a.related_record_id,a.payload,g.record_id,g.path,g.rule_id,g.created_at_ms,g.expires_at_ms,q.id,q.run_id,q.chain_index,q.created_at_ms,q.payload,q.decision FROM runs r, action_records a, anti_retrigger g, review_queue q LIMIT 0";
+const SCHEMA_V1: &str = "
+CREATE TABLE runs (
+ id INTEGER PRIMARY KEY AUTOINCREMENT,
+ profile_id TEXT NOT NULL,
+ started_at_ms INTEGER NOT NULL,
+ finished_at_ms INTEGER,
+ status TEXT NOT NULL,
+ message TEXT
+);
+CREATE TABLE action_records (
+ id INTEGER PRIMARY KEY AUTOINCREMENT,
+ run_id INTEGER NOT NULL REFERENCES runs(id),
+ filename TEXT NOT NULL,
+ rule_id TEXT NOT NULL,
+ recorded_at_ms INTEGER NOT NULL,
+ related_record_id INTEGER CHECK(related_record_id<id),
+ payload TEXT NOT NULL,
+ UNIQUE(id,run_id),
+ FOREIGN KEY(related_record_id,run_id) REFERENCES action_records(id,run_id)
+);
+CREATE INDEX history_time ON action_records(recorded_at_ms DESC,id DESC);
+CREATE INDEX history_rule ON action_records(rule_id,recorded_at_ms DESC,id DESC);
+CREATE INDEX history_run ON action_records(run_id,recorded_at_ms DESC,id DESC);
+CREATE TABLE anti_retrigger (
+ record_id INTEGER PRIMARY KEY REFERENCES action_records(id),
+ path TEXT NOT NULL,
+ rule_id TEXT NOT NULL,
+ created_at_ms INTEGER NOT NULL,
+ expires_at_ms INTEGER NOT NULL CHECK(expires_at_ms>created_at_ms)
+);
+CREATE INDEX suppression_lookup ON anti_retrigger(path,rule_id,expires_at_ms);
+CREATE TABLE review_queue (
+ id INTEGER PRIMARY KEY AUTOINCREMENT,
+ run_id INTEGER NOT NULL REFERENCES runs(id),
+ chain_index INTEGER NOT NULL,
+ created_at_ms INTEGER NOT NULL,
+ payload TEXT NOT NULL,
+ decision TEXT,
+ UNIQUE(run_id,chain_index)
+);
+CREATE INDEX pending_review ON review_queue(decision,created_at_ms,id);
+";
+
+const SCHEMA_V2: &str = "
+CREATE TABLE engine_events (
+ record_id INTEGER PRIMARY KEY REFERENCES action_records(id),
+ source_manifest TEXT
+);
+CREATE TABLE undo_claims (
+ execution_id INTEGER PRIMARY KEY REFERENCES action_records(id),
+ intent_id INTEGER NOT NULL UNIQUE REFERENCES action_records(id)
+);
+";

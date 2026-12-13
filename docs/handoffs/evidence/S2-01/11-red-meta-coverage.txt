@@ -1,0 +1,27 @@
+   Compiling hajimi-platform v0.1.0 (D:\Program_code\cloudflare_worker\HAJIMI-Drop\crates\hajimi-platform)
+    Finished `test` profile [unoptimized + debuginfo] target(s) in 0.69s
+     Running tests\platform_tests.rs (target\debug\build\hajimi-platform/1af7f092f4da9b72\out\platform_tests-1af7f092f4da9b72.exe)
+
+running 1 test
+test full_locale_catalogs_have_identical_keys_and_parameters ... FAILED
+
+failures:
+
+---- full_locale_catalogs_have_identical_keys_and_parameters stdout ----
+
+thread 'full_locale_catalogs_have_identical_keys_and_parameters' (34044) panicked at crates\hajimi-platform\tests\platform_tests.rs:294:9:
+assertion `left == right` failed
+  left: None
+ right: Some({})
+note: run with `RUST_BACKTRACE=1` environment variable to display a backtrace
+
+
+failures:
+    full_locale_catalogs_have_identical_keys_and_parameters
+
+test result: FAILED. 0 passed; 1 failed; 0 ignored; 0 measured; 11 filtered out; finished in 0.00s
+
+error: test failed, to rerun pass `-p hajimi-platform --test platform_tests`
+COMMAND: cargo test -p hajimi-platform --test platform_tests full_locale_catalogs_have_identical_keys_and_parameters -- --exact
+PHASE: RED - ensure full locale traversal includes metadata
+EXIT_CODE: 101

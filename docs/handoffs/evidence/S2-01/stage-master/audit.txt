@@ -1,0 +1,12 @@
+﻿SHA256_MATCH Cargo.toml
+SHA256_MATCH Cargo.lock
+SHA256_MATCH crates/hajimi-platform/Cargo.toml
+SHA256_MATCH crates/hajimi-platform/src/lib.rs
+SHA256_MATCH crates/hajimi-platform/src/mock.rs
+SHA256_MATCH crates/hajimi-platform/tests/platform_tests.rs
+SHA256_MATCH locales/en-US.json
+SHA256_MATCH locales/zh-CN.json
+LOCALE_PARITY 72 leaves, exact keys and placeholder sets
+SCOPE_PASS core unchanged, no Windows implementation or future-step files
+Reviewed complete lib.rs/mock.rs/platform_tests.rs and manifest/lockfile/locale diff; no normal dependencies, OS calls, unsafe, raw OS diagnostics or user-visible natural language in product code.
+No business source mutation performed by stage master, per explicit user prohibition; author mutation evidence inspected and behavior tests independently rerun.

@@ -1,0 +1,22 @@
+﻿COMMAND: git status --short; git branch --show-current; git rev-parse HEAD; git diff --check; cargo tree -p hajimi-platform --edges normal; rustc -vV; cargo --version
+ M Cargo.lock
+ M Cargo.toml
+ M locales/en-US.json
+ M locales/zh-CN.json
+?? crates/hajimi-platform/
+?? docs/handoffs/evidence/S2-01/
+stage/s2-platform-executor
+16e64182c0390164d7ddbc8572ad2557725a6b93
+warning: in the working copy of 'Cargo.lock', LF will be replaced by CRLF the next time Git touches it
+git diff --check EXIT_CODE: 0
+hajimi-platform v0.1.0 (D:\Program_code\cloudflare_worker\HAJIMI-Drop\crates\hajimi-platform)
+cargo tree EXIT_CODE: 0
+rustc 1.100.1 (20ddd0171 2026-11-25)
+binary: rustc
+commit-hash: 20ddd01716a87c0fcf06ae4752d85a4abc15bcdf
+commit-date: 2026-11-25
+host: x86_64-pc-windows-msvc
+release: 1.100.1
+LLVM version: 23.1.5
+cargo 1.100.1 (3acc79c0c 2026-11-05)
+WORKSPACE_PASSED: 129

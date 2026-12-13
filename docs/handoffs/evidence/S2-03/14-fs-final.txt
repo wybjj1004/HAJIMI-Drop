@@ -1,0 +1,52 @@
+cargo.exe :    Compiling hajimi-core v0.1.0 (D:\Program_code\cloudflare_worker\HAJIMI-Drop\crates\hajimi-core)
+At line:1 char:740
++ ... =$item[1]; $start=Get-Date -Format o; & cargo @arguments 2>&1 | Out-F ...
++                                           ~~~~~~~~~~~~~~~~~~~~~~~
+    + CategoryInfo          : NotSpecified: (   Compiling ha...es\hajimi-core):String) [], RemoteException
+    + FullyQualifiedErrorId : NativeCommandError
+ 
+    Finished `test` profile [unoptimized + debuginfo] target(s) in 1.79s
+     Running tests\fs_ops_tests.rs (target\debug\build\hajimi-core/9e663d30f0bb2447\out\fs_ops_tests-9e663d30f0bb2447.e
+xe)
+
+running 37 tests
+test errors_and_bilingual_keys_have_identical_parameters ... ok
+test aliased_destination_ancestor_is_rejected_by_identity ... ok
+test owned_guard_drop_removes_only_created_files_and_empty_dirs ... ok
+test owned_guard_never_adopts_existing_paths ... ok
+test owned_directory_with_foreign_content_is_not_recursively_cleaned ... ok
+test cleanup_failure_is_reported_not_silently_discarded ... ok
+test owned_guard_retains_replaced_objects ... ok
+test corrupted_copy_must_not_delete_source ... ok
+test parent_components_and_relative_paths_are_rejected ... ok
+test occupied_file_target_bytes_are_preserved ... ok
+test directory_mid_copy_failure_cleans_owned_entries ... ok
+test serialized_errors_contain_only_stable_parameters ... ok
+test cancellation_with_foreign_temp_content_preserves_it ... ok
+test cancellation_after_commit_preserves_both_copies ... ok
+test copy_interruption_and_cancellation_clean_only_owned ... ok
+test occupied_targets_are_never_overwritten_or_cleaned ... ok
+test directory_partial_delete_failure_retains_committed_complete_copy ... ok
+test directory_new_file_during_delete_is_retained_without_recursive_delete ... ok
+test same_and_nested_destination_fail_before_mutation ... ok
+test temp_collision_must_not_be_adopted_or_retried_destructively ... ok
+test atomic_rename_file_and_tree ... ok
+test permission_failure_at_publish_preserves_source ... ok
+test committed_delete_failure_keeps_verified_target ... ok
+test forced_copy_tree_verifies_each_file_and_empty_dirs ... ok
+test edited_source_with_restored_size_and_mtime_is_not_deleted ... ok
+test copied_tree_must_not_publish_foreign_content ... ok
+test replaced_temp_directory_must_not_have_its_mtime_modified ... ok
+test forced_copy_file_roundtrip_preserves_real_mtime ... ok
+test windows_junctions_in_source_and_destination_ancestors_fail_closed ... ok
+test source_replaced_with_equal_bytes_and_mtime_is_preserved ... ok
+test source_file_changed_immediately_before_unlink_is_preserved ... ok
+test failure_after_one_source_file_removed_keeps_complete_target ... ok
+test source_new_directory_content_is_never_recursively_removed ... ok
+test unsupported_authority_is_structured_and_never_deletes_source ... ok
+test target_appearing_at_publish_is_protected ... ok
+test source_mutations_at_boundaries_preserve_source ... ok
+test target_changed_after_publish_cannot_trigger_source_delete ... ok
+
+test result: ok. 37 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.68s
+

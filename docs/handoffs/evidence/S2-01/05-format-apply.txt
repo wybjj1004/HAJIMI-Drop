@@ -1,0 +1,2 @@
+﻿COMMAND: cargo fmt
+EXIT_CODE: 0

@@ -1,0 +1,17 @@
+    Finished `test` profile [unoptimized + debuginfo] target(s) in 0.04s
+     Running tests\windows_platform_tests.rs (target\debug\build\hajimi-platform/e09305505e633c87\out\windows_platform_tests-e09305505e633c87.exe)
+
+running 3 tests
+test autostart_configuration_rejects_invalid_and_overlong_commands ... ok
+test autostart_is_exact_owned_command_and_cleans_on_unwind ... 
+thread 'autostart_is_exact_owned_command_and_cleans_on_unwind' (1448) panicked at crates\hajimi-platform\tests\windows_platform_tests.rs:353:9:
+intentional cleanup test
+note: run with `RUST_BACKTRACE=1` environment variable to display a backtrace
+isolation: unique HKCU Run value absent after success and intentional unwind
+ok
+test autostart_refuses_foreign_values_without_overwriting_or_deleting ... isolation: own synthetic foreign value preserved; guard removes only test fixture
+ok
+
+test result: ok. 3 passed; 0 failed; 0 ignored; 0 measured; 7 filtered out; finished in 0.15s
+
+EXIT: 0

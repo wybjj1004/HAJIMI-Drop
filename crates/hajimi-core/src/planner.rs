@@ -5,7 +5,7 @@ use crate::{
 };
 use chrono::NaiveDateTime;
 
-#[derive(Debug, Clone, Default, PartialEq, Eq)]
+#[derive(Debug, Clone, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct SourceSnapshot {
     pub path: String,
     pub size: u64,
@@ -77,9 +77,110 @@ pub struct PlanChain {
 pub struct ExecutionPlan {
     pub chains: Vec<PlanChain>,
     pub requires_revalidation: bool,
+    pub(crate) frozen: Option<Box<VerifiedPlan>>,
+}
+#[derive(Debug, Clone, PartialEq)]
+pub(crate) struct VerifiedPlan {
+    pub profile_id: String,
+    pub chains: Vec<PlanChain>,
+    pub rule_ids: Vec<String>,
+    pub sources: Vec<crate::fs_ops::Manifest>,
+    pub targets: Vec<Vec<Option<crate::fs_ops::Manifest>>>,
+    pub ancestors: Vec<Vec<(std::path::PathBuf, Vec<u8>)>>,
 }
 pub struct Planner;
 impl Planner {
+    /// Capture native content/identity and freeze rule IDs plus the entire preview.
+    /// Mutable display fields are not execution authority; Executor compares them to this seal.
+    pub fn build_verified(
+        input: &PlanInput,
+        platform: &dyn crate::fs_ops::FsPlatform,
+    ) -> Result<ExecutionPlan, CoreError> {
+        use crate::fs_ops::{manifest, NodeKind};
+        use std::path::Path;
+        let mut plan = Self::build(input, true)?;
+        let mut sources = Vec::new();
+        let mut targets = Vec::new();
+        let mut ancestors = Vec::new();
+        for chain in &plan.chains {
+            let source = manifest(platform, Path::new(&chain.source.path))
+                .map_err(|_| CoreError::from(problem("source_authority")))?;
+            let root = &source.entries[Path::new("")].metadata;
+            let nanos = root
+                .modified
+                .duration_since(std::time::UNIX_EPOCH)
+                .map_err(|_| CoreError::from(problem("mtime_range")))?
+                .as_nanos() as i128;
+            if root.size != chain.source.size
+                || nanos != chain.source.mtime_nanos
+                || (root.kind == NodeKind::Directory) != chain.source.is_dir
+            {
+                return Err(problem("source_snapshot_changed").into());
+            }
+            let mut observed = Vec::new();
+            for step in &chain.steps {
+                if matches!(step.action, ActionSpec::Extract { .. })
+                    && matches!(step.status, StepStatus::Planned)
+                {
+                    crate::archive::preview_extract(platform, Path::new(&chain.source.path))
+                        .map_err(|_| CoreError::from(problem("archive_manifest_invalid")))?;
+                }
+                let target = if let Some(to) = &step.to {
+                    match platform.inspect(Path::new(to)) {
+                        Ok(_) => Some(
+                            manifest(platform, Path::new(to))
+                                .map_err(|_| CoreError::from(problem("target_authority")))?,
+                        ),
+                        Err(e) if e.kind() == std::io::ErrorKind::NotFound => None,
+                        Err(_) => return Err(problem("target_authority").into()),
+                    }
+                } else {
+                    None
+                };
+                // The supplied namespace must agree with native observations; never silently replan.
+                if let Some(conflict) = &step.conflict {
+                    if !conflict.within_plan
+                        && conflict.policy != ConflictPolicy::RenameNew
+                        && target.is_none()
+                    {
+                        return Err(problem("namespace_changed").into());
+                    }
+                } else if target.is_some() {
+                    return Err(problem("namespace_changed").into());
+                }
+                observed.push(target);
+            }
+            sources.push(source);
+            let mut bound = std::collections::BTreeMap::new();
+            for path in std::iter::once(chain.source.path.as_str())
+                .chain(chain.steps.iter().filter_map(|s| s.to.as_deref()))
+            {
+                for parent in Path::new(path).ancestors().skip(1) {
+                    if bound.contains_key(parent) {
+                        continue;
+                    }
+                    let m = platform
+                        .inspect(parent)
+                        .map_err(|_| CoreError::from(problem("ancestor_authority")))?;
+                    if m.kind != NodeKind::Directory {
+                        return Err(problem("ancestor_authority").into());
+                    }
+                    bound.insert(parent.to_owned(), m.identity);
+                }
+            }
+            ancestors.push(bound.into_iter().collect());
+            targets.push(observed);
+        }
+        plan.frozen = Some(Box::new(VerifiedPlan {
+            profile_id: input.profile.id.clone(),
+            chains: plan.chains.clone(),
+            rule_ids: input.profile.rules.iter().map(|r| r.id.clone()).collect(),
+            sources,
+            targets,
+            ancestors,
+        }));
+        Ok(plan)
+    }
     /// Sources are sorted by conservative lexical identity; rule/action order is preserved.
     /// Move/Copy/Compress destination is the complete output leaf path. Compress produces
     /// an archive but continues on the original input; it never invents archive contents.
@@ -89,6 +190,10 @@ impl Planner {
     /// All observations, including namespace completeness, must be provided explicitly.
     /// Execution must revalidate the snapshot AND actual filesystem identity/authority.
     pub fn build_plan(input: &PlanInput) -> Result<ExecutionPlan, CoreError> {
+        Self::build(input, false)
+    }
+
+    fn build(input: &PlanInput, verified: bool) -> Result<ExecutionPlan, CoreError> {
         use crate::matcher::{Candidate, Evaluator, LazyFileContext};
         let action_count = input
             .profile
@@ -184,6 +289,7 @@ impl Planner {
         let mut plan = ExecutionPlan {
             chains: vec![],
             requires_revalidation: true,
+            frozen: None,
         };
         for source in sources {
             let mut chain_namespace = namespace.clone();
@@ -269,6 +375,7 @@ impl Planner {
                         &mut step,
                         &mut chain_namespace,
                         &protected,
+                        verified,
                     );
                     match outcome {
                         Ok(Effect::Current(path)) => {
@@ -366,9 +473,10 @@ fn plan_action(
     step: &mut PlanStep,
     namespace: &mut Namespace,
     protected: &std::collections::BTreeSet<String>,
+    verified: bool,
 ) -> Result<Effect, LocalizedMessage> {
     use crate::{ContinueWith, Template, TemplateContext, TemplateMode};
-    if source.snapshot.is_dir && !matches!(action, ActionSpec::Ignore { .. }) {
+    if !verified && source.snapshot.is_dir && !matches!(action, ActionSpec::Ignore { .. }) {
         return Err(problem("directory_manifest_required"));
     }
     let (template, policy, mode) = match action {
@@ -392,11 +500,31 @@ fn plan_action(
             conflict_policy,
             ..
         } => (template, *conflict_policy, TemplateMode::Rename),
-        ActionSpec::Delete { .. } => {
+        ActionSpec::Delete { permanent, .. } => {
+            if verified && !permanent {
+                // Owned isolation handoff, never an unchecked path-based recycle operation.
+                let (parent, name) = current
+                    .rsplit_once('/')
+                    .ok_or_else(|| problem("source_path"))?;
+                let token = std::time::SystemTime::now()
+                    .duration_since(std::time::UNIX_EPOCH)
+                    .map_err(|_| problem("mtime_range"))?
+                    .as_nanos();
+                let isolation = format!("{parent}/.hajimi-quarantine-{token}-{name}");
+                if namespace.contains_key(&identity(&isolation)) {
+                    return Err(problem("quarantine_conflict"));
+                }
+                step.to = Some(isolation);
+            }
             namespace.remove(&identity(current));
             return Ok(Effect::Gone);
         }
         ActionSpec::Ignore { .. } => return Ok(Effect::Unchanged),
+        ActionSpec::Extract {
+            destination,
+            conflict_policy,
+            ..
+        } if verified => (destination, *conflict_policy, TemplateMode::Destination),
         ActionSpec::Extract { .. } => return Err(problem("extraction_manifest_required")),
         ActionSpec::Unknown(_) => return Err(problem("unsupported_action")),
     };

@@ -1,0 +1,25 @@
+start=2026-12-13T07:48:58.4752642+08:00
+   Compiling hajimi-core v0.1.0 (D:\Program_code\cloudflare_worker\HAJIMI-Drop\crates\hajimi-core)
+    Finished `test` profile [unoptimized + debuginfo] target(s) in 2.54s
+     Running tests\archive_tests.rs (target\debug\build\hajimi-core/9b36f44e09d4ba56\out\archive_tests-9b36f44e09d4ba56.exe)
+
+running 1 test
+test tar_requires_both_end_markers_even_with_valid_gzip_crc ... FAILED
+
+failures:
+
+---- tar_requires_both_end_markers_even_with_valid_gzip_crc stdout ----
+
+thread 'tar_requires_both_end_markers_even_with_valid_gzip_crc' (29532) panicked at crates\hajimi-core\tests\archive_tests.rs:1095:76:
+called `Result::unwrap_err()` on an `Ok` value: ()
+note: run with `RUST_BACKTRACE=1` environment variable to display a backtrace
+
+
+failures:
+    tar_requires_both_end_markers_even_with_valid_gzip_crc
+
+test result: FAILED. 0 passed; 1 failed; 0 ignored; 0 measured; 24 filtered out; finished in 0.01s
+
+error: test failed, to rerun pass `-p hajimi-core --test archive_tests`
+exit=101
+end=2026-12-13T07:49:01.7025131+08:00

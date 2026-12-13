@@ -82,6 +82,9 @@
     "schema_version_unsupported": "Unsupported profile schema version {actual}; expected {expected}",
     "json_invalid": "Invalid profile JSON ({category}, line {line}, column {column})"
   },
+  "platform": {
+    "operation_failed": "Platform operation failed ({operation}: {reason})"
+  },
   "status": {
     "success": "Success",
     "skipped": "Skipped",
@@ -96,7 +99,26 @@
     "external_script": "High Risk: Runs external program or script",
     "replace_existing": "High Risk: Replaces or trashes an existing target"
   },
+  "fs": {
+    "operation_failed": "File operation failed: {reason}; target committed: {committed}"
+  },
+  "executor": {
+    "result": "Execution result: {reason}"
+  },
+  "ledger": {
+    "operation_failed": "Ledger operation failed: {reason}",
+    "schema_unsupported": "Unsupported ledger schema {actual}; supported version: {expected}"
+  },
   "undo": {
+    "record_missing": "Execution record is missing; undo skipped",
+    "untrusted_record": "Record has no trusted engine provenance; undo refused",
+    "already_requested": "Undo was already requested; it will not be repeated",
+    "recovery_required": "Incomplete operation: inspect retained files and history; no automatic replay",
+    "evidence_unavailable": "Complete linked execution evidence is unavailable; undo refused",
+    "invalid_request": "Invalid undo request",
+    "started": "Conditional undo started",
+    "succeeded": "Conditional undo completed; any previously replaced target is not restored",
+    "operation_failed": "Conditional undo failed; inspect history and retained artifacts",
     "not_supported": "This action does not support in-app undo",
     "source_occupied": "Original path is occupied; undo skipped",
     "target_modified": "Organized file was modified; undo skipped",

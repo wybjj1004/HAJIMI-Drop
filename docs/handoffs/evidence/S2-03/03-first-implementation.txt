@@ -1,0 +1,112 @@
+cargo :    Compiling hajimi-core v0.1.0 (D:\Program_code\cloudflare_worker\HAJIMI-Drop\crates\hajimi-core)
+At line:1 char:373
++ ... dows-msvc'; cargo test -p hajimi-core --test fs_ops_tests *> docs/han ...
++                 ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+    + CategoryInfo          : NotSpecified: (   Compiling ha...es\hajimi-core):String) [], RemoteException
+    + FullyQualifiedErrorId : NativeCommandError
+ 
+    Finished `test` profile [unoptimized + debuginfo] target(s) in 2.52s
+     Running tests\fs_ops_tests.rs (target\debug\build\hajimi-core/9e663d30f0bb2447\out\fs_ops_tests-9e663d30f0bb2447.e
+xe)
+
+running 18 tests
+test errors_and_bilingual_keys_have_identical_parameters ... ok
+test owned_directory_with_foreign_content_is_not_recursively_cleaned ... ok
+test owned_guard_never_adopts_existing_paths ... ok
+test cancellation_after_commit_preserves_both_copies ... FAILED
+test cleanup_failure_is_reported_not_silently_discarded ... FAILED
+test committed_delete_failure_keeps_verified_target ... FAILED
+test target_appearing_at_publish_is_protected ... FAILED
+test atomic_rename_file_and_tree ... FAILED
+test permission_failure_at_publish_preserves_source ... FAILED
+test forced_copy_file_roundtrip_preserves_real_mtime ... FAILED
+test source_mutations_at_boundaries_preserve_source ... FAILED
+test corrupted_copy_must_not_delete_source ... FAILED
+test same_and_nested_destination_fail_before_mutation ... ok
+test copy_interruption_and_cancellation_clean_only_owned ... FAILED
+test occupied_targets_are_never_overwritten_or_cleaned ... ok
+test directory_mid_copy_failure_cleans_owned_entries ... ok
+test forced_copy_tree_verifies_each_file_and_empty_dirs ... ok
+test source_new_directory_content_is_never_recursively_removed ... ok
+
+failures:
+
+---- cancellation_after_commit_preserves_both_copies stdout ----
+
+thread 'cancellation_after_commit_preserves_both_copies' (44856) panicked at crates\hajimi-core\tests\fs_ops_tests.rs:78:56:
+assertion `left == right` failed
+  left: Io
+ right: Cancelled
+note: run with `RUST_BACKTRACE=1` environment variable to display a backtrace
+
+---- cleanup_failure_is_reported_not_silently_discarded stdout ----
+
+thread 'cleanup_failure_is_reported_not_silently_discarded' (34724) panicked at crates\hajimi-core\tests\fs_ops_tests.rs:96:293:
+assertion `left == right` failed
+  left: Io
+ right: Cancelled
+
+---- committed_delete_failure_keeps_verified_target stdout ----
+
+thread 'committed_delete_failure_keeps_verified_target' (26968) panicked at crates\hajimi-core\tests\fs_ops_tests.rs:78:56:
+assertion `left == right` failed
+  left: Io
+ right: PermissionDenied
+
+---- target_appearing_at_publish_is_protected stdout ----
+
+thread 'target_appearing_at_publish_is_protected' (18304) panicked at crates\hajimi-core\tests\fs_ops_tests.rs:78:56:
+assertion `left == right` failed
+  left: Io
+ right: Conflict
+
+---- atomic_rename_file_and_tree stdout ----
+Error: FsError { kind: Io, committed: false, message: LocalizedMessage { key: "fs.operation_failed", params: {"committed": Bool(false), "reason": String("io")} }, cleanup_failures: [] }
+
+---- permission_failure_at_publish_preserves_source stdout ----
+
+thread 'permission_failure_at_publish_preserves_source' (6340) panicked at crates\hajimi-core\tests\fs_ops_tests.rs:78:56:
+assertion `left == right` failed
+  left: Io
+ right: PermissionDenied
+
+---- forced_copy_file_roundtrip_preserves_real_mtime stdout ----
+Error: FsError { kind: Io, committed: false, message: LocalizedMessage { key: "fs.operation_failed", params: {"committed": Bool(false), "reason": String("io")} }, cleanup_failures: [] }
+
+---- source_mutations_at_boundaries_preserve_source stdout ----
+
+thread 'source_mutations_at_boundaries_preserve_source' (39672) panicked at crates\hajimi-core\tests\fs_ops_tests.rs:78:56:
+assertion `left == right` failed
+  left: Io
+ right: SourceChanged
+
+---- corrupted_copy_must_not_delete_source stdout ----
+
+thread 'corrupted_copy_must_not_delete_source' (17772) panicked at crates\hajimi-core\tests\fs_ops_tests.rs:78:56:
+assertion `left == right` failed
+  left: Io
+ right: Verification
+
+---- copy_interruption_and_cancellation_clean_only_owned stdout ----
+
+thread 'copy_interruption_and_cancellation_clean_only_owned' (39052) panicked at crates\hajimi-core\tests\fs_ops_tests.rs:78:56:
+assertion `left == right` failed
+  left: Io
+ right: Cancelled
+
+
+failures:
+    atomic_rename_file_and_tree
+    cancellation_after_commit_preserves_both_copies
+    cleanup_failure_is_reported_not_silently_discarded
+    committed_delete_failure_keeps_verified_target
+    copy_interruption_and_cancellation_clean_only_owned
+    corrupted_copy_must_not_delete_source
+    forced_copy_file_roundtrip_preserves_real_mtime
+    permission_failure_at_publish_preserves_source
+    source_mutations_at_boundaries_preserve_source
+    target_appearing_at_publish_is_protected
+
+test result: FAILED. 8 passed; 10 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.11s
+
+error: test failed, to rerun pass `-p hajimi-core --test fs_ops_tests`

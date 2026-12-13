@@ -1,0 +1,860 @@
+#![allow(clippy::unwrap_used, clippy::expect_used)]
+use hajimi_core::{
+    fs_ops::{Entry, Manifest, NodeKind, NodeMetadata},
+    ledger::*,
+    planner::SourceSnapshot,
+    ActionSpec, LocalizedMessage, OnError,
+};
+use rusqlite::Connection;
+use std::{
+    collections::{BTreeMap, BTreeSet},
+    fs,
+    path::PathBuf,
+    sync::{
+        atomic::{AtomicU64, Ordering},
+        mpsc, Arc, Barrier,
+    },
+    thread,
+    time::{Duration, Instant, SystemTime, UNIX_EPOCH},
+};
+static NEXT: AtomicU64 = AtomicU64::new(0);
+struct Fixture(PathBuf);
+impl Fixture {
+    fn new() -> Self {
+        let root = std::env::temp_dir().join(format!(
+            "hajimi-s2-05-{}-{}-{}",
+            std::process::id(),
+            SystemTime::now()
+                .duration_since(UNIX_EPOCH)
+                .unwrap()
+                .as_nanos(),
+            NEXT.fetch_add(1, Ordering::Relaxed)
+        ));
+        fs::create_dir(&root).unwrap();
+        Self(root)
+    }
+    fn db(&self) -> PathBuf {
+        self.0.join("ledger.sqlite")
+    }
+}
+impl Drop for Fixture {
+    fn drop(&mut self) {
+        fs::remove_dir_all(&self.0).unwrap();
+    }
+}
+fn draft(run_id: i64, path: &str, rule: &str, time: i64) -> ActionRecordDraft {
+    ActionRecordDraft {
+        run_id,
+        chain_index: 0,
+        step_index: 0,
+        rule_id: rule.into(),
+        action: ActionSpec::Copy {
+            destination: "C:/out/a.txt".into(),
+            conflict_policy: Default::default(),
+            continue_with: Default::default(),
+            on_error: OnError::Stop,
+        },
+        source: SourceSnapshot {
+            path: path.into(),
+            size: u64::MAX,
+            mtime_nanos: i128::from(i64::MAX) * 1_000_000_000,
+            is_dir: false,
+        },
+        target: Some("C:/out/a.txt".into()),
+        verification: Some(Manifest {
+            entries: BTreeMap::from([(
+                PathBuf::new(),
+                Entry {
+                    metadata: NodeMetadata {
+                        identity: vec![1, 2, 3],
+                        kind: NodeKind::File,
+                        size: u64::MAX,
+                        modified: UNIX_EPOCH + Duration::from_nanos(123),
+                    },
+                    sha256: Some([42; 32]),
+                },
+            )]),
+        }),
+        status: ActionStatus::Succeeded,
+        phase: RecordPhase::Execution,
+        committed: true,
+        message: LocalizedMessage::new("status.success"),
+        recorded_at_ms: time,
+        related_record_id: None,
+    }
+}
+fn query() -> HistoryQuery {
+    HistoryQuery {
+        limit: 50,
+        ..Default::default()
+    }
+}
+
+#[test]
+fn real_file_reopen_retains_typed_actions_runs_guards_and_reviews() {
+    let f = Fixture::new();
+    let (run, id, review, expected);
+    {
+        let mut ledger = Ledger::open(f.db()).unwrap();
+        run = ledger.start_run("profile", 10).unwrap();
+        expected = draft(run, "C:\\源\\100%_a.txt", "rule", 11);
+        id = ledger
+            .record_action(
+                &expected,
+                Some(&AntiRetriggerDraft {
+                    path: "C:/out/a.txt".into(),
+                    rule_id: "rule".into(),
+                    expires_at_ms: 100,
+                }),
+            )
+            .unwrap();
+        review = ledger
+            .enqueue_review(&ReviewDraft {
+                run_id: run,
+                chain_index: 2,
+                source: expected.source.clone(),
+                reason: LocalizedMessage::new("risk.deceptive_executable"),
+                created_at_ms: 12,
+            })
+            .unwrap();
+        ledger
+            .finish_run(
+                run,
+                13,
+                RunStatus::Completed,
+                LocalizedMessage::new("status.success"),
+            )
+            .unwrap();
+    }
+    assert!(fs::metadata(f.db()).unwrap().len() > 0);
+    let mut ledger = Ledger::open(f.db()).unwrap();
+    let record = ledger.action(id).unwrap().unwrap();
+    assert_eq!(record.id, id);
+    assert_eq!(record.data, expected);
+    assert_eq!(ledger.history(&query()).unwrap(), vec![record]);
+    let saved_run = ledger.run(run).unwrap().unwrap();
+    assert_eq!(saved_run.profile_id, "profile");
+    assert_eq!(saved_run.started_at_ms, 10);
+    assert_eq!(saved_run.finished_at_ms, Some(13));
+    assert_eq!(saved_run.status, RunStatus::Completed);
+    assert_eq!(saved_run.message.unwrap().key, "status.success");
+    assert!(!ledger.is_suppressed("C:/out/a.txt", "rule", 10).unwrap());
+    assert!(ledger.is_suppressed("C:/out/a.txt", "rule", 11).unwrap());
+    assert!(ledger.is_suppressed("C:/out/a.txt", "rule", 99).unwrap());
+    assert!(!ledger.is_suppressed("C:/out/a.txt", "rule", 100).unwrap());
+    assert!(!ledger.is_suppressed("C:/out/a.txt", "other", 20).unwrap());
+    let items = ledger.pending_reviews(10, 0).unwrap();
+    assert_eq!(items.len(), 1);
+    assert_eq!(items[0].id, review);
+    assert_eq!(items[0].data.source, expected.source);
+    assert_eq!(items[0].data.chain_index, 2);
+    ledger
+        .resolve_review(review, ReviewDecision::Approved)
+        .unwrap();
+    assert!(ledger.pending_reviews(10, 0).unwrap().is_empty());
+    assert!(ledger
+        .resolve_review(review, ReviewDecision::Rejected)
+        .is_err());
+    let raw = Connection::open(f.db()).unwrap();
+    assert_eq!(
+        raw.query_row("PRAGMA journal_mode", [], |r| r.get::<_, String>(0))
+            .unwrap(),
+        "wal"
+    );
+    assert_eq!(
+        raw.query_row("PRAGMA user_version", [], |r| r.get::<_, i64>(0))
+            .unwrap(),
+        LEDGER_SCHEMA_VERSION
+    );
+    for table in ["runs", "action_records", "anti_retrigger", "review_queue"] {
+        let exists: bool = raw
+            .query_row(
+                "SELECT EXISTS(SELECT 1 FROM sqlite_schema WHERE type='table' AND name=?1)",
+                [table],
+                |r| r.get(0),
+            )
+            .unwrap();
+        assert!(exists);
+    }
+}
+
+#[test]
+fn history_filters_literal_basename_rule_half_open_time_and_stable_pages() {
+    let f = Fixture::new();
+    let mut ledger = Ledger::open(f.db()).unwrap();
+    let run = ledger.start_run("p", 0).unwrap();
+    for (path, rule, time) in [
+        ("/100%_/no.txt", "r", 10),
+        ("C:\\src\\100%_报告.txt", "r' OR 1=1 --", 20),
+        ("/src/100xx报告.txt", "r", 20),
+        ("/src/报告.txt", "r", 30),
+    ] {
+        ledger
+            .record_action(&draft(run, path, rule, time), None)
+            .unwrap();
+    }
+    let all = ledger.history(&query()).unwrap();
+    assert_eq!(
+        all.iter()
+            .map(|r| r.data.recorded_at_ms)
+            .collect::<Vec<_>>(),
+        vec![30, 20, 20, 10]
+    );
+    assert!(all[1].id > all[2].id);
+    let mut q = query();
+    q.filename_contains = Some("100%_".into());
+    assert_eq!(ledger.history(&q).unwrap().len(), 1);
+    q.rule_id = Some("r' OR 1=1 --".into());
+    assert_eq!(
+        ledger.history(&q).unwrap()[0].data.source.path,
+        "C:\\src\\100%_报告.txt"
+    );
+    q.rule_id = Some("r".into());
+    assert!(ledger.history(&q).unwrap().is_empty());
+    let q = HistoryQuery {
+        from_ms: Some(20),
+        to_ms: Some(30),
+        ..query()
+    };
+    assert_eq!(ledger.history(&q).unwrap().len(), 2);
+    let q = HistoryQuery {
+        from_ms: Some(20),
+        to_ms: Some(20),
+        ..query()
+    };
+    assert!(ledger.history(&q).unwrap().is_empty());
+    let q = HistoryQuery {
+        limit: 2,
+        offset: 2,
+        ..query()
+    };
+    assert_eq!(ledger.history(&q).unwrap(), all[2..]);
+    assert!(ledger
+        .history(&HistoryQuery {
+            offset: 4,
+            ..query()
+        })
+        .unwrap()
+        .is_empty());
+    assert_eq!(
+        ledger
+            .history(&HistoryQuery {
+                run_id: Some(run),
+                ..query()
+            })
+            .unwrap()
+            .len(),
+        4
+    );
+    assert!(ledger
+        .history(&HistoryQuery {
+            run_id: Some(run + 1),
+            ..query()
+        })
+        .unwrap()
+        .is_empty());
+    for q in [
+        HistoryQuery {
+            limit: 0,
+            ..query()
+        },
+        HistoryQuery {
+            limit: 501,
+            ..query()
+        },
+        HistoryQuery {
+            offset: u64::MAX,
+            ..query()
+        },
+        HistoryQuery {
+            from_ms: Some(30),
+            to_ms: Some(20),
+            ..query()
+        },
+    ] {
+        assert_eq!(
+            ledger.history(&q).unwrap_err().kind,
+            LedgerErrorKind::InvalidInput
+        );
+    }
+}
+
+#[test]
+fn failed_guard_or_foreign_key_rolls_back_record_without_losing_history() {
+    let f = Fixture::new();
+    let mut ledger = Ledger::open(f.db()).unwrap();
+    let run = ledger.start_run("p", 0).unwrap();
+    let first = ledger
+        .record_action(&draft(run, "/a", "r", 10), None)
+        .unwrap();
+    let bad_guard = AntiRetriggerDraft {
+        path: "/a".into(),
+        rule_id: "r".into(),
+        expires_at_ms: 10,
+    };
+    assert!(ledger
+        .record_action(&draft(run, "/b", "r", 10), Some(&bad_guard))
+        .is_err());
+    assert!(ledger
+        .record_action(&draft(run + 10, "/b", "r", 11), None)
+        .is_err());
+    let mut linked = draft(run, "/b", "r", 12);
+    linked.related_record_id = Some(first + 999);
+    assert!(ledger.record_action(&linked, None).is_err());
+    let other = ledger.start_run("other", 0).unwrap();
+    linked.run_id = other;
+    linked.related_record_id = Some(first);
+    assert!(ledger.record_action(&linked, None).is_err());
+    assert_eq!(ledger.history(&query()).unwrap().len(), 1);
+    assert_eq!(
+        ledger.action(first).unwrap().unwrap().data.source.path,
+        "/a"
+    );
+    assert!(ledger.action(999).unwrap().is_none());
+    assert!(ledger.run(999).unwrap().is_none());
+    linked.run_id = run;
+    linked.phase = RecordPhase::Undo;
+    let second = ledger.record_action(&linked, None).unwrap();
+    assert!(second > first);
+    assert_eq!(
+        ledger
+            .action(second)
+            .unwrap()
+            .unwrap()
+            .data
+            .related_record_id,
+        Some(first)
+    );
+    assert_eq!(
+        ledger.action(first).unwrap().unwrap().data.phase,
+        RecordPhase::Execution
+    );
+}
+
+#[test]
+fn schema_rejects_future_and_unversioned_content_without_mutating_it() {
+    for version in [3, -1, 0] {
+        let f = Fixture::new();
+        {
+            let raw = Connection::open(f.db()).unwrap();
+            raw.execute_batch("CREATE TABLE keep(value TEXT); INSERT INTO keep VALUES('history');")
+                .unwrap();
+            raw.pragma_update(None, "user_version", version).unwrap();
+        }
+        let bytes = fs::read(f.db()).unwrap();
+        let error = Ledger::open(f.db()).err().unwrap();
+        assert_eq!(
+            error.kind,
+            if version == 0 {
+                LedgerErrorKind::InvalidData
+            } else {
+                LedgerErrorKind::UnsupportedSchema
+            }
+        );
+        assert_eq!(fs::read(f.db()).unwrap(), bytes);
+        let raw = Connection::open(f.db()).unwrap();
+        assert_eq!(
+            raw.query_row("SELECT value FROM keep", [], |r| r.get::<_, String>(0))
+                .unwrap(),
+            "history"
+        );
+    }
+}
+
+#[test]
+fn initialization_lock_failure_is_bounded_and_retry_migrates_once() {
+    let f = Fixture::new();
+    let raw = Connection::open(f.db()).unwrap();
+    raw.execute_batch("PRAGMA journal_mode=WAL; BEGIN IMMEDIATE;")
+        .unwrap();
+    let start = Instant::now();
+    let error = Ledger::open(f.db()).err().unwrap();
+    assert_eq!(error.kind, LedgerErrorKind::Busy);
+    assert!(start.elapsed() >= Duration::from_secs(1));
+    assert!(start.elapsed() < Duration::from_secs(4));
+    raw.execute_batch("ROLLBACK").unwrap();
+    assert_eq!(
+        raw.query_row("PRAGMA user_version", [], |r| r.get::<_, i64>(0))
+            .unwrap(),
+        0
+    );
+    assert_eq!(
+        raw.query_row(
+            "SELECT count(*) FROM sqlite_schema WHERE type='table'",
+            [],
+            |r| r.get::<_, i64>(0)
+        )
+        .unwrap(),
+        0
+    );
+    let mut ledger = Ledger::open(f.db()).unwrap();
+    let run = ledger.start_run("p", 0).unwrap();
+    drop(ledger);
+    let ledger = Ledger::open(f.db()).unwrap();
+    assert!(ledger.run(run).unwrap().is_some());
+}
+
+#[test]
+fn wal_reader_snapshot_does_not_block_committing_writer() {
+    let f = Fixture::new();
+    let mut ledger = Ledger::open(f.db()).unwrap();
+    let first = ledger.start_run("p", 0).unwrap();
+    let reader = Connection::open(f.db()).unwrap();
+    reader.execute_batch("BEGIN; SELECT * FROM runs;").unwrap();
+    let path = f.db();
+    let writer = thread::spawn(move || {
+        let mut writer = Ledger::open(path).unwrap();
+        writer.start_run("second", 1)
+    });
+    let second = writer.join().unwrap().unwrap();
+    assert!(second > first);
+    assert_eq!(
+        reader
+            .query_row("SELECT count(*) FROM runs", [], |r| r.get::<_, i64>(0))
+            .unwrap(),
+        1
+    );
+    reader.execute_batch("COMMIT").unwrap();
+    assert_eq!(
+        reader
+            .query_row("SELECT count(*) FROM runs", [], |r| r.get::<_, i64>(0))
+            .unwrap(),
+        2
+    );
+}
+
+#[test]
+fn busy_timeout_waits_for_writer_while_independent_reader_still_reads() {
+    let f = Fixture::new();
+    let mut ledger = Ledger::open(f.db()).unwrap();
+    let run = ledger.start_run("p", 0).unwrap();
+    let raw = Connection::open(f.db()).unwrap();
+    raw.execute_batch("BEGIN IMMEDIATE").unwrap();
+    let (started_tx, started_rx) = mpsc::channel();
+    let (done_tx, done_rx) = mpsc::channel();
+    let path = f.db();
+    let worker = thread::spawn(move || {
+        let mut other = Ledger::open(path).unwrap();
+        started_tx.send(()).unwrap();
+        let result = other.record_action(&draft(run, "/wait", "r", 1), None);
+        done_tx.send(result).unwrap();
+    });
+    started_rx.recv_timeout(Duration::from_secs(10)).unwrap();
+    assert!(matches!(
+        done_rx.recv_timeout(Duration::from_millis(150)),
+        Err(mpsc::RecvTimeoutError::Timeout)
+    ));
+    assert!(ledger.history(&query()).unwrap().is_empty());
+    raw.execute_batch("COMMIT").unwrap();
+    let result = done_rx.recv_timeout(Duration::from_secs(10));
+    worker.join().unwrap();
+    assert!(result.unwrap().is_ok());
+    assert_eq!(ledger.history(&query()).unwrap().len(), 1);
+}
+
+#[test]
+fn independent_threads_open_migrate_and_write_without_lost_events() {
+    let f = Fixture::new();
+    let barrier = Arc::new(Barrier::new(5));
+    let workers: Vec<_> = (0..4)
+        .map(|index| {
+            let path = f.db();
+            let barrier = barrier.clone();
+            thread::spawn(move || {
+                barrier.wait();
+                let mut ledger = Ledger::open(path).unwrap();
+                let run = ledger.start_run(&format!("p{index}"), 0).unwrap();
+                for time in 0..20 {
+                    ledger
+                        .record_action(&draft(run, "/file", "r", time), None)
+                        .unwrap();
+                    assert!(!ledger.history(&query()).unwrap().is_empty());
+                }
+            })
+        })
+        .collect();
+    barrier.wait();
+    let results: Vec<_> = workers.into_iter().map(|worker| worker.join()).collect();
+    assert!(results.iter().all(|result| result.is_ok()));
+    let ledger = Ledger::open(f.db()).unwrap();
+    let rows = ledger
+        .history(&HistoryQuery {
+            limit: 500,
+            ..query()
+        })
+        .unwrap();
+    assert_eq!(rows.len(), 80);
+    assert_eq!(rows.iter().map(|r| r.id).collect::<BTreeSet<_>>().len(), 80);
+}
+
+#[test]
+fn invalid_database_and_corrupt_payload_are_errors_not_empty_history() {
+    let f = Fixture::new();
+    fs::write(f.db(), b"not a sqlite database").unwrap();
+    assert!(Ledger::open(f.db()).is_err());
+    fs::remove_file(f.db()).unwrap();
+    let mut ledger = Ledger::open(f.db()).unwrap();
+    let run = ledger.start_run("p", 0).unwrap();
+    let id = ledger
+        .record_action(&draft(run, "/a", "r", 1), None)
+        .unwrap();
+    let raw = Connection::open(f.db()).unwrap();
+    raw.execute("UPDATE action_records SET payload='{}' WHERE id=?1", [id])
+        .unwrap();
+    assert_eq!(
+        ledger.history(&query()).unwrap_err().kind,
+        LedgerErrorKind::InvalidData
+    );
+    assert!(ledger.action(id).is_err());
+}
+
+#[test]
+fn invalid_inputs_and_terminal_run_updates_do_not_change_prior_state() {
+    let f = Fixture::new();
+    let mut ledger = Ledger::open(f.db()).unwrap();
+    assert!(ledger.start_run("", 0).is_err());
+    let run = ledger.start_run("p", 10).unwrap();
+    assert!(ledger
+        .finish_run(
+            run,
+            9,
+            RunStatus::Completed,
+            LocalizedMessage::new("status.success")
+        )
+        .is_err());
+    assert!(ledger
+        .finish_run(
+            run,
+            11,
+            RunStatus::Running,
+            LocalizedMessage::new("status.success")
+        )
+        .is_err());
+    ledger
+        .finish_run(
+            run,
+            12,
+            RunStatus::Failed,
+            LocalizedMessage::new("status.failed"),
+        )
+        .unwrap();
+    assert!(ledger
+        .finish_run(
+            run,
+            13,
+            RunStatus::Completed,
+            LocalizedMessage::new("status.success")
+        )
+        .is_err());
+    assert_eq!(ledger.run(run).unwrap().unwrap().status, RunStatus::Failed);
+    assert!(ledger.pending_reviews(0, 0).is_err());
+    let review = ReviewDraft {
+        run_id: 999,
+        chain_index: 0,
+        source: SourceSnapshot::default(),
+        reason: LocalizedMessage::new("risk.deceptive_executable"),
+        created_at_ms: 0,
+    };
+    assert!(ledger.enqueue_review(&review).is_err());
+    assert!(ledger
+        .resolve_review(999, ReviewDecision::Rejected)
+        .is_err());
+    let mut bad = draft(run, "", "r", 12);
+    assert!(ledger.record_action(&bad, None).is_err());
+    bad.source.path = "/a".into();
+    bad.message.key.clear();
+    assert!(ledger.record_action(&bad, None).is_err());
+    assert!(ledger.history(&query()).unwrap().is_empty());
+}
+
+#[test]
+fn all_locale_keys_and_placeholder_sets_match_including_ledger_errors() {
+    fn flatten(
+        value: &serde_json::Value,
+        prefix: &str,
+        out: &mut BTreeMap<String, BTreeSet<String>>,
+    ) {
+        for (key, value) in value.as_object().unwrap() {
+            if key == "_meta" {
+                continue;
+            }
+            let name = if prefix.is_empty() {
+                key.clone()
+            } else {
+                format!("{prefix}.{key}")
+            };
+            if let Some(text) = value.as_str() {
+                let placeholders = text
+                    .split('{')
+                    .skip(1)
+                    .map(|part| part.split('}').next().unwrap().to_string())
+                    .collect();
+                out.insert(name, placeholders);
+            } else {
+                flatten(value, &name, out);
+            }
+        }
+    }
+    let mut en = BTreeMap::new();
+    let mut zh = BTreeMap::new();
+    flatten(
+        &serde_json::from_str(include_str!("../../../locales/en-US.json")).unwrap(),
+        "",
+        &mut en,
+    );
+    flatten(
+        &serde_json::from_str(include_str!("../../../locales/zh-CN.json")).unwrap(),
+        "",
+        &mut zh,
+    );
+    assert_eq!(en, zh);
+    assert_eq!(
+        en.get("ledger.operation_failed").unwrap(),
+        &BTreeSet::from(["reason".into()])
+    );
+    assert_eq!(
+        en.get("ledger.schema_unsupported").unwrap(),
+        &BTreeSet::from(["actual".into(), "expected".into()])
+    );
+}
+
+#[test]
+fn event_links_must_refer_to_prior_records_not_the_new_event_itself() {
+    let f = Fixture::new();
+    let mut ledger = Ledger::open(f.db()).unwrap();
+    let run = ledger.start_run("p", 0).unwrap();
+    let mut record = draft(run, "/a", "r", 1);
+    record.related_record_id = Some(1);
+    assert!(ledger.record_action(&record, None).is_err());
+    assert!(ledger.history(&query()).unwrap().is_empty());
+}
+
+#[test]
+fn held_writer_exhausts_busy_timeout_without_losing_prior_history() {
+    let f = Fixture::new();
+    let mut ledger = Ledger::open(f.db()).unwrap();
+    let run = ledger.start_run("p", 0).unwrap();
+    let first = ledger
+        .record_action(&draft(run, "/old", "r", 1), None)
+        .unwrap();
+    let raw = Connection::open(f.db()).unwrap();
+    raw.execute_batch("BEGIN IMMEDIATE").unwrap();
+    let start = Instant::now();
+    let error = ledger
+        .record_action(&draft(run, "/new", "r", 2), None)
+        .unwrap_err();
+    assert_eq!(error.kind, LedgerErrorKind::Busy);
+    assert_eq!(error.message.key, "ledger.operation_failed");
+    assert_eq!(error.message.params["reason"], "busy");
+    assert_eq!(error.to_string(), "ledger.operation_failed");
+    assert!(start.elapsed() >= Duration::from_secs(1));
+    assert!(start.elapsed() < Duration::from_secs(4));
+    assert_eq!(ledger.history(&query()).unwrap().len(), 1);
+    raw.execute_batch("ROLLBACK").unwrap();
+    assert!(
+        ledger
+            .record_action(&draft(run, "/new", "r", 2), None)
+            .unwrap()
+            > first
+    );
+}
+
+#[test]
+fn review_fifo_pages_duplicate_and_resolution_preserve_audit() {
+    let f = Fixture::new();
+    let mut ledger = Ledger::open(f.db()).unwrap();
+    let run = ledger.start_run("p", 0).unwrap();
+    let mut review = ReviewDraft {
+        run_id: run,
+        chain_index: 0,
+        source: draft(run, "/x", "r", 0).source,
+        reason: LocalizedMessage::new("risk.permanent_delete"),
+        created_at_ms: 2,
+    };
+    let first = ledger.enqueue_review(&review).unwrap();
+    assert!(ledger.enqueue_review(&review).is_err());
+    review.chain_index = 1;
+    review.created_at_ms = 1;
+    let second = ledger.enqueue_review(&review).unwrap();
+    assert_eq!(ledger.pending_reviews(1, 0).unwrap()[0].id, second);
+    assert_eq!(ledger.pending_reviews(1, 1).unwrap()[0].id, first);
+    assert!(ledger.pending_reviews(1, 2).unwrap().is_empty());
+    ledger
+        .resolve_review(first, ReviewDecision::Rejected)
+        .unwrap();
+    drop(ledger);
+    let ledger = Ledger::open(f.db()).unwrap();
+    assert_eq!(ledger.pending_reviews(20, 0).unwrap().len(), 1);
+    let raw = Connection::open(f.db()).unwrap();
+    assert_eq!(
+        raw.query_row(
+            "SELECT decision FROM review_queue WHERE id=?1",
+            [first],
+            |r| r.get::<_, String>(0)
+        )
+        .unwrap(),
+        "\"rejected\""
+    );
+    assert_eq!(
+        raw.query_row("SELECT count(*) FROM review_queue", [], |r| r
+            .get::<_, i64>(0))
+            .unwrap(),
+        2
+    );
+}
+
+#[test]
+fn failed_record_can_retain_committed_target_and_missing_evidence_is_not_invented() {
+    let f = Fixture::new();
+    let mut ledger = Ledger::open(f.db()).unwrap();
+    let run = ledger.start_run("p", 0).unwrap();
+    let mut record = draft(run, "/x", "r", 1);
+    record.status = ActionStatus::Started;
+    record.committed = false;
+    record.verification = None;
+    let intent = ledger.record_action(&record, None).unwrap();
+    record.status = ActionStatus::Failed;
+    record.committed = true;
+    record.related_record_id = Some(intent);
+    record.message = LocalizedMessage::new("fs.operation_failed");
+    record
+        .message
+        .params
+        .insert("reason".into(), serde_json::json!("io"));
+    record
+        .message
+        .params
+        .insert("committed".into(), serde_json::json!(true));
+    let outcome = ledger.record_action(&record, None).unwrap();
+    drop(ledger);
+    let ledger = Ledger::open(f.db()).unwrap();
+    assert_eq!(ledger.action(outcome).unwrap().unwrap().data, record);
+    assert_eq!(
+        ledger.action(intent).unwrap().unwrap().data.status,
+        ActionStatus::Started
+    );
+    assert!(ledger
+        .action(outcome)
+        .unwrap()
+        .unwrap()
+        .data
+        .verification
+        .is_none());
+}
+
+#[test]
+fn incomplete_v1_is_rejected_without_rebuilding_and_missing_parent_fails() {
+    let f = Fixture::new();
+    assert!(Ledger::open(f.0.join("missing/ledger.sqlite")).is_err());
+    let ledger = Ledger::open(f.db()).unwrap();
+    drop(ledger);
+    let raw = Connection::open(f.db()).unwrap();
+    raw.execute_batch("DROP TABLE review_queue").unwrap();
+    drop(raw);
+    assert!(Ledger::open(f.db()).is_err());
+    let raw = Connection::open(f.db()).unwrap();
+    assert_eq!(
+        raw.query_row(
+            "SELECT count(*) FROM sqlite_schema WHERE name='review_queue'",
+            [],
+            |r| r.get::<_, i64>(0)
+        )
+        .unwrap(),
+        0
+    );
+    assert_eq!(
+        raw.query_row("PRAGMA user_version", [], |r| r.get::<_, i64>(0))
+            .unwrap(),
+        LEDGER_SCHEMA_VERSION
+    );
+}
+
+#[test]
+fn all_m1_actions_and_structured_parameters_survive_reopen_without_coercion() {
+    use hajimi_core::{ArchiveFormat, ConflictPolicy, ContinueWith};
+    let f = Fixture::new();
+    let mut ledger = Ledger::open(f.db()).unwrap();
+    let run = ledger.start_run("p", 0).unwrap();
+    let actions = vec![
+        ActionSpec::Move {
+            destination: "/dest".into(),
+            conflict_policy: ConflictPolicy::Skip,
+            on_error: OnError::Skip,
+        },
+        ActionSpec::Copy {
+            destination: "/dest".into(),
+            conflict_policy: ConflictPolicy::RenameNew,
+            continue_with: ContinueWith::Copy,
+            on_error: OnError::Stop,
+        },
+        ActionSpec::Rename {
+            template: "{name}".into(),
+            conflict_policy: ConflictPolicy::Overwrite,
+            on_error: OnError::Skip,
+        },
+        ActionSpec::Delete {
+            permanent: false,
+            on_error: OnError::Stop,
+        },
+        ActionSpec::Ignore {
+            on_error: OnError::Skip,
+        },
+        ActionSpec::Compress {
+            destination: "/archive".into(),
+            format: ArchiveFormat::SevenZip,
+            conflict_policy: ConflictPolicy::TrashExisting,
+            on_error: OnError::Stop,
+        },
+        ActionSpec::Extract {
+            destination: "/dir".into(),
+            conflict_policy: ConflictPolicy::Skip,
+            on_error: OnError::Skip,
+        },
+    ];
+    let mut ids = vec![];
+    for action in &actions {
+        let mut record = draft(run, "/a", "r", 1);
+        record.action = action.clone();
+        record.target = None;
+        record.verification = None;
+        ids.push(ledger.record_action(&record, None).unwrap());
+    }
+    drop(ledger);
+    let ledger = Ledger::open(f.db()).unwrap();
+    for (id, action) in ids.into_iter().zip(actions) {
+        assert_eq!(ledger.action(id).unwrap().unwrap().data.action, action);
+    }
+}
+
+#[test]
+fn uncommitted_schema_and_event_transactions_recover_on_reopen() {
+    let f = Fixture::new();
+    {
+        let mut raw = Connection::open(f.db()).unwrap();
+        raw.execute_batch("PRAGMA journal_mode=WAL;").unwrap();
+        let tx = raw.transaction().unwrap();
+        tx.execute_batch("CREATE TABLE runs(partial TEXT); PRAGMA user_version=1;")
+            .unwrap();
+        // Close an uncommitted transaction, simulating an interrupted migration boundary.
+    }
+    let mut ledger = Ledger::open(f.db()).unwrap();
+    let run = ledger.start_run("p", 0).unwrap();
+    let id = ledger
+        .record_action(&draft(run, "/safe", "r", 1), None)
+        .unwrap();
+    drop(ledger);
+    {
+        let mut raw = Connection::open(f.db()).unwrap();
+        let tx = raw.transaction().unwrap();
+        tx.execute("DELETE FROM action_records WHERE id=?1", [id])
+            .unwrap();
+        tx.execute("UPDATE runs SET profile_id='lost' WHERE id=?1", [run])
+            .unwrap();
+    }
+    let ledger = Ledger::open(f.db()).unwrap();
+    assert_eq!(
+        ledger.action(id).unwrap().unwrap().data.source.path,
+        "/safe"
+    );
+    assert_eq!(ledger.run(run).unwrap().unwrap().profile_id, "p");
+}

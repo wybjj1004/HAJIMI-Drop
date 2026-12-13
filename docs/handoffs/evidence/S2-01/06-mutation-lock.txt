@@ -1,0 +1,26 @@
+   Compiling hajimi-platform v0.1.0 (D:\Program_code\cloudflare_worker\HAJIMI-Drop\crates\hajimi-platform)
+    Finished `test` profile [unoptimized + debuginfo] target(s) in 0.63s
+     Running tests\platform_tests.rs (target\debug\build\hajimi-platform/1af7f092f4da9b72\out\platform_tests-1af7f092f4da9b72.exe)
+
+running 1 test
+test lock_state_is_per_path_and_probe_failures_are_distinct ... FAILED
+
+failures:
+
+---- lock_state_is_per_path_and_probe_failures_are_distinct stdout ----
+
+thread 'lock_state_is_per_path_and_probe_failures_are_distinct' (32624) panicked at crates\hajimi-platform\tests\platform_tests.rs:81:5:
+assertion failed: platform.is_available(path)?
+note: run with `RUST_BACKTRACE=1` environment variable to display a backtrace
+
+
+failures:
+    lock_state_is_per_path_and_probe_failures_are_distinct
+
+test result: FAILED. 0 passed; 1 failed; 0 ignored; 0 measured; 11 filtered out; finished in 0.00s
+
+error: test failed, to rerun pass `-p hajimi-platform --test platform_tests`
+COMMAND: cargo test -p hajimi-platform --test platform_tests lock_state_is_per_path_and_probe_failures_are_distinct -- --exact
+MUTATION: remove negation from lock availability
+EXIT_CODE: 101
+Original implementation restored byte-for-byte.

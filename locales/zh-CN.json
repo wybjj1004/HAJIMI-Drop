@@ -82,6 +82,9 @@
     "schema_version_unsupported": "不支持配置格式版本 {actual}；需要版本 {expected}",
     "json_invalid": "配置 JSON 无效（类别 {category}，第 {line} 行，第 {column} 列）"
   },
+  "platform": {
+    "operation_failed": "平台操作失败（{operation}：{reason}）"
+  },
   "status": {
     "success": "成功",
     "skipped": "已跳过",
@@ -96,7 +99,26 @@
     "external_script": "高危：运行外部程序或脚本",
     "replace_existing": "高危：覆盖现有目标或将其移至回收站"
   },
+  "fs": {
+    "operation_failed": "文件操作失败：{reason}；目标已提交：{committed}"
+  },
+  "executor": {
+    "result": "执行结果：{reason}"
+  },
+  "ledger": {
+    "operation_failed": "账本操作失败：{reason}",
+    "schema_unsupported": "不支持账本版本 {actual}；支持版本：{expected}"
+  },
   "undo": {
+    "record_missing": "执行记录不存在，已跳过撤销",
+    "untrusted_record": "记录缺少可信引擎来源，拒绝撤销",
+    "already_requested": "已请求过撤销，不会再次执行",
+    "recovery_required": "操作未完成：请检查保留的文件及历史，不自动重放",
+    "evidence_unavailable": "缺少完整关联执行证据，拒绝撤销",
+    "invalid_request": "撤销请求无效",
+    "started": "条件撤销已开始",
+    "succeeded": "条件撤销已完成，不恢复先前被替换的旧目标",
+    "operation_failed": "条件撤销失败，请检查历史与保留产物",
     "not_supported": "该动作不支持应用内撤销",
     "source_occupied": "原路径已被占用，已跳过撤销",
     "target_modified": "目标文件已被修改，已跳过撤销",

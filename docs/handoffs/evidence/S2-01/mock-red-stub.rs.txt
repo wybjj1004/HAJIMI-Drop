@@ -1,0 +1,32 @@
+//! Deterministic, instance-local test double. Never calls filesystem or OS services.
+
+use crate::{
+    AutostartProvider, FileLockProbe, PlatformError, PlatformErrorKind, PlatformOperation,
+    SecretStore, TrashProvider,
+};
+use std::path::{Path, PathBuf};
+
+#[derive(Default)]
+pub struct MockPlatform {}
+
+impl MockPlatform {
+    pub fn set_failure(&mut self, _operation: PlatformOperation, _kind: Option<PlatformErrorKind>) {}
+    pub fn set_locked(&mut self, _path: impl Into<PathBuf>, _locked: bool) {}
+    pub fn trashed_paths(&self) -> &[PathBuf] { &[] }
+}
+
+impl TrashProvider for MockPlatform {
+    fn move_to_trash(&mut self, _path: &Path) -> Result<(), PlatformError> { Ok(()) }
+}
+impl SecretStore for MockPlatform {
+    fn get_secret(&self, _id: &str) -> Result<Option<Vec<u8>>, PlatformError> { Ok(None) }
+    fn set_secret(&mut self, _id: &str, _secret: &[u8]) -> Result<(), PlatformError> { Ok(()) }
+    fn delete_secret(&mut self, _id: &str) -> Result<(), PlatformError> { Ok(()) }
+}
+impl AutostartProvider for MockPlatform {
+    fn autostart_enabled(&self) -> Result<bool, PlatformError> { Ok(false) }
+    fn set_autostart_enabled(&mut self, _enabled: bool) -> Result<(), PlatformError> { Ok(()) }
+}
+impl FileLockProbe for MockPlatform {
+    fn is_available(&self, _path: &Path) -> Result<bool, PlatformError> { Ok(true) }
+}

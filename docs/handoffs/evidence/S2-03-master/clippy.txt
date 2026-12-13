@@ -1,0 +1,7 @@
+cargo :     Finished `dev` profile [unoptimized + debuginfo] target(s) in 0.24s
+At line:1 char:556
++ ... STEXITCODE; cargo clippy --workspace --all-targets -- -D warnings *>  ...
++                 ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+    + CategoryInfo          : NotSpecified: (    Finished `d...get(s) in 0.24s:String) [], RemoteException
+    + FullyQualifiedErrorId : NativeCommandError
+ 

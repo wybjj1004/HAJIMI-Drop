@@ -1,0 +1,16 @@
+﻿
+name                        version license           rust_version
+----                        ------- -------           ------------
+cc                          1.14.0  MIT OR Apache-2.0 1.65.0      
+fallible-iterator           0.3.0   MIT/Apache-2.0                
+fallible-streaming-iterator 0.1.9   MIT/Apache-2.0                
+find-msvc-tools             0.1.18  MIT OR Apache-2.0 1.65.0      
+libsqlite3-sys              0.41.0  MIT               1.88.0      
+pkg-config                  0.3.34  MIT OR Apache-2.0 1.63        
+rusqlite                    0.44.0  MIT               1.89.0      
+shlex                       2.0.1   MIT OR Apache-2.0 1.46.0      
+smallvec                    1.16.6  MIT OR Apache-2.0             
+vcpkg                       0.2.15  MIT/Apache-2.0                
+
+
+

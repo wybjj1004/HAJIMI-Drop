@@ -1,0 +1,131 @@
+   Compiling hajimi-core v0.1.0 (D:\Program_code\cloudflare_worker\HAJIMI-Drop\crates\hajimi-core)
+warning: unused imports: `OpenFlags`, `OptionalExtension`, `TransactionBehavior`, and `params`
+ --> crates\hajimi-core\src\ledger.rs:3:16
+  |
+3 | use rusqlite::{params, Connection, OpenFlags, OptionalExtension, TransactionBehavior};
+  |                ^^^^^^              ^^^^^^^^^  ^^^^^^^^^^^^^^^^^  ^^^^^^^^^^^^^^^^^^^
+  |
+  = note: `#[warn(unused_imports)]` (part of `#[warn(unused)]`) on by default
+
+warning: unused import: `de::DeserializeOwned`
+ --> crates\hajimi-core\src\ledger.rs:4:13
+  |
+4 | use serde::{de::DeserializeOwned, Deserialize, Serialize};
+  |             ^^^^^^^^^^^^^^^^^^^^
+
+warning: field `connection` is never read
+  --> crates\hajimi-core\src\ledger.rs:96:21
+   |
+96 | pub struct Ledger { connection: Connection }
+   |            ------   ^^^^^^^^^^
+   |            |
+   |            field in this struct
+   |
+   = note: `#[warn(dead_code)]` (part of `#[warn(unused)]`) on by default
+
+warning: `hajimi-core` (lib) generated 3 warnings (run `cargo fix --lib -p hajimi-core` to apply 2 suggestions)
+    Finished `test` profile [unoptimized + debuginfo] target(s) in 4.57s
+     Running tests\ledger_tests.rs (target\debug\build\hajimi-core/ca5a7e075eadcfa3\out\ledger_tests-ca5a7e075eadcfa3.exe)
+
+running 11 tests
+test all_locale_keys_and_placeholder_sets_match_including_ledger_errors ... FAILED
+test busy_timeout_waits_for_writer_while_independent_reader_still_reads ... FAILED
+test failed_guard_or_foreign_key_rolls_back_record_without_losing_history ... FAILED
+test wal_reader_snapshot_does_not_block_committing_writer ... FAILED
+test invalid_inputs_and_terminal_run_updates_do_not_change_prior_state ... FAILED
+test history_filters_literal_basename_rule_half_open_time_and_stable_pages ... FAILED
+test invalid_database_and_corrupt_payload_are_errors_not_empty_history ... FAILED
+test independent_threads_open_migrate_and_write_without_lost_events ... FAILED
+test real_file_reopen_retains_typed_actions_runs_guards_and_reviews ... FAILED
+test initialization_lock_failure_is_bounded_and_retry_migrates_once ... FAILED
+test schema_rejects_future_and_unversioned_content_without_mutating_it ... FAILED
+
+failures:
+
+---- all_locale_keys_and_placeholder_sets_match_including_ledger_errors stdout ----
+
+thread 'all_locale_keys_and_placeholder_sets_match_including_ledger_errors' (35224) panicked at crates\hajimi-core\tests\ledger_tests.rs:287:50:
+called `Option::unwrap()` on a `None` value
+note: run with `RUST_BACKTRACE=1` environment variable to display a backtrace
+
+---- busy_timeout_waits_for_writer_while_independent_reader_still_reads stdout ----
+
+thread 'busy_timeout_waits_for_writer_while_independent_reader_still_reads' (41804) panicked at crates\hajimi-core\tests\ledger_tests.rs:196:40:
+called `Result::unwrap()` on an `Err` value: LedgerError { kind: Storage, message: LocalizedMessage { key: "ledger.operation_failed", params: {"reason": String("storage")} } }
+
+---- failed_guard_or_foreign_key_rolls_back_record_without_losing_history stdout ----
+
+thread 'failed_guard_or_foreign_key_rolls_back_record_without_losing_history' (31340) panicked at crates\hajimi-core\tests\ledger_tests.rs:122:40:
+called `Result::unwrap()` on an `Err` value: LedgerError { kind: Storage, message: LocalizedMessage { key: "ledger.operation_failed", params: {"reason": String("storage")} } }
+
+---- wal_reader_snapshot_does_not_block_committing_writer stdout ----
+
+thread 'wal_reader_snapshot_does_not_block_committing_writer' (40496) panicked at crates\hajimi-core\tests\ledger_tests.rs:181:42:
+called `Result::unwrap()` on an `Err` value: LedgerError { kind: Storage, message: LocalizedMessage { key: "ledger.operation_failed", params: {"reason": String("storage")} } }
+
+---- invalid_inputs_and_terminal_run_updates_do_not_change_prior_state stdout ----
+
+thread 'invalid_inputs_and_terminal_run_updates_do_not_change_prior_state' (4892) panicked at crates\hajimi-core\tests\ledger_tests.rs:256:41:
+called `Result::unwrap()` on an `Err` value: LedgerError { kind: Storage, message: LocalizedMessage { key: "ledger.operation_failed", params: {"reason": String("storage")} } }
+
+---- history_filters_literal_basename_rule_half_open_time_and_stable_pages stdout ----
+
+thread 'history_filters_literal_basename_rule_half_open_time_and_stable_pages' (23164) panicked at crates\hajimi-core\tests\ledger_tests.rs:93:40:
+called `Result::unwrap()` on an `Err` value: LedgerError { kind: Storage, message: LocalizedMessage { key: "ledger.operation_failed", params: {"reason": String("storage")} } }
+
+---- invalid_database_and_corrupt_payload_are_errors_not_empty_history stdout ----
+
+thread 'invalid_database_and_corrupt_payload_are_errors_not_empty_history' (42200) panicked at crates\hajimi-core\tests\ledger_tests.rs:242:5:
+assertion failed: Ledger::open(f.db()).is_err()
+
+---- independent_threads_open_migrate_and_write_without_lost_events stdout ----
+
+thread '<unnamed>' (42720) panicked at crates\hajimi-core\tests\ledger_tests.rs:224:65:
+called `Result::unwrap()` on an `Err` value: LedgerError { kind: Storage, message: LocalizedMessage { key: "ledger.operation_failed", params: {"reason": String("storage")} } }
+
+thread '<unnamed>' (40924) panicked at crates\hajimi-core\tests\ledger_tests.rs:224:65:
+called `Result::unwrap()` on an `Err` value: LedgerError { kind: Storage, message: LocalizedMessage { key: "ledger.operation_failed", params: {"reason": String("storage")} } }
+
+thread '<unnamed>' (7852) panicked at crates\hajimi-core\tests\ledger_tests.rs:224:65:
+called `Result::unwrap()` on an `Err` value: LedgerError { kind: Storage, message: LocalizedMessage { key: "ledger.operation_failed", params: {"reason": String("storage")} } }
+
+thread '<unnamed>' (37796) panicked at crates\hajimi-core\tests\ledger_tests.rs:224:65:
+called `Result::unwrap()` on an `Err` value: LedgerError { kind: Storage, message: LocalizedMessage { key: "ledger.operation_failed", params: {"reason": String("storage")} } }
+
+thread 'independent_threads_open_migrate_and_write_without_lost_events' (35552) panicked at crates\hajimi-core\tests\ledger_tests.rs:232:43:
+called `Result::unwrap()` on an `Err` value: Any { .. }
+
+---- real_file_reopen_retains_typed_actions_runs_guards_and_reviews stdout ----
+
+thread 'real_file_reopen_retains_typed_actions_runs_guards_and_reviews' (14672) panicked at crates\hajimi-core\tests\ledger_tests.rs:49:47:
+called `Result::unwrap()` on an `Err` value: LedgerError { kind: Storage, message: LocalizedMessage { key: "ledger.operation_failed", params: {"reason": String("storage")} } }
+
+---- initialization_lock_failure_is_bounded_and_retry_migrates_once stdout ----
+
+thread 'initialization_lock_failure_is_bounded_and_retry_migrates_once' (29160) panicked at crates\hajimi-core\tests\ledger_tests.rs:166:44:
+called `Option::unwrap()` on a `None` value
+
+---- schema_rejects_future_and_unversioned_content_without_mutating_it stdout ----
+
+thread 'schema_rejects_future_and_unversioned_content_without_mutating_it' (44904) panicked at crates\hajimi-core\tests\ledger_tests.rs:152:48:
+called `Option::unwrap()` on a `None` value
+
+
+failures:
+    all_locale_keys_and_placeholder_sets_match_including_ledger_errors
+    busy_timeout_waits_for_writer_while_independent_reader_still_reads
+    failed_guard_or_foreign_key_rolls_back_record_without_losing_history
+    history_filters_literal_basename_rule_half_open_time_and_stable_pages
+    independent_threads_open_migrate_and_write_without_lost_events
+    initialization_lock_failure_is_bounded_and_retry_migrates_once
+    invalid_database_and_corrupt_payload_are_errors_not_empty_history
+    invalid_inputs_and_terminal_run_updates_do_not_change_prior_state
+    real_file_reopen_retains_typed_actions_runs_guards_and_reviews
+    schema_rejects_future_and_unversioned_content_without_mutating_it
+    wal_reader_snapshot_does_not_block_committing_writer
+
+test result: FAILED. 0 passed; 11 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.06s
+
+error: test failed, to rerun pass `-p hajimi-core --test ledger_tests`
+
+EXIT_CODE=101

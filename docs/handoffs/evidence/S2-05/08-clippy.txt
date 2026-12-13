@@ -1,0 +1,10 @@
+    Checking bitflags v2.13.2
+    Checking fallible-iterator v0.3.0
+    Checking smallvec v1.16.6
+    Checking fallible-streaming-iterator v0.1.9
+    Checking libsqlite3-sys v0.41.0
+    Checking rusqlite v0.44.0
+    Checking hajimi-core v0.1.0 (D:\Program_code\cloudflare_worker\HAJIMI-Drop\crates\hajimi-core)
+    Finished `dev` profile [unoptimized + debuginfo] target(s) in 2.74s
+
+EXIT_CODE=0

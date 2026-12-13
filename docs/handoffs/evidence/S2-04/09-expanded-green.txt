@@ -1,0 +1,30 @@
+start=2026-12-13T07:45:18.4804714+08:00
+   Compiling hajimi-core v0.1.0 (D:\Program_code\cloudflare_worker\HAJIMI-Drop\crates\hajimi-core)
+    Finished `test` profile [unoptimized + debuginfo] target(s) in 2.57s
+     Running tests\archive_tests.rs (target\debug\build\hajimi-core/9b36f44e09d4ba56\out\archive_tests-9b36f44e09d4ba56.exe)
+
+running 19 tests
+test owned_publish_requires_hashes_and_retains_ownership_on_failure ... ok
+test owned_publish_rejects_unowned_or_incomplete_manifests ... ok
+test injected_ancestor_link_and_source_special_objects_are_rejected ... ok
+test zip_reparse_attributes_and_dual_headers_fail_closed ... ok
+test exact_duplicate_entries_are_not_silently_lost ... ok
+test cleanup_failure_and_unsupported_authority_are_visible ... ok
+test source_changes_and_source_nested_destination_are_rejected ... ok
+test compression_verifies_temp_contents_before_publishing ... ok
+test links_and_special_entries_are_rejected ... ok
+test duplicate_case_and_file_directory_conflicts_are_rejected ... ok
+test empty_file_and_empty_directory_are_real_archives ... ok
+test extraction_cancel_and_foreign_temp_content_are_reported_not_deleted ... ok
+test occupied_nonempty_targets_and_publish_races_preserve_user_data ... ok
+test truncated_and_damaged_archives_never_publish ... ok
+test all_formats_file_directory_empty_unicode_roundtrip ... ok
+test every_format_rejects_untrusted_paths_without_publication ... ok
+test extraction_readback_and_publish_manifest_detect_tampering ... ok
+test cancellation_and_io_interruptions_preserve_source_and_clean_only_owned ... ok
+test entry_count_and_declared_size_bombs_fail_before_publication ... ok
+
+test result: ok. 19 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 19.22s
+
+exit=0
+end=2026-12-13T07:45:40.9461763+08:00

@@ -1,0 +1,28 @@
+cargo :    Compiling hajimi-core v0.1.0 (D:\Program_code\cloudflare_worker\HAJIMI-Drop\crates\hajimi-core)
+At line:1 char:373
++ ... dows-msvc'; cargo test -p hajimi-core --test fs_ops_tests forced_copy ...
++                 ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+    + CategoryInfo          : NotSpecified: (   Compiling ha...es\hajimi-core):String) [], RemoteException
+    + FullyQualifiedErrorId : NativeCommandError
+ 
+    Finished `test` profile [unoptimized + debuginfo] target(s) in 0.87s
+     Running tests\fs_ops_tests.rs (target\debug\build\hajimi-core/9e663d30f0bb2447\out\fs_ops_tests-9e663d30f0bb2447.e
+xe)
+
+running 1 test
+inspect failed at "C:\\Users\\Administrator\\AppData\\Local\\Temp\\hajimi-s2-03-26480-1797116197757548600-0\\target": O
+s { code: 2, kind: NotFound, message: "系统找不到指定的文件。" }
+inspect failed at "C:\\Users\\Administrator\\AppData\\Local\\Temp\\hajimi-s2-03-26480-1797116197757548600-0\\source\\":
+ Os { code: 123, kind: InvalidFilename, message: "文件名、目录名或卷标语法不正确。" }
+Error: FsError { kind: Io, committed: false, message: LocalizedMessage { key: "fs.operation_failed", params: {"committe
+d": Bool(false), "reason": String("io")} }, cleanup_failures: [] }
+test forced_copy_file_roundtrip_preserves_real_mtime ... FAILED
+
+failures:
+
+failures:
+    forced_copy_file_roundtrip_preserves_real_mtime
+
+test result: FAILED. 0 passed; 1 failed; 0 ignored; 0 measured; 17 filtered out; finished in 0.00s
+
+error: test failed, to rerun pass `-p hajimi-core --test fs_ops_tests`

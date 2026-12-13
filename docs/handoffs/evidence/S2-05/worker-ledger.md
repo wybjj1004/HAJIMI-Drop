@@ -1,0 +1,26 @@
+# S2-05 worker ledger
+
+- Scope: authorized HAJIMI-Drop only; branch stage/s2-platform-executor; clean HEAD 08858dbcd3aacb8d61ad37f7ae6a2c56e6e73bb4. No commits, branch operations, shared planning edits or other sessions.
+- Read protocol, stage plan, architecture, S2-03/04 handoffs, model/planner/i18n/fs contracts. Applicable TDD, inline execution, ponytail, verification, five-axis self-review loaded. Existing plan execution: no new design phase or unrelated features.
+- Reach: ledger.rs, ledger_tests.rs, lib export, core dependency/lock, serde derives on SourceSnapshot and existing manifest data only, two locales, this step evidence/handoff. No existing production callers; S2-06/07 consume new contract.
+- Ruling: initial ledger schema is v1; the only supported migration is empty v0 -> v1. Reject future/negative versions and nonempty unversioned databases; never guess a historical schema. Version update and DDL share one IMMEDIATE transaction.
+- Ruling: append-only action events, including Started and linked undo events; never overwrite original history. Durable IDs are SQLite INTEGER PRIMARY KEY AUTOINCREMENT; per-item recording commits before return. Filesystem and SQLite cannot form one atomic transaction: executor must persist intent and handle ambiguous crash outcomes, not claim exactly-once execution.
+- Ruling: reuse ActionSpec, planner SourceSnapshot, fs_ops Manifest (minimal serde derives); committed target manifest is verification material, not permission to mutate. All clocks explicit Unix milliseconds; filename filter is literal case-sensitive substring of source basename (both separators), time [from,to), newest timestamp/id first. Bounded pages 1..500.
+- Dependency: rusqlite =0.44.0, defaults disabled, bundled only; standard cross-platform SQLite C library, not OS-specific dependency. Existing core MSRV 1.93 remains. Cargo info succeeded through configured proxy. Context7 resolve-library-id unavailable (tool not enabled); no bypass attempted; inspect downloaded official crate docs/source instead.
+- Test plan: real files/reopen, all four tables typed roundtrip, FK/batch rollback/duplicates, literal filters and paging boundaries, version/failure/retry, held writer with concurrent readers and waiting writers, bounded busy failure, independent threaded simultaneous opens/writes, locale full key/placeholder parity, mutation check. Only exclusive fixture roots cleaned after connections/threads close.
+
+## Debugging / red-green record
+- 01 API red: cargo resolved/locked 10 new packages; exit101 unresolved ledger module, as expected.
+- 02 no-op API stubs: 0 passed/11 failed, exit101; stub preserved before replacement.
+- 03/04 first implementation: 9 observed passes then abnormal exit -1073740791. Diagnostic --nocapture isolated simultaneous first open returning Busy during WAL conversion; test joined only until first panic, so remaining workers kept fixture files open and Drop panicked while unwinding. This was NOT established C stack corruption: the diagnostic trace shows double panic in fixture cleanup.
+- Fix: all spawned writers joined before assertion/cleanup; read preflight version+emptiness under one snapshot; WAL PRAGMA Busy has bounded retry because conversion may bypass busy handler. Normal reads/writes retain SQLite busy_timeout, no app-level write retry. 05: 11/11 pass.
+- 06 prior-event integrity RED: 15 pass/1 fail; SQLite self-reference FK accepts the newly inserted event, violating prior-event link contract. Added CHECK(related_record_id<id) alongside same-run composite FK. 07:16/16 green; 08 clippy exit0.
+- 09 mutation < -> <=: targeted prior-event test failed (exit101); bytes restored in finally. 10 final expanded ledger suite: 18 pass/0 fail/0 ignored, exit0.
+- Metadata offline initially failed because nonhost already-locked cfg_aliases/nix source was missing. Normal cargo fetch via configured proxy succeeded (no lock hand edit); metadata then succeeded. This fetch did not add these packages to lock: they were baseline target-specific dependencies.
+
+- 11 timeout mutation 1500ms -> 0ms: bounded-writer regression failed on elapsed >=1s (exit101), bytes restored. Ten independent executions of four-thread first-open + 80-event test then passed (stress-results.txt); does not prove arbitrary load safety.
+- Final review: no remaining required findings. Scope still limited to ledger + data derives, dependency/export/locales, tests and this step evidence. Existing old fixtures/phase shared planning untouched. Test upper wait bound tightened to 4s so default upstream 5s timeout does not satisfy the 1500ms contract test.
+
+## Final gate
+- Single combined run_command 2026-12-13 08:50:31—08:51:18 +08: workspace offline 222 passed (=baseline204+new18), 0 failed/ignored; workspace all-targets clippy offline -D warnings exit0; fmt --check exit0; explicit full locale key/placeholder parity exit0 (1 passed). Raw individual logs and final-results.txt retain actual codes/counts/timestamps. git diff --check exit0.
+- Background final task delivered actual exit0; manage_task list 08:51:58: no running tasks. No daemon or agent. Source hash verification 08:52:25 confirms nine source/test/manifest/lock/locale files unchanged since final gate; HEAD/branch unchanged. No further build/test runs planned. Handoff follows, then stop all writes.

@@ -1,0 +1,19 @@
+//! Windows adapter for the configured application's current-user services.
+use crate::{AutostartProvider, FileLockProbe, PlatformError, PlatformErrorKind, PlatformOperation, SecretStore, TrashProvider};
+use std::path::Path;
+pub struct WindowsPlatform;
+impl WindowsPlatform {
+    pub fn new(_name: &str, _exe: &Path, _args: &[String]) -> Result<Self, PlatformError> { Ok(Self) }
+}
+fn unavailable(op: PlatformOperation) -> PlatformError { PlatformError::new(op, PlatformErrorKind::Unavailable) }
+impl TrashProvider for WindowsPlatform { fn move_to_trash(&mut self, _: &Path) -> Result<(), PlatformError> { Err(unavailable(PlatformOperation::Trash)) } }
+impl FileLockProbe for WindowsPlatform { fn is_available(&self, _: &Path) -> Result<bool, PlatformError> { Err(unavailable(PlatformOperation::LockProbe)) } }
+impl SecretStore for WindowsPlatform {
+    fn get_secret(&self, _: &str) -> Result<Option<Vec<u8>>, PlatformError> { Ok(None) }
+    fn set_secret(&mut self, _: &str, _: &[u8]) -> Result<(), PlatformError> { Err(unavailable(PlatformOperation::SecretWrite)) }
+    fn delete_secret(&mut self, _: &str) -> Result<(), PlatformError> { Ok(()) }
+}
+impl AutostartProvider for WindowsPlatform {
+    fn autostart_enabled(&self) -> Result<bool, PlatformError> { Ok(false) }
+    fn set_autostart_enabled(&mut self, _: bool) -> Result<(), PlatformError> { Err(unavailable(PlatformOperation::AutostartWrite)) }
+}

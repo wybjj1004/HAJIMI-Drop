@@ -1,0 +1,21 @@
+   Compiling hajimi-core v0.1.0 (D:\Program_code\cloudflare_worker\HAJIMI-Drop\crates\hajimi-core)
+    Finished `test` profile [unoptimized + debuginfo] target(s) in 3.27s
+     Running tests\ledger_tests.rs (target\debug\build\hajimi-core/ca5a7e075eadcfa3\out\ledger_tests-ca5a7e075eadcfa3.exe)
+
+running 11 tests
+test all_locale_keys_and_placeholder_sets_match_including_ledger_errors ... ok
+test invalid_inputs_and_terminal_run_updates_do_not_change_prior_state ... ok
+test wal_reader_snapshot_does_not_block_committing_writer ... ok
+test invalid_database_and_corrupt_payload_are_errors_not_empty_history ... ok
+test failed_guard_or_foreign_key_rolls_back_record_without_losing_history ... ok
+test history_filters_literal_basename_rule_half_open_time_and_stable_pages ... ok
+test real_file_reopen_retains_typed_actions_runs_guards_and_reviews ... ok
+test schema_rejects_future_and_unversioned_content_without_mutating_it ... ok
+test busy_timeout_waits_for_writer_while_independent_reader_still_reads ... ok
+error: test failed, to rerun pass `-p hajimi-core --test ledger_tests`
+
+Caused by:
+  process didn't exit successfully: `D:\Program_code\cloudflare_worker\HAJIMI-Drop\target\debug\build\hajimi-core/ca5a7e075eadcfa3\out\ledger_tests-ca5a7e075eadcfa3.exe` (exit code: 0xc0000409, STATUS_STACK_BUFFER_OVERRUN)
+note: test exited abnormally; to see the full output pass --no-capture to the harness.
+
+EXIT_CODE=-1073740791

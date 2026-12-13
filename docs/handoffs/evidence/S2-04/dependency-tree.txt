@@ -1,0 +1,317 @@
+hajimi-core v0.1.0 (D:\Program_code\cloudflare_worker\HAJIMI-Drop\crates\hajimi-core)
+├── tar v0.4.46
+│   └── filetime feature "default"
+│       └── filetime v0.2.30
+│           └── cfg-if feature "default"
+│               └── cfg-if v1.0.5
+├── chrono feature "std"
+│   ├── chrono v0.4.46
+│   │   └── num-traits v0.2.19
+│   │       [build-dependencies]
+│   │       └── autocfg feature "default"
+│   │           └── autocfg v1.5.1
+│   └── chrono feature "alloc"
+│       └── chrono v0.4.46 (*)
+├── flate2 feature "rust_backend"
+│   ├── flate2 v1.1.11
+│   │   ├── crc32fast v1.5.6
+│   │   │   └── cfg-if feature "default" (*)
+│   │   ├── miniz_oxide feature "default"
+│   │   │   ├── miniz_oxide v0.9.1
+│   │   │   │   ├── adler2 v2.0.1
+│   │   │   │   └── simd-adler32 v0.3.10
+│   │   │   └── miniz_oxide feature "with-alloc"
+│   │   │       └── miniz_oxide v0.9.1 (*)
+│   │   └── miniz_oxide feature "simd"
+│   │       ├── miniz_oxide v0.9.1 (*)
+│   │       └── miniz_oxide feature "simd-adler32"
+│   │           └── miniz_oxide v0.9.1 (*)
+│   ├── flate2 feature "any_impl"
+│   │   └── flate2 v1.1.11 (*)
+│   └── flate2 feature "miniz_oxide"
+│       ├── flate2 v1.1.11 (*)
+│       └── flate2 feature "any_impl" (*)
+├── glob feature "default"
+│   └── glob v0.3.4
+├── kamadak-exif feature "default"
+│   └── kamadak-exif v0.6.1
+│       └── mutate_once feature "default"
+│           └── mutate_once v0.1.2
+├── regex feature "std"
+│   ├── regex v1.13.2
+│   │   ├── regex-syntax v0.8.12
+│   │   ├── regex-automata feature "alloc"
+│   │   │   └── regex-automata v0.4.19
+│   │   │       └── regex-syntax v0.8.12
+│   │   ├── regex-automata feature "meta"
+│   │   │   ├── regex-automata v0.4.19 (*)
+│   │   │   ├── regex-automata feature "nfa-pikevm"
+│   │   │   │   ├── regex-automata v0.4.19 (*)
+│   │   │   │   └── regex-automata feature "nfa-thompson"
+│   │   │   │       ├── regex-automata v0.4.19 (*)
+│   │   │   │       └── regex-automata feature "alloc" (*)
+│   │   │   └── regex-automata feature "syntax"
+│   │   │       ├── regex-automata v0.4.19 (*)
+│   │   │       └── regex-automata feature "alloc" (*)
+│   │   ├── regex-automata feature "nfa-pikevm" (*)
+│   │   └── regex-automata feature "syntax" (*)
+│   ├── regex-automata feature "std"
+│   │   ├── regex-automata v0.4.19 (*)
+│   │   ├── regex-automata feature "alloc" (*)
+│   │   └── regex-syntax feature "std"
+│   │       └── regex-syntax v0.8.12
+│   └── regex-syntax feature "std" (*)
+├── regex feature "unicode"
+│   ├── regex v1.13.2 (*)
+│   ├── regex feature "unicode-age"
+│   │   ├── regex v1.13.2 (*)
+│   │   ├── regex-automata feature "unicode-age"
+│   │   │   ├── regex-automata v0.4.19 (*)
+│   │   │   └── regex-syntax feature "unicode-age"
+│   │   │       └── regex-syntax v0.8.12
+│   │   └── regex-syntax feature "unicode-age" (*)
+│   ├── regex feature "unicode-bool"
+│   │   ├── regex v1.13.2 (*)
+│   │   ├── regex-automata feature "unicode-bool"
+│   │   │   ├── regex-automata v0.4.19 (*)
+│   │   │   └── regex-syntax feature "unicode-bool"
+│   │   │       └── regex-syntax v0.8.12
+│   │   └── regex-syntax feature "unicode-bool" (*)
+│   ├── regex feature "unicode-case"
+│   │   ├── regex v1.13.2 (*)
+│   │   ├── regex-automata feature "unicode-case"
+│   │   │   ├── regex-automata v0.4.19 (*)
+│   │   │   └── regex-syntax feature "unicode-case"
+│   │   │       └── regex-syntax v0.8.12
+│   │   └── regex-syntax feature "unicode-case" (*)
+│   ├── regex feature "unicode-gencat"
+│   │   ├── regex v1.13.2 (*)
+│   │   ├── regex-automata feature "unicode-gencat"
+│   │   │   ├── regex-automata v0.4.19 (*)
+│   │   │   └── regex-syntax feature "unicode-gencat"
+│   │   │       └── regex-syntax v0.8.12
+│   │   └── regex-syntax feature "unicode-gencat" (*)
+│   ├── regex feature "unicode-perl"
+│   │   ├── regex v1.13.2 (*)
+│   │   ├── regex-automata feature "unicode-perl"
+│   │   │   ├── regex-automata v0.4.19 (*)
+│   │   │   └── regex-syntax feature "unicode-perl"
+│   │   │       └── regex-syntax v0.8.12
+│   │   ├── regex-automata feature "unicode-word-boundary"
+│   │   │   └── regex-automata v0.4.19 (*)
+│   │   └── regex-syntax feature "unicode-perl" (*)
+│   ├── regex feature "unicode-script"
+│   │   ├── regex v1.13.2 (*)
+│   │   ├── regex-automata feature "unicode-script"
+│   │   │   ├── regex-automata v0.4.19 (*)
+│   │   │   └── regex-syntax feature "unicode-script"
+│   │   │       └── regex-syntax v0.8.12
+│   │   └── regex-syntax feature "unicode-script" (*)
+│   ├── regex feature "unicode-segment"
+│   │   ├── regex v1.13.2 (*)
+│   │   ├── regex-automata feature "unicode-segment"
+│   │   │   ├── regex-automata v0.4.19 (*)
+│   │   │   └── regex-syntax feature "unicode-segment"
+│   │   │       └── regex-syntax v0.8.12
+│   │   └── regex-syntax feature "unicode-segment" (*)
+│   ├── regex-automata feature "unicode"
+│   │   ├── regex-automata v0.4.19 (*)
+│   │   ├── regex-automata feature "unicode-age" (*)
+│   │   ├── regex-automata feature "unicode-bool" (*)
+│   │   ├── regex-automata feature "unicode-case" (*)
+│   │   ├── regex-automata feature "unicode-gencat" (*)
+│   │   ├── regex-automata feature "unicode-perl" (*)
+│   │   ├── regex-automata feature "unicode-script" (*)
+│   │   ├── regex-automata feature "unicode-segment" (*)
+│   │   ├── regex-automata feature "unicode-word-boundary" (*)
+│   │   └── regex-syntax feature "unicode"
+│   │       ├── regex-syntax v0.8.12
+│   │       ├── regex-syntax feature "unicode-age" (*)
+│   │       ├── regex-syntax feature "unicode-bool" (*)
+│   │       ├── regex-syntax feature "unicode-case" (*)
+│   │       ├── regex-syntax feature "unicode-gencat" (*)
+│   │       ├── regex-syntax feature "unicode-perl" (*)
+│   │       ├── regex-syntax feature "unicode-script" (*)
+│   │       └── regex-syntax feature "unicode-segment" (*)
+│   └── regex-syntax feature "unicode" (*)
+├── serde feature "default"
+│   ├── serde v1.0.230
+│   │   ├── serde_core feature "result"
+│   │   │   └── serde_core v1.0.230
+│   │   └── serde_derive feature "default"
+│   │       └── serde_derive v1.0.230 (proc-macro)
+│   │           ├── proc-macro2 feature "proc-macro"
+│   │           │   └── proc-macro2 v1.0.107
+│   │           │       └── unicode-ident feature "default"
+│   │           │           └── unicode-ident v1.0.27
+│   │           ├── quote feature "proc-macro"
+│   │           │   ├── quote v1.0.47
+│   │           │   │   └── proc-macro2 v1.0.107 (*)
+│   │           │   └── proc-macro2 feature "proc-macro" (*)
+│   │           ├── syn feature "clone-impls"
+│   │           │   └── syn v3.0.10
+│   │           │       ├── proc-macro2 v1.0.107 (*)
+│   │           │       ├── quote v1.0.47 (*)
+│   │           │       └── unicode-ident feature "default" (*)
+│   │           ├── syn feature "derive"
+│   │           │   └── syn v3.0.10 (*)
+│   │           ├── syn feature "parsing"
+│   │           │   └── syn v3.0.10 (*)
+│   │           ├── syn feature "printing"
+│   │           │   └── syn v3.0.10 (*)
+│   │           └── syn feature "proc-macro"
+│   │               ├── syn v3.0.10 (*)
+│   │               ├── proc-macro2 feature "proc-macro" (*)
+│   │               └── quote feature "proc-macro" (*)
+│   └── serde feature "std"
+│       ├── serde v1.0.230 (*)
+│       └── serde_core feature "std"
+│           └── serde_core v1.0.230
+├── serde feature "derive"
+│   ├── serde v1.0.230 (*)
+│   └── serde feature "serde_derive"
+│       └── serde v1.0.230 (*)
+├── serde_json feature "default"
+│   ├── serde_json v1.0.157
+│   │   ├── memchr v2.8.4
+│   │   ├── serde_core v1.0.230
+│   │   ├── itoa feature "default"
+│   │   │   └── itoa v1.0.19
+│   │   └── zmij feature "default"
+│   │       └── zmij v1.0.23
+│   └── serde_json feature "std"
+│       ├── serde_json v1.0.157 (*)
+│       ├── serde_core feature "std" (*)
+│       └── memchr feature "std"
+│           ├── memchr v2.8.4
+│           └── memchr feature "alloc"
+│               └── memchr v2.8.4
+├── sevenz-rust2 feature "compress"
+│   ├── sevenz-rust2 v0.28.0
+│   │   ├── crc32fast feature "default"
+│   │   │   ├── crc32fast v1.5.6 (*)
+│   │   │   └── crc32fast feature "std"
+│   │   │       └── crc32fast v1.5.6 (*)
+│   │   ├── lzma-rust2 feature "optimization"
+│   │   │   └── lzma-rust2 v0.26.1
+│   │   └── lzma-rust2 feature "std"
+│   │       └── lzma-rust2 v0.26.1
+│   └── lzma-rust2 feature "encoder"
+│       └── lzma-rust2 v0.26.1
+├── sha2 feature "force-soft"
+│   └── sha2 v0.10.9
+│       ├── cfg-if feature "default" (*)
+│       ├── cpufeatures feature "default"
+│       │   └── cpufeatures v0.2.17
+│       └── digest feature "default"
+│           ├── digest v0.10.7
+│           │   ├── block-buffer feature "default"
+│           │   │   └── block-buffer v0.10.4
+│           │   │       └── generic-array feature "default"
+│           │   │           └── generic-array v0.14.7
+│           │   │               └── typenum feature "default"
+│           │   │                   └── typenum v1.20.1
+│           │   │               [build-dependencies]
+│           │   │               └── version_check feature "default"
+│           │   │                   └── version_check v0.9.5
+│           │   └── crypto-common feature "default"
+│           │       └── crypto-common v0.1.7
+│           │           ├── generic-array feature "default" (*)
+│           │           ├── generic-array feature "more_lengths"
+│           │           │   └── generic-array v0.14.7 (*)
+│           │           └── typenum feature "default" (*)
+│           └── digest feature "core-api"
+│               ├── digest v0.10.7 (*)
+│               └── digest feature "block-buffer"
+│                   └── digest v0.10.7 (*)
+├── sha2 feature "std"
+│   ├── sha2 v0.10.9 (*)
+│   └── digest feature "std"
+│       ├── digest v0.10.7 (*)
+│       ├── digest feature "alloc"
+│       │   └── digest v0.10.7 (*)
+│       └── crypto-common feature "std"
+│           └── crypto-common v0.1.7 (*)
+└── zip feature "deflate-flate2"
+    ├── zip v9.9.0
+    │   ├── flate2 v1.1.11 (*)
+    │   ├── getrandom v0.4.4
+    │   │   └── cfg-if feature "default" (*)
+    │   ├── typed-path v0.13.0
+    │   ├── crc32fast feature "default" (*)
+    │   ├── memchr feature "default"
+    │   │   ├── memchr v2.8.4
+    │   │   └── memchr feature "std" (*)
+    │   ├── constant_time_eq feature "default"
+    │   │   ├── constant_time_eq v0.6.2
+    │   │   │   [build-dependencies]
+    │   │   │   └── rustversion feature "default"
+    │   │   │       └── rustversion v1.0.23 (proc-macro)
+    │   │   └── constant_time_eq feature "std"
+    │   │       └── constant_time_eq v0.6.2 (*)
+    │   ├── indexmap feature "default"
+    │   │   ├── indexmap v2.15.0
+    │   │   │   ├── equivalent v1.0.3
+    │   │   │   └── hashbrown v0.17.2
+    │   │   └── indexmap feature "std"
+    │   │       └── indexmap v2.15.0 (*)
+    │   ├── windows-sys feature "Win32_Foundation"
+    │   │   ├── windows-sys v0.61.2
+    │   │   │   └── windows-link v0.2.1
+    │   │   └── windows-sys feature "Win32"
+    │   │       ├── windows-sys v0.61.2 (*)
+    │   │       └── windows-sys feature "Win32_Foundation" (*)
+    │   ├── windows-sys feature "Win32_Security"
+    │   │   ├── windows-sys v0.61.2 (*)
+    │   │   └── windows-sys feature "Win32" (*)
+    │   ├── windows-sys feature "Win32_Security_Authorization"
+    │   │   ├── windows-sys v0.61.2 (*)
+    │   │   └── windows-sys feature "Win32_Security" (*)
+    │   ├── windows-sys feature "Win32_Storage_FileSystem"
+    │   │   ├── windows-sys v0.61.2 (*)
+    │   │   └── windows-sys feature "Win32_Storage"
+    │   │       ├── windows-sys v0.61.2 (*)
+    │   │       └── windows-sys feature "Win32" (*)
+    │   ├── windows-sys feature "default"
+    │   │   └── windows-sys v0.61.2 (*)
+    │   ├── zeroize feature "default"
+    │   │   ├── zeroize v1.9.2
+    │   │   │   └── zeroize_derive feature "default"
+    │   │   │       └── zeroize_derive v1.5.0 (proc-macro)
+    │   │   │           ├── proc-macro2 feature "default"
+    │   │   │           │   ├── proc-macro2 v1.0.107 (*)
+    │   │   │           │   └── proc-macro2 feature "proc-macro" (*)
+    │   │   │           ├── quote feature "default"
+    │   │   │           │   ├── quote v1.0.47 (*)
+    │   │   │           │   └── quote feature "proc-macro" (*)
+    │   │   │           ├── syn feature "default"
+    │   │   │           │   ├── syn v2.0.119
+    │   │   │           │   │   ├── proc-macro2 v1.0.107 (*)
+    │   │   │           │   │   ├── quote v1.0.47 (*)
+    │   │   │           │   │   └── unicode-ident feature "default" (*)
+    │   │   │           │   ├── syn feature "clone-impls"
+    │   │   │           │   │   └── syn v2.0.119 (*)
+    │   │   │           │   ├── syn feature "derive"
+    │   │   │           │   │   └── syn v2.0.119 (*)
+    │   │   │           │   ├── syn feature "parsing"
+    │   │   │           │   │   └── syn v2.0.119 (*)
+    │   │   │           │   ├── syn feature "printing"
+    │   │   │           │   │   └── syn v2.0.119 (*)
+    │   │   │           │   └── syn feature "proc-macro"
+    │   │   │           │       ├── syn v2.0.119 (*)
+    │   │   │           │       ├── proc-macro2 feature "proc-macro" (*)
+    │   │   │           │       └── quote feature "proc-macro" (*)
+    │   │   │           ├── syn feature "extra-traits"
+    │   │   │           │   └── syn v2.0.119 (*)
+    │   │   │           ├── syn feature "full"
+    │   │   │           │   └── syn v2.0.119 (*)
+    │   │   │           └── syn feature "visit"
+    │   │   │               └── syn v2.0.119 (*)
+    │   │   └── zeroize feature "alloc"
+    │   │       └── zeroize v1.9.2 (*)
+    │   └── zeroize feature "derive"
+    │       ├── zeroize v1.9.2 (*)
+    │       └── zeroize feature "zeroize_derive"
+    │           └── zeroize v1.9.2 (*)
+    └── zip feature "_deflate-any"
+        └── zip v9.9.0 (*)
