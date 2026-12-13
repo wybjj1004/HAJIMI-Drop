@@ -1,6 +1,6 @@
 # Stage 3 交接 · 目录监控、本地 IPC 与 CLI
 
-`stage/s3-watcher-ipc-cli` 的五个步骤已提交，阶段复验通过。代码截至 `2efe847`，交项目主会话独立验收。尚未合入 `main` 或打标签。
+`stage/s3-watcher-ipc-cli` 的五个步骤已提交，阶段主会话和项目主会话均已独立验收。项目主以合并提交 `a223042` 合入 `main`，并打上 `stage-03-done` 标签。阶段代码提交截至 `2efe847`，阶段总结提交为 `6fcbe0f`。
 
 | 步骤 | 提交 | 已验证的行为 |
 | --- | --- | --- |
@@ -21,6 +21,10 @@ Windows x64 MSVC，Rust 1.100.1。使用 `E:\hajimi-tools\rustup` 与 `E:\hajimi
 | `cargo test -p hajimi-cli --offline` | 20 项真实子进程测试通过，含在线委托、离线执行、账本故障、文件和目录撤销。 |
 | `cargo test --workspace --offline` | `2efe847` 提交后 333 项通过，0 失败、0 忽略。含三项语言目录一致性测试。 |
 | `cargo clippy --workspace --all-targets --offline -- -D warnings`、`cargo fmt --check` | 均通过。另核对中英文 130 个条目的键和占位符一致，CLI 直接引用的 45 个键均存在。 |
+
+## 项目主独立验收
+
+在与 `main` 合并结果相同的 Stage 3 提交树上重新运行 `cargo test --workspace --offline`、`cargo clippy --workspace --all-targets --offline -- -D warnings` 和 `cargo fmt --check`，均退出 0。项目主复核了工作区边界、Stage 3 计划、架构约束、CLI 冻结后执行/撤销、IPC 单次请求与禁止重放，以及阶段总结记录的接入前提和未测范围。
 
 额外使用隔离目录和真实 `hajimi-drop.exe` 验证中文带空格文件名。默认预览未创建账本，离线执行两次重命名后，按 `run_id` 逆序撤销，原名和内容均恢复。
 
