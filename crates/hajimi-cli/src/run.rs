@@ -100,12 +100,19 @@ pub fn organize(
                     Outcome::NeedsReview => "cli.needs_review",
                     Outcome::Skipped => "status.skipped",
                     Outcome::Failed => "status.failed",
+                    Outcome::Uncertain => Error::OutcomeUnknown.key(),
                 };
                 complete &= matches!(outcome, Outcome::Applied { .. });
                 println!(
                     "{}",
                     json!({"index":index,"path":path.to_str(),"outcome":outcome,"message":ui.label(key)})
                 );
+            }
+            if outcomes.contains(&Outcome::Uncertain) {
+                return Err(Failure(
+                    3,
+                    LocalizedMessage::new(Error::OutcomeUnknown.key()),
+                ));
             }
             return finish(complete);
         }

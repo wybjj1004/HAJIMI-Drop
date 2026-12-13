@@ -4,7 +4,7 @@ use crate::fs_ops::FsPlatform;
 use crate::ledger::{ActionStatus, Ledger, LedgerError, ReviewDraft, RunStatus};
 use crate::matcher::{Candidate, FileObservations, LazyFileContext};
 use crate::planner::{ExecutionPlan, PlanInput, PlanSource, Planner, SourceSnapshot, StepStatus};
-use crate::watcher::{ReadyFile, WatchEngine, WatchRouter};
+use crate::watcher::{normalize_components, ReadyFile, WatchEngine, WatchRouter};
 use crate::{
     ActionSpec, Condition, FileAttribute, LocalizedMessage, MonitorMode, Profile, TargetKind,
 };
@@ -112,11 +112,78 @@ impl SchedulerEvent {
 /// and handed to `Executor`. Risks and refusals go to review. Unmatched files are left alone.
 pub struct WatchScheduler {
     router: WatchRouter,
+    protected: Vec<Vec<String>>,
+}
+
+struct Submission<'a> {
+    folder_id: &'a str,
+    profile_id: &'a str,
+    snapshot: SourceSnapshot,
 }
 
 impl WatchScheduler {
+    /// A locally observed explicit input, independent of folder routing or pause.
+    /// Shares unattended policy, execution, review, and suppression with Auto.
+    pub fn schedule_explicit(
+        &self,
+        now_ms: i64,
+        profile_id: &str,
+        source: PlanSource,
+        mut context: ScheduleContext<'_>,
+        engine: &mut WatchEngine,
+    ) -> Result<Vec<SchedulerEvent>, SchedulerError> {
+        let item = Submission {
+            folder_id: "",
+            profile_id,
+            snapshot: source.snapshot.clone(),
+        };
+        let mut events = Vec::new();
+        let result = self.process(
+            now_ms,
+            &item,
+            Some(source),
+            &mut context,
+            &mut events,
+            &mut Some((engine, Instant::now())),
+        );
+        if !item.snapshot.is_dir
+            && (!events.is_empty()
+                || result
+                    .as_ref()
+                    .is_err_and(|e| e.message.key == "watch.execution_uncertain"))
+        {
+            engine.record_submission(
+                Path::new(&item.snapshot.path),
+                item.snapshot.size,
+                item.snapshot.mtime_nanos,
+            );
+        }
+        match result {
+            Ok(()) => Ok(events),
+            Err(mut e) => {
+                e.events = events;
+                Err(e)
+            }
+        }
+    }
+
+    /// Reserve application files, their subtrees and ancestors against whole-tree actions.
+    pub fn protect_paths(&mut self, paths: &[PathBuf]) {
+        self.protected = paths.iter().map(|p| normalize_components(p)).collect();
+    }
+
+    pub fn is_protected(&self, path: &Path) -> bool {
+        let parts = normalize_components(path);
+        self.protected
+            .iter()
+            .any(|p| parts.starts_with(p) || p.starts_with(&parts))
+    }
+
     pub fn new(router: WatchRouter) -> Self {
-        Self { router }
+        Self {
+            router,
+            protected: Vec::new(),
+        }
     }
 
     /// Drive the normal watcher-to-scheduler path while sharing the SQLite anti-retrigger
@@ -194,8 +261,6 @@ impl WatchScheduler {
         events: &mut Vec<SchedulerEvent>,
         self_move_sink: &mut Option<(&mut WatchEngine, Instant)>,
     ) -> Result<(), SchedulerError> {
-        let path = path_text(&ready.path)
-            .map_err(|message| error(SchedulerErrorKind::Planning, message))?;
         if !self.router.route(&ready.path).is_some_and(|folder| {
             folder.id == ready.folder_id
                 && folder.profile_id == ready.profile_id
@@ -208,37 +273,71 @@ impl WatchScheduler {
             return Err(error(SchedulerErrorKind::InvalidReadyFile, message));
         }
 
+        let item = Submission {
+            folder_id: &ready.folder_id,
+            profile_id: &ready.profile_id,
+            snapshot: ready_snapshot(ready).map_err(|m| error(SchedulerErrorKind::Planning, m))?,
+        };
         if ready.mode == MonitorMode::Review {
+            if self.is_protected(&ready.path) {
+                return Err(reserved());
+            }
             return queue_review(
                 context.ledger,
                 events,
-                ready,
+                &item,
                 now_ms,
                 None,
                 LocalizedMessage::new("watch.review_mode"),
             );
         }
+        self.process(now_ms, &item, None, context, events, self_move_sink)
+    }
 
+    fn process(
+        &self,
+        now_ms: i64,
+        item: &Submission<'_>,
+        observed: Option<PlanSource>,
+        context: &mut ScheduleContext<'_>,
+        events: &mut Vec<SchedulerEvent>,
+        self_move_sink: &mut Option<(&mut WatchEngine, Instant)>,
+    ) -> Result<(), SchedulerError> {
+        if self.is_protected(Path::new(&item.snapshot.path)) {
+            return Err(reserved());
+        }
         let Some(profile) = context
             .profiles
-            .get(&ready.profile_id)
-            .filter(|profile| profile.id == ready.profile_id)
+            .get(item.profile_id)
+            .filter(|p| p.id == item.profile_id)
         else {
             let mut message = LocalizedMessage::new("watch.profile_missing");
             message
                 .params
-                .insert("profile_id".into(), ready.profile_id.clone().into());
+                .insert("profile_id".into(), item.profile_id.into());
             return Err(error(SchedulerErrorKind::MissingProfile, message));
         };
-
-        let plan = match plan_input(ready, profile, now_ms)
-            .and_then(|input| discover_and_freeze(&input, context.platform))
-        {
+        let source = match observed {
+            Some(source) => Ok(source),
+            None => std::fs::symlink_metadata(&item.snapshot.path)
+                .map_err(|_| LocalizedMessage::new("watch.planning_unavailable"))
+                .and_then(|meta| {
+                    observe_source(item.snapshot.clone(), &meta, profile, now_ms, None)
+                }),
+        };
+        let planned = source.and_then(|source| {
+            let input = PlanInput {
+                profile: profile.clone(),
+                sources: vec![source],
+                existing: Vec::new(),
+            };
+            self.discover_and_freeze(&input, context.platform)
+        });
+        let plan = match planned {
             Ok(Some(plan)) => plan,
             Ok(None) => return Ok(()),
-            Err(reason) => {
-                return queue_review(context.ledger, events, ready, now_ms, None, reason);
-            }
+            Err(reason) if reason.key == "watch.reserved_path" => return Err(reserved()),
+            Err(reason) => return queue_review(context.ledger, events, item, now_ms, None, reason),
         };
 
         let selected_ids: Vec<usize> = plan
@@ -261,17 +360,32 @@ impl WatchScheduler {
             &mut *context.control,
         )
         .map_err(|e| error(SchedulerErrorKind::Execution, e.message))?;
-        let self_move_targets = report
-            .results
-            .iter()
-            .filter(|record| {
-                record.committed && !matches!(record.action, ActionSpec::Delete { .. })
-            })
-            .filter_map(|record| record.target.as_deref().map(PathBuf::from))
-            .collect::<Vec<_>>();
+        let mut self_move_targets = Vec::new();
+        for record in &report.results {
+            if !record.committed || matches!(record.action, ActionSpec::Delete { .. }) {
+                continue;
+            }
+            let Some(target) = record.target.as_deref().map(Path::new) else {
+                continue;
+            };
+            // Use only the executor's publish receipt. A post-commit directory walk
+            // could accidentally suppress unrelated new arrivals.
+            if let Some(tree) = &record.verification {
+                for (relative, entry) in &tree.entries {
+                    if !relative.as_os_str().is_empty()
+                        && entry.metadata.kind == crate::fs_ops::NodeKind::File
+                    {
+                        self_move_targets.push(target.join(relative));
+                    }
+                }
+            }
+            self_move_targets.push(target.to_owned());
+        }
         if let Some((engine, at)) = self_move_sink.as_mut() {
             for target in &self_move_targets {
-                engine.record_self_move(target, *at);
+                if self.router.route(target).is_some() {
+                    engine.record_self_move(target, *at);
+                }
             }
         }
         if !report.uncertain {
@@ -284,11 +398,12 @@ impl WatchScheduler {
                         ActionStatus::Succeeded | ActionStatus::Skipped | ActionStatus::Started
                     )
                 })
-                .count();
+                .count()
+                + report.cleanup_failures.len();
             events.push(SchedulerEvent::AutoExecuted {
-                folder_id: ready.folder_id.clone(),
-                profile_id: ready.profile_id.clone(),
-                path,
+                folder_id: item.folder_id.into(),
+                profile_id: item.profile_id.into(),
+                path: item.snapshot.path.clone(),
                 run_id: report.run_id,
                 result_count: report.results.len(),
                 failed_count,
@@ -309,14 +424,19 @@ impl WatchScheduler {
                 })
         {
             let reason = LocalizedMessage::new(reason_key);
-            queue_review(
+            let queued = queue_review(
                 context.ledger,
                 events,
-                ready,
+                item,
                 now_ms,
                 Some((report.run_id, record.chain_index, record.source.clone())),
                 reason,
-            )?;
+            );
+            // A queue write error must not downgrade an uncertain execution to
+            // a regular failure that a client could mistake for a safe retry.
+            if !report.uncertain {
+                queued?;
+            }
         }
         if report.uncertain {
             return Err(error(
@@ -331,7 +451,7 @@ impl WatchScheduler {
 fn queue_review(
     ledger: &mut Ledger,
     events: &mut Vec<SchedulerEvent>,
-    ready: &ReadyFile,
+    item: &Submission<'_>,
     now_ms: i64,
     existing_run: Option<(i64, u32, SourceSnapshot)>,
     reason: LocalizedMessage,
@@ -340,10 +460,9 @@ fn queue_review(
     let (run_id, chain_index, source) = if let Some(run) = existing_run {
         run
     } else {
-        let source = ready_snapshot(ready)
-            .map_err(|message| error(SchedulerErrorKind::Planning, message))?;
+        let source = item.snapshot.clone();
         let run_id = ledger
-            .start_run(&ready.profile_id, now_ms)
+            .start_run(item.profile_id, now_ms)
             .map_err(ledger_error)?;
         (run_id, 0, source)
     };
@@ -372,8 +491,8 @@ fn queue_review(
     };
     // The row is already durable even if the separate run summary update fails.
     events.push(SchedulerEvent::ReviewQueued {
-        folder_id: ready.folder_id.clone(),
-        profile_id: ready.profile_id.clone(),
+        folder_id: item.folder_id.into(),
+        profile_id: item.profile_id.into(),
         path: review.source.path,
         review_id,
         run_id,
@@ -402,21 +521,6 @@ fn ready_snapshot(ready: &ReadyFile) -> Result<SourceSnapshot, LocalizedMessage>
         size: ready.size,
         mtime_nanos: ready.mtime_nanos,
         is_dir: false,
-    })
-}
-
-fn plan_input(
-    ready: &ReadyFile,
-    profile: &Profile,
-    now_ms: i64,
-) -> Result<PlanInput, LocalizedMessage> {
-    let metadata = std::fs::symlink_metadata(&ready.path)
-        .map_err(|_| LocalizedMessage::new("watch.planning_unavailable"))?;
-    let source = observe_source(ready_snapshot(ready)?, &metadata, profile, now_ms, None)?;
-    Ok(PlanInput {
-        profile: profile.clone(),
-        sources: vec![source],
-        existing: Vec::new(),
     })
 }
 
@@ -527,37 +631,56 @@ fn observation_needs(
     Ok((wants_hash, wants_text, exif))
 }
 
-fn discover_and_freeze(
-    input: &PlanInput,
-    platform: &dyn FsPlatform,
-) -> Result<Option<ExecutionPlan>, LocalizedMessage> {
-    let preview = Planner::build_plan(input).map_err(|e| e.message)?;
-    if has_risk_or_nonplanned(&preview) {
-        return Err(review_reason(&preview));
-    }
-    if preview.chains.iter().all(|chain| chain.steps.is_empty()) {
-        return Ok(None);
-    }
+fn reserved() -> SchedulerError {
+    error(
+        SchedulerErrorKind::Planning,
+        LocalizedMessage::new("watch.reserved_path"),
+    )
+}
 
-    // Any occupied target requires review, even for RenameNew or Overwrite.
-    // Never replan around it. build_verified checks the observed absence again.
-    for target in preview
-        .chains
-        .iter()
-        .flat_map(|chain| &chain.steps)
-        .filter_map(|step| step.to.as_deref())
-    {
-        match platform.inspect(Path::new(target)) {
-            Ok(_) => return Err(LocalizedMessage::new("planner.review_required")),
-            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
-            Err(_) => return Err(LocalizedMessage::new("watch.namespace_unavailable")),
+impl WatchScheduler {
+    fn discover_and_freeze(
+        &self,
+        input: &PlanInput,
+        platform: &dyn FsPlatform,
+    ) -> Result<Option<ExecutionPlan>, LocalizedMessage> {
+        let preview = Planner::discover_targets(input).map_err(|e| e.message)?;
+        if preview
+            .chains
+            .iter()
+            .flat_map(|c| &c.steps)
+            .filter_map(|s| s.to.as_deref())
+            .any(|t| self.is_protected(Path::new(t)))
+        {
+            return Err(LocalizedMessage::new("watch.reserved_path"));
         }
+        if has_risk_or_nonplanned(&preview) {
+            return Err(review_reason(&preview));
+        }
+        if preview.chains.iter().all(|chain| chain.steps.is_empty()) {
+            return Ok(None);
+        }
+
+        // Any occupied target requires review, even for RenameNew or Overwrite.
+        // Never replan around it. build_verified checks the observed absence again.
+        for target in preview
+            .chains
+            .iter()
+            .flat_map(|chain| &chain.steps)
+            .filter_map(|step| step.to.as_deref())
+        {
+            match platform.inspect(Path::new(target)) {
+                Ok(_) => return Err(LocalizedMessage::new("planner.review_required")),
+                Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+                Err(_) => return Err(LocalizedMessage::new("watch.namespace_unavailable")),
+            }
+        }
+        let frozen = Planner::build_verified(input, platform).map_err(|e| e.message)?;
+        if has_risk_or_nonplanned(&frozen) {
+            return Err(review_reason(&frozen));
+        }
+        Ok(Some(frozen))
     }
-    let frozen = Planner::build_verified(input, platform).map_err(|e| e.message)?;
-    if has_risk_or_nonplanned(&frozen) {
-        return Err(review_reason(&frozen));
-    }
-    Ok(Some(frozen))
 }
 
 fn has_risk_or_nonplanned(plan: &ExecutionPlan) -> bool {

@@ -676,6 +676,7 @@ fn review_fifo_pages_duplicate_and_resolution_preserve_audit() {
     review.chain_index = 1;
     review.created_at_ms = 1;
     let second = ledger.enqueue_review(&review).unwrap();
+    assert_eq!(ledger.pending_review_count().unwrap(), 2);
     assert_eq!(ledger.pending_reviews(1, 0).unwrap()[0].id, second);
     assert_eq!(ledger.pending_reviews(1, 1).unwrap()[0].id, first);
     assert!(ledger.pending_reviews(1, 2).unwrap().is_empty());
@@ -685,6 +686,7 @@ fn review_fifo_pages_duplicate_and_resolution_preserve_audit() {
     drop(ledger);
     let ledger = Ledger::open(f.db()).unwrap();
     assert_eq!(ledger.pending_reviews(20, 0).unwrap().len(), 1);
+    assert_eq!(ledger.pending_review_count().unwrap(), 1);
     let raw = Connection::open(f.db()).unwrap();
     assert_eq!(
         raw.query_row(

@@ -706,6 +706,101 @@ fn auto_date_template_uses_the_scheduler_clock() -> Result<(), Box<dyn std::erro
 }
 
 #[test]
+fn explicit_submission_uses_own_profile_and_suppresses_output_in_watched_folder(
+) -> Result<(), Box<dyn std::error::Error>> {
+    let dir = TempDir::new("explicit")?;
+    let source = dir.path().join("input.txt");
+    let inbox = dir.path().join("inbox");
+    fs::create_dir(&inbox)?;
+    let target = inbox.join("target.txt");
+    fs::write(&source, b"sample")?;
+    let router = WatchRouter::new(vec![WatchFolder {
+        id: "watch".into(),
+        path: inbox,
+        profile_id: "other".into(),
+        mode: MonitorMode::Review,
+        recursive: false,
+    }]);
+    let mut engine = WatchEngine::with_default_probe(router.clone(), WatchConfig::default())?;
+    let mut ledger = open_ledger(&dir)?;
+    let profiles = profile(vec![ActionSpec::Move {
+        destination: target.to_string_lossy().replace('\\', "/"),
+        conflict_policy: ConflictPolicy::RenameNew,
+        on_error: OnError::Stop,
+    }]);
+    let input = hajimi_core::planner::PlanSource {
+        snapshot: hajimi_core::planner::SourceSnapshot {
+            path: source.to_string_lossy().replace('\\', "/"),
+            size: 6,
+            mtime_nanos: ready(&source, MonitorMode::Auto)?.mtime_nanos,
+            is_dir: false,
+        },
+        ..Default::default()
+    };
+    let events = WatchScheduler::new(router).schedule_explicit(
+        10,
+        "profile-inbox",
+        input,
+        ScheduleContext {
+            profiles: &profiles,
+            platform: &TestFs::default(),
+            ledger: &mut ledger,
+            control: &mut NoCancellation,
+        },
+        &mut engine,
+    )?;
+    assert_eq!(events.len(), 1);
+    assert_eq!(fs::read(&target)?, b"sample");
+    engine.push_event(&target, std::time::Instant::now());
+    assert_eq!(engine.pending_count(), 0);
+    let mut next = WatchEngine::with_default_probe(
+        WatchRouter::new(vec![WatchFolder {
+            id: "new".into(),
+            profile_id: "other".into(),
+            path: dir.path().to_owned(),
+            mode: MonitorMode::Auto,
+            recursive: true,
+        }]),
+        WatchConfig::default(),
+    )?;
+    next.inherit_suppressions(&mut engine);
+    next.push_event(&target, std::time::Instant::now());
+    assert_eq!(next.pending_count(), 0);
+    Ok(())
+}
+
+#[test]
+fn auto_cannot_publish_into_application_data() -> Result<(), Box<dyn std::error::Error>> {
+    let dir = TempDir::new("protected")?;
+    let data = dir.path().join("data");
+    fs::create_dir(&data)?;
+    let source = dir.path().join("source.txt");
+    let target = data.join("profile.json");
+    fs::write(&source, b"sample")?;
+    let mut ledger = open_ledger(&dir)?;
+    let mut scheduler = scheduler(&dir, MonitorMode::Auto);
+    scheduler.protect_paths(&[data]);
+    let result = scheduler.schedule(
+        100,
+        &[ready(&source, MonitorMode::Auto)?],
+        ScheduleContext {
+            profiles: &profile(vec![ActionSpec::Move {
+                destination: target.to_string_lossy().replace('\\', "/"),
+                conflict_policy: ConflictPolicy::RenameNew,
+                on_error: OnError::Stop,
+            }]),
+            platform: &TestFs::default(),
+            ledger: &mut ledger,
+            control: &mut NoCancellation,
+        },
+    );
+    assert!(result.is_err());
+    assert!(source.is_file() && !target.exists());
+    assert_eq!(run_and_action_counts(&dir)?, (0, 0));
+    Ok(())
+}
+
+#[test]
 fn auto_queues_an_observed_plan_conflict() -> Result<(), Box<dyn std::error::Error>> {
     let dir = TempDir::new("planned-conflict")?;
     let source = dir.path().join("source.txt");
@@ -925,5 +1020,36 @@ fn new_execution_conflict_with_on_error_skip_blocks_later_side_effects(
         .collect();
     assert!(outcomes.contains(&ActionStatus::Conflict));
     assert!(outcomes.contains(&ActionStatus::Skipped));
+    Ok(())
+}
+#[test]
+fn uncertain_execution_survives_queue_and_summary_failure() -> Result<(), Box<dyn std::error::Error>>
+{
+    let dir = TempDir::new("double-fault")?;
+    let source = dir.path().join("file.txt");
+    fs::write(&source, b"keep")?;
+    let mut ledger = open_ledger(&dir)?;
+    fail_run_summary(&dir)?;
+    rusqlite::Connection::open(dir.path().join("history.sqlite"))?.execute_batch("CREATE TRIGGER fail_review BEFORE INSERT ON review_queue BEGIN SELECT RAISE(ABORT,'failed'); END;")?;
+    let result = scheduler(&dir, MonitorMode::Auto).schedule(
+        100,
+        &[ready(&source, MonitorMode::Auto)?],
+        ScheduleContext {
+            profiles: &profile(vec![ActionSpec::Ignore {
+                on_error: OnError::Stop,
+            }]),
+            platform: &TestFs {
+                stale_first_binding: Cell::new(true),
+                ..Default::default()
+            },
+            ledger: &mut ledger,
+            control: &mut NoCancellation,
+        },
+    );
+    assert_eq!(
+        result.err().ok_or("uncertain")?.message.key,
+        "watch.execution_uncertain"
+    );
+    assert_eq!(run_and_action_counts(&dir)?, (1, 2));
     Ok(())
 }

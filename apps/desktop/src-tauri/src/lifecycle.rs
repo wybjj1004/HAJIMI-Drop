@@ -1,0 +1,223 @@
+use crate::{
+    commands::{Host, Notices},
+    i18n::Language,
+    paths::DataPaths,
+    tray,
+};
+use hajimi_ipc::{
+    windows_pipe::{Pipe, Server},
+    Rejection, Request, Response,
+};
+use std::{
+    io,
+    os::windows::io::{FromRawHandle, OwnedHandle},
+    sync::{
+        atomic::{AtomicBool, Ordering},
+        Arc, Mutex, Weak,
+    },
+    thread,
+    time::Duration,
+};
+use tauri::{AppHandle, Manager, RunEvent, WebviewUrl, WebviewWindowBuilder, WindowEvent};
+
+#[allow(unsafe_code)]
+pub fn instance(name: &str) -> io::Result<Option<OwnedHandle>> {
+    use windows_sys::Win32::{
+        Foundation::{GetLastError, ERROR_ALREADY_EXISTS},
+        System::Threading::CreateMutexW,
+    };
+    let name: Vec<_> = format!("Local\\{name}").encode_utf16().chain([0]).collect();
+    // SAFETY: the name is terminated and live. Every successful open transfers one handle.
+    unsafe {
+        let handle = CreateMutexW(std::ptr::null(), 0, name.as_ptr());
+        if handle.is_null() {
+            return Err(io::Error::last_os_error());
+        }
+        let exists = GetLastError() == ERROR_ALREADY_EXISTS;
+        let handle = OwnedHandle::from_raw_handle(handle);
+        Ok((!exists).then_some(handle))
+    }
+}
+
+pub fn open_settings(app: &AppHandle) -> tauri::Result<()> {
+    if let Some(window) = app.get_webview_window("settings") {
+        return window.set_focus();
+    }
+    let webview = app.state::<DataPaths>().webview.clone();
+    if crate::paths::entry(&webview)?.is_some_and(|m| !m.is_dir()) {
+        return Err(io::Error::from(io::ErrorKind::NotADirectory).into());
+    }
+    WebviewWindowBuilder::new(app, "settings", WebviewUrl::default())
+        .title(app.state::<Language>().current().title())
+        .data_directory(webview)
+        .disable_drag_drop_handler()
+        .build()?;
+    Ok(())
+}
+
+fn keep_running(code: Option<i32>) -> bool {
+    code.is_none()
+}
+
+#[derive(Default)]
+pub struct Watches {
+    pub paused: AtomicBool,
+    pub toggle: AtomicBool,
+}
+
+struct Services {
+    server: Server,
+    stop: Arc<AtomicBool>,
+    worker: thread::JoinHandle<()>,
+}
+
+/// Rust callers share one scheduler. The weak reference cannot keep watches or SQLite
+/// alive after shutdown. Never expose Request as a webview command.
+pub struct DesktopHost(Weak<Mutex<Host>>);
+impl DesktopHost {
+    pub fn dispatch(&self, app: &AppHandle, request: Request) -> Response {
+        let Some(shared) = self.0.upgrade() else {
+            return Response::Rejected {
+                reason: Rejection::Denied,
+            };
+        };
+        // Never leave a timed-out caller queued behind another filesystem operation.
+        let Ok(mut host) = shared.try_lock() else {
+            return Response::Rejected {
+                reason: Rejection::Busy,
+            };
+        };
+        let mut notes = Notices::default();
+        let response = host.request(request, &mut notes);
+        drop(host);
+        #[cfg(feature = "lifecycle-probe")]
+        crate::probe::record(app, &format!("reply {response:?}"));
+        notify(app, notes);
+        response
+    }
+}
+impl Services {
+    fn start(app: &AppHandle, pipe: Pipe) -> Result<Self, Box<dyn std::error::Error>> {
+        let host = Arc::new(Mutex::new(Host::open(
+            app.state::<DataPaths>().inner().clone(),
+        )?));
+        app.manage(DesktopHost(Arc::downgrade(&host)));
+        let handle = app.clone();
+        let server = pipe.serve(Duration::from_secs(5), move |request| {
+            handle.state::<DesktopHost>().dispatch(&handle, request)
+        })?;
+        let stop = Arc::new(AtomicBool::new(false));
+        let done = stop.clone();
+        let handle = app.clone();
+        let worker = thread::Builder::new().name("watch".into()).spawn(move || {
+            let watches = handle.state::<Watches>();
+            while !done.load(Ordering::Acquire) {
+                let mut notes = Notices::default();
+                if let Ok(mut host) = host.try_lock() {
+                    let paused = watches.paused.load(Ordering::Acquire)
+                        ^ watches.toggle.swap(false, Ordering::AcqRel);
+                    host.tick(paused, &mut notes);
+                    watches.paused.store(host.paused(), Ordering::Release);
+                }
+                notify(&handle, notes);
+                thread::park_timeout(Duration::from_millis(150));
+            }
+        })?;
+        Ok(Self {
+            server,
+            stop,
+            worker,
+        })
+    }
+    fn shutdown(self) -> bool {
+        self.stop.store(true, Ordering::Release);
+        self.worker.thread().unpark();
+        let server = self.server.shutdown();
+        self.worker.join().is_ok() && server.is_ok()
+    }
+}
+fn notify(app: &AppHandle, notes: Notices) {
+    if notes.reviews == 0 && notes.failures == 0 {
+        return;
+    }
+    let handle = app.clone();
+    let _ = app.run_on_main_thread(move || tray::notify(&handle, notes));
+}
+
+pub fn run(paths: DataPaths, pipe: Pipe) -> Result<(), Box<dyn std::error::Error>> {
+    let app = crate::register(tauri::Builder::default(), paths)
+        .manage(Watches::default())
+        .build(tauri::generate_context!())?;
+    let mut services = Some(Services::start(app.handle(), pipe)?);
+    let mut tray = None;
+    let result = app.run_return(move |handle, event| match event {
+        RunEvent::Ready => match tray::Tray::install(handle) {
+            Ok(icon) => {
+                tray = Some(icon);
+                #[cfg(feature = "lifecycle-probe")]
+                crate::probe::start(handle);
+            }
+            Err(err) => {
+                eprintln!("{err}");
+                handle.exit(1);
+            }
+        },
+        #[cfg(feature = "lifecycle-probe")]
+        RunEvent::WindowEvent {
+            label,
+            event: WindowEvent::Destroyed,
+            ..
+        } if label == "settings" => {
+            crate::probe::record(handle, "destroyed");
+        }
+        RunEvent::WindowEvent {
+            label,
+            event: WindowEvent::Resized(size),
+            ..
+        } if label == "settings" => {
+            // X uses Tauri's default destruction. Minimize must release the browser too.
+            if let Some(window) = handle.get_webview_window(&label) {
+                if (size.width == 0 && size.height == 0) || window.is_minimized().unwrap_or(false) {
+                    if let Err(err) = window.destroy() {
+                        eprintln!("{err}");
+                    }
+                }
+            }
+        }
+        RunEvent::ExitRequested { code, api, .. } if keep_running(code) => api.prevent_exit(),
+        RunEvent::Exit => {
+            let stopped = services.take().is_none_or(Services::shutdown);
+            let removed = tray.take().is_none_or(tray::Tray::remove);
+            #[cfg(feature = "lifecycle-probe")]
+            crate::probe::record(handle, &format!("shutdown {stopped} {removed}"));
+            if !stopped || !removed {
+                eprintln!("tray.shutdown_failed");
+            }
+        }
+        _ => {}
+    });
+    if result != 0 {
+        return Err(io::Error::other("tray.start_failed").into());
+    }
+    Ok(())
+}
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn single_instance_is_exclusive_until_release() -> std::io::Result<()> {
+        let name = format!("s403-{}", std::process::id());
+        let guard = instance(&name)?;
+        assert!(guard.is_some());
+        assert!(instance(&name)?.is_none());
+        drop(guard);
+        assert!(instance(&name)?.is_some());
+        Ok(())
+    }
+    #[test]
+    fn close_last_settings_keeps_services_but_explicit_exit_stops_them() {
+        assert!(keep_running(None));
+        assert!(!keep_running(Some(0)));
+        assert!(!keep_running(Some(1)));
+    }
+}

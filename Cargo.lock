@@ -1243,6 +1243,10 @@ dependencies = [
 name = "hajimi-desktop"
 version = "0.1.0"
 dependencies = [
+ "hajimi-core",
+ "hajimi-ipc",
+ "hajimi-platform",
+ "rusqlite",
  "serde",
  "serde_json",
  "tauri",

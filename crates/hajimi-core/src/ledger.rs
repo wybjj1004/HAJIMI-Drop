@@ -485,6 +485,13 @@ impl Ledger {
             params![item.run_id, item.chain_index, item.created_at_ms, encode(item)?])?;
         Ok(self.connection.last_insert_rowid())
     }
+    pub fn pending_review_count(&self) -> Result<u64> {
+        Ok(self.connection.query_row(
+            "SELECT count(*) FROM review_queue WHERE decision IS NULL",
+            [],
+            |row| row.get::<_, i64>(0).map(|n| n as u64),
+        )?)
+    }
     /// FIFO pending queue, bounded just like history. Decisions retain rows for audit.
     pub fn pending_reviews(&self, limit: u32, offset: u64) -> Result<Vec<ReviewItem>> {
         let offset = page(limit, offset)?;

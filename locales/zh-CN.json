@@ -58,6 +58,11 @@
     "profile_mismatch": "所选配置或 Profile 与桌面端不匹配"
   },
   "tray": {
+    "start_failed": "桌面服务启动失败。请检查本地配置、监控目录、历史账本和命名管道。",
+    "reviews": "已将 {count} 项加入待审队列。",
+    "failures": "有 {count} 项未能正常完成。请核对历史记录与实际文件。",
+    "shutdown_failed": "后台服务或托盘图标未能正常关闭。",
+    "notification_failed": "无法发送系统通知。",
     "open_settings": "打开设置",
     "show_floating": "显示悬浮目标框",
     "hide_floating": "隐藏悬浮目标框",
@@ -78,6 +83,7 @@
     "paused": "已暂停"
   },
   "watch": {
+    "reserved_path": "输入或目标涉及应用文件，已停止处理。",
     "folder_mismatch": "文件事件与当前监控目录配置不匹配：{folder_id}",
     "profile_missing": "监控目录绑定的配置未加载：{profile_id}",
     "review_mode": "监控目录处于仅审阅模式",

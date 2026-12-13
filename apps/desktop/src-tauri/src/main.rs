@@ -1,9 +1,16 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
+#[cfg(windows)]
+mod commands;
 mod i18n;
+#[cfg(windows)]
+mod lifecycle;
 pub mod paths;
+#[cfg(windows)]
+mod tray;
 
 use paths::DataPaths;
+#[cfg(not(windows))]
 use tauri::{Manager, WebviewUrl, WebviewWindowBuilder};
 
 fn register<R: tauri::Runtime>(builder: tauri::Builder<R>, paths: DataPaths) -> tauri::Builder<R> {
@@ -17,6 +24,7 @@ fn register<R: tauri::Runtime>(builder: tauri::Builder<R>, paths: DataPaths) -> 
 }
 
 #[cfg(windows)]
+#[cfg(not(feature = "lifecycle-probe"))]
 #[allow(unsafe_code)]
 fn show_error(title: &str, message: &str) {
     use windows_sys::Win32::UI::WindowsAndMessaging::{MessageBoxW, MB_ICONERROR};
@@ -33,18 +41,9 @@ fn show_error(title: &str, message: &str) {
     };
 }
 
+#[cfg(not(windows))]
 fn main() -> Result<(), Box<dyn std::error::Error>> {
-    let paths = match DataPaths::discover() {
-        Ok(paths) => paths,
-        Err(error) => {
-            #[cfg(windows)]
-            show_error(
-                i18n::ZH.text("app.name"),
-                i18n::ZH.text("app.data_unavailable"),
-            );
-            return Err(error.into());
-        }
-    };
+    let paths = DataPaths::discover()?;
     register(tauri::Builder::default(), paths)
         .setup(|app| {
             WebviewWindowBuilder::new(app, "settings", WebviewUrl::default())
@@ -56,4 +55,34 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         })
         .run(tauri::generate_context!())?;
     Ok(())
+}
+
+#[cfg(all(windows, feature = "lifecycle-probe"))]
+mod probe;
+
+#[cfg(windows)]
+fn main() -> Result<(), Box<dyn std::error::Error>> {
+    #[cfg(not(feature = "lifecycle-probe"))]
+    let (name, pipe) = (
+        "hajimi-drop".to_owned(),
+        hajimi_ipc::windows_pipe::Pipe::default(),
+    );
+    #[cfg(feature = "lifecycle-probe")]
+    let (name, pipe) = probe::endpoint()?;
+    let Some(_guard) = lifecycle::instance(&name)? else {
+        return Ok(());
+    };
+    let paths = DataPaths::discover().inspect_err(|_| {
+        #[cfg(not(feature = "lifecycle-probe"))]
+        show_error(
+            i18n::ZH.text("app.name"),
+            i18n::ZH.text("app.data_unavailable"),
+        );
+    })?;
+    #[cfg(not(feature = "lifecycle-probe"))]
+    let locale = i18n::Language::new(&paths).current();
+    lifecycle::run(paths, pipe).inspect_err(|_| {
+        #[cfg(not(feature = "lifecycle-probe"))]
+        show_error(locale.text("app.name"), locale.text("tray.start_failed"));
+    })
 }

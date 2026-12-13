@@ -109,10 +109,14 @@ pub enum Response {
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub enum Outcome {
-    Applied { run_id: i64 },
+    Applied {
+        run_id: i64,
+    },
     NeedsReview,
     Skipped,
     Failed,
+    /// An intent or filesystem change may have committed. Check history, never replay.
+    Uncertain,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]

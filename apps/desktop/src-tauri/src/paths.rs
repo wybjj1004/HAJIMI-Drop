@@ -11,13 +11,13 @@ use windows_sys::Win32::Storage::FileSystem::{
     FILE_ATTRIBUTE_REPARSE_POINT, FILE_FLAG_DELETE_ON_CLOSE,
 };
 
-#[derive(Debug, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Mode {
     Portable,
     Installed,
 }
 
-#[derive(Debug)]
+#[derive(Debug, Clone)]
 pub struct DataPaths {
     pub mode: Mode,
     pub root: PathBuf,
@@ -33,7 +33,7 @@ impl DataPaths {
         resolve(&env::current_exe()?, roaming.as_deref())
     }
 
-    fn new(mode: Mode, root: PathBuf) -> io::Result<Self> {
+    pub(crate) fn new(mode: Mode, root: PathBuf) -> io::Result<Self> {
         let webview = root.join("webview");
         if entry(&webview)?.is_some_and(|m| !m.is_dir()) {
             return Err(ErrorKind::NotADirectory.into());

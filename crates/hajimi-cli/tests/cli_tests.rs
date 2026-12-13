@@ -355,6 +355,13 @@ fn desktop_success_denial_busy_and_unknown_never_execute_locally_or_retry() {
     for (response, code, key) in [
         (
             Response::RunPaths {
+                outcomes: vec![Outcome::Uncertain],
+            },
+            3,
+            "ipc.outcome_unknown",
+        ),
+        (
+            Response::RunPaths {
                 outcomes: vec![Outcome::Applied { run_id: 42 }],
             },
             0,

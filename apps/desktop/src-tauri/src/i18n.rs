@@ -267,6 +267,9 @@ pub fn load_locale<R: Runtime>(
         return Err(SAVE_FAILED);
     }
     *current = next.clone();
+    drop(current);
+    #[cfg(windows)]
+    let _ = window.run_on_main_thread(crate::tray::refresh_tooltip);
     Ok(next)
 }
 

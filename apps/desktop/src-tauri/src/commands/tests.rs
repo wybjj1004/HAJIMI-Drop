@@ -1,0 +1,298 @@
+use super::*;
+use crate::paths::Mode;
+use hajimi_core::ledger::Ledger;
+use hajimi_ipc::{Outcome, WirePath};
+use serde_json::json;
+use std::{
+    fs,
+    os::windows::fs::OpenOptionsExt,
+    path::{Path, PathBuf},
+    thread,
+    time::Duration,
+};
+type Result<T = ()> = std::result::Result<T, Box<dyn std::error::Error>>;
+struct Fixture(PathBuf, DataPaths);
+impl Fixture {
+    fn new() -> Result<Self> {
+        let root = std::env::current_exe()?.with_file_name(format!(
+            "s403-{}-{:?}",
+            std::process::id(),
+            thread::current().id()
+        ));
+        fs::create_dir(&root)?;
+        fs::create_dir(root.join("data"))?;
+        fs::create_dir(root.join("inbox"))?;
+        let paths = DataPaths::new(Mode::Portable, root.join("data"))?;
+        let case = Self(root, paths);
+        case.profile(json!({"type":"rename","template":"sorted.txt"}))?;
+        Ok(case)
+    }
+    fn profile(&self, action: serde_json::Value) -> Result {
+        fs::write(&self.1.profile,json!({"schema_version":1,"id":"docs","name":"Docs","rules":[{"id":"r1","name":"Sort","actions":[action]}]}).to_string())?;
+        Ok(())
+    }
+    fn request(&self, paths: &[&Path]) -> Request {
+        Request::RunPaths {
+            config: WirePath::from_path(&self.1.profile),
+            profile_id: "docs".into(),
+            paths: paths.iter().map(|p| WirePath::from_path(p)).collect(),
+        }
+    }
+    fn watch(&self) -> Result {
+        fs::write(self.1.root.join("watches.json"),json!({"schema_version":1,"folders":[{"id":"watch","mode":"review","profile_id":"docs","path":self.0.join("inbox")}]}).to_string())?;
+        Ok(())
+    }
+}
+impl Drop for Fixture {
+    fn drop(&mut self) {
+        let _ = fs::remove_dir_all(&self.0);
+    }
+}
+#[test]
+fn trust_is_bound_to_local_path_id_and_snapshot() -> Result {
+    let f = Fixture::new()?;
+    let mut host = Host::open(f.1.clone())?;
+    let mut notes = Notices::default();
+    assert_eq!(
+        host.request(Request::Ping {}, &mut notes),
+        Response::Pong {}
+    );
+    let input = f.0.join("test.txt");
+    fs::write(&input, "keep")?;
+    let other = f.0.join("untrusted.json");
+    fs::copy(&f.1.profile, &other)?;
+    for (path, id) in [(&other, "docs"), (&f.1.profile, "other")] {
+        let r = Request::RunPaths {
+            config: WirePath::from_path(path),
+            profile_id: id.into(),
+            paths: vec![WirePath::from_path(&input)],
+        };
+        assert_eq!(
+            host.request(r, &mut notes),
+            Response::Rejected {
+                reason: Rejection::ProfileMismatch
+            }
+        );
+    }
+    f.profile(json!({"type":"rename","template":"new.txt"}))?;
+    assert!(matches!(
+        host.request(f.request(&[&input]), &mut notes),
+        Response::Rejected { .. }
+    ));
+    assert!(input.exists());
+    assert_eq!(
+        host.request(Request::ReloadConfig {}, &mut notes),
+        Response::Reloaded {}
+    );
+    assert!(matches!(
+        host.request(f.request(&[&input]), &mut notes),
+        Response::RunPaths { .. }
+    ));
+    assert_eq!(fs::read(f.0.join("new.txt"))?, b"keep");
+    Ok(())
+}
+#[test]
+fn mixed_inputs_preserve_order_and_durable_conflicts() -> Result {
+    let f = Fixture::new()?;
+    let bad = f.0.join("a.pdf.exe");
+    let good = f.0.join("z.txt");
+    let conflict = f.0.join("b.txt");
+    for p in [&bad, &good, &conflict] {
+        fs::write(p, "test")?;
+    }
+    let mut host = Host::open(f.1.clone())?;
+    let mut notes = Notices::default();
+    let r = host.request(
+        f.request(&[
+            &good,
+            &bad,
+            &f.0.join("missing"),
+            &conflict,
+            &f.1.profile,
+            &f.1.history,
+            &f.0,
+        ]),
+        &mut notes,
+    );
+    assert_eq!(
+        r,
+        Response::RunPaths {
+            outcomes: vec![
+                Outcome::Applied { run_id: 1 },
+                Outcome::NeedsReview,
+                Outcome::Failed,
+                Outcome::NeedsReview,
+                Outcome::Failed,
+                Outcome::Failed,
+                Outcome::Failed
+            ]
+        }
+    );
+    assert_eq!(notes.reviews, 2);
+    assert_eq!(
+        host.request(Request::GetStatus {}, &mut notes),
+        Response::Status { pending_review: 2 }
+    );
+    drop(host);
+    let ledger = Ledger::open(&f.1.history)?;
+    assert_eq!(ledger.pending_review_count()?, 2);
+    assert!(bad.exists() && conflict.exists() && !good.exists());
+    Ok(())
+}
+#[test]
+fn uncertain_commit_is_not_reported_as_success_or_replayed() -> Result {
+    let f = Fixture::new()?;
+    let input = f.0.join("input.txt");
+    fs::write(&input, "one")?;
+    let mut host = Host::open(f.1.clone())?;
+    let db = rusqlite::Connection::open(&f.1.history)?;
+    db.execute_batch(
+        "CREATE TRIGGER stop_summary BEFORE UPDATE ON runs BEGIN SELECT RAISE(ABORT,'test'); END;",
+    )?;
+    let mut notes = Notices::default();
+    assert_eq!(
+        host.request(f.request(&[&input]), &mut notes),
+        Response::RunPaths {
+            outcomes: vec![Outcome::Uncertain]
+        }
+    );
+    assert_eq!(fs::read(f.0.join("sorted.txt"))?, b"one");
+    assert_eq!(
+        db.query_row("SELECT count(*) FROM runs", [], |row| row.get::<_, i64>(0))?,
+        1
+    );
+    Ok(())
+}
+#[test]
+fn watch_pause_lock_resume_and_shared_suppression() -> Result {
+    let f = Fixture::new()?;
+    f.watch()?;
+    let target = f.0.join("inbox/sorted.txt");
+    f.profile(
+        json!({"type":"move","destination":target.to_str().ok_or("path")?.replace('\\',"/")}),
+    )?;
+    let mut host = Host::open(f.1.clone())?;
+    let mut notes = Notices::default();
+    let input = f.0.join("input.txt");
+    fs::write(&input, "one")?;
+    let r = host.request(f.request(&[&input]), &mut notes);
+    assert_eq!(
+        r,
+        Response::RunPaths {
+            outcomes: vec![Outcome::Applied { run_id: 1 }]
+        }
+    );
+    host.tick(true, &mut notes);
+    let other = f.0.join("inbox/other.txt");
+    fs::write(&other, "two")?;
+    let poll = |h: &mut Host, n: &mut Notices, paused| {
+        for _ in 0..10 {
+            thread::sleep(Duration::from_millis(110));
+            h.tick(paused, n);
+        }
+    };
+    poll(&mut host, &mut notes, true);
+    assert_eq!(notes.reviews, 0);
+    let lock = fs::OpenOptions::new()
+        .read(true)
+        .share_mode(0)
+        .open(&other)?;
+    poll(&mut host, &mut notes, false);
+    assert_eq!(notes.reviews, 0);
+    drop(lock);
+    poll(&mut host, &mut notes, false);
+    assert_eq!(notes.reviews, 1);
+    fs::write(f.0.join("inbox/live.txt"), "three")?;
+    poll(&mut host, &mut notes, false);
+    assert_eq!(notes.reviews, 2);
+    assert_eq!(notes.failures, 0);
+    Ok(())
+}
+#[test]
+fn partial_scheduler_failure_keeps_notification_and_each_failure() {
+    use hajimi_core::{
+        watcher::{ScheduleFailure, SchedulerErrorKind},
+        LocalizedMessage,
+    };
+    let failure = ScheduleFailure {
+        path: "file".into(),
+        kind: SchedulerErrorKind::Ledger,
+        message: LocalizedMessage::new("ledger.operation_failed"),
+    };
+    let mut notes = Notices::default();
+    notes.consume(Err(SchedulerError {
+        kind: failure.kind,
+        message: failure.message.clone(),
+        failures: vec![failure.clone(), failure],
+        events: vec![SchedulerEvent::ReviewQueued {
+            folder_id: "folder".into(),
+            profile_id: "docs".into(),
+            path: "other".into(),
+            review_id: 1,
+            run_id: 1,
+            reason: LocalizedMessage::new("watch.review_mode"),
+        }],
+    }));
+    assert_eq!((notes.reviews, notes.failures), (1, 2));
+}
+#[test]
+fn nested_inputs_do_not_execute_twice() -> Result {
+    let f = Fixture::new()?;
+    let mut host = Host::open(f.1.clone())?;
+    let parent = f.0.join("inbox");
+    let child = parent.join("child.txt");
+    fs::write(&child, "keep")?;
+    assert_eq!(
+        host.request(f.request(&[&child, &parent]), &mut Notices::default()),
+        Response::RunPaths {
+            outcomes: vec![Outcome::Failed, Outcome::Failed]
+        }
+    );
+    assert!(child.exists());
+    Ok(())
+}
+#[test]
+fn explicit_directory_publish_suppresses_its_watched_children() -> Result {
+    let f = Fixture::new()?;
+    f.watch()?;
+    let destination = f.0.join("inbox/published");
+    let action =
+        json!({"type":"move","destination":destination.to_str().ok_or("path")?.replace('\\',"/")});
+    let profile = json!({"schema_version":1,"id":"docs","name":"Docs","rules":[{"id":"dir","name":"Sort","target_kind":"directory","actions":[action]}]});
+    fs::write(&f.1.profile, profile.to_string())?;
+    let watch = f.1.root.join("watches.json");
+    let mut config: serde_json::Value = serde_json::from_str(&fs::read_to_string(&watch)?)?;
+    config["folders"][0]["recursive"] = json!(true);
+    fs::write(watch, config.to_string())?;
+    let input = f.0.join("dir");
+    fs::create_dir(&input)?;
+    fs::write(input.join("item.txt"), "contents")?;
+    let mut host = Host::open(f.1.clone())?;
+    assert_eq!(
+        host.request(f.request(&[&input]), &mut Notices::default()),
+        Response::RunPaths {
+            outcomes: vec![Outcome::Applied { run_id: 1 }]
+        }
+    );
+    assert_eq!(fs::read(destination.join("item.txt"))?, b"contents");
+    host.config.engine.rescan(Instant::now());
+    assert_eq!(host.config.engine.pending_count(), 0);
+    Ok(())
+}
+#[test]
+fn explicit_review_does_not_reenter_the_watcher() -> Result {
+    let f = Fixture::new()?;
+    f.watch()?;
+    let mut host = Host::open(f.1.clone())?;
+    let input = f.0.join("inbox/risk.pdf.exe");
+    fs::write(&input, "sample")?;
+    assert_eq!(
+        host.request(f.request(&[&input]), &mut Notices::default()),
+        Response::RunPaths {
+            outcomes: vec![Outcome::NeedsReview]
+        }
+    );
+    host.config.engine.push_event(input, Instant::now());
+    assert_eq!(host.config.engine.pending_count(), 0);
+    Ok(())
+}
