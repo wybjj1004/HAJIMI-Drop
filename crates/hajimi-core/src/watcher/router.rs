@@ -61,6 +61,10 @@ impl WatchRouter {
         self.entries.len()
     }
 
+    pub fn folders(&self) -> impl Iterator<Item = &WatchFolder> {
+        self.entries.iter().map(|entry| &entry.folder)
+    }
+
     /// Returns the most specific `WatchFolder` that owns `path`, or `None` if
     /// `path` is outside all watched folders (or is a watch root itself).
     pub fn route(&self, path: &Path) -> Option<&WatchFolder> {
