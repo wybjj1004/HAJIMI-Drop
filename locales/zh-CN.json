@@ -9,6 +9,17 @@
     "name": "HAJIMI-Drop",
     "tagline": "轻量、安全、规则驱动的文件自动整理工具"
   },
+  "ipc": {
+    "invalid_length": "消息正文长度必须在 1 字节到 1 MiB 之间",
+    "truncated": "消息尚未接收完整，连接已关闭",
+    "malformed": "本地消息或路径无效",
+    "busy": "桌面端正忙",
+    "server_unavailable": "桌面服务未启动",
+    "outcome_unknown": "请求可能已执行，请先检查历史记录再决定是否重试",
+    "transport": "本地通信失败",
+    "denied": "访问桌面服务被拒绝",
+    "profile_mismatch": "所选配置或 Profile 与桌面端不匹配"
+  },
   "tray": {
     "open_settings": "打开设置",
     "show_floating": "显示悬浮目标框",

@@ -5,7 +5,7 @@ resolver = "2"
 # Stage 2: crates/hajimi-platform
 # Stage 3: crates/hajimi-ipc, crates/hajimi-cli
 # Stage 4: apps/desktop/src-tauri
-members = ["crates/hajimi-core", "crates/hajimi-platform"]
+members = ["crates/hajimi-core", "crates/hajimi-platform", "crates/hajimi-ipc"]
 
 [workspace.package]
 version = "0.1.0"

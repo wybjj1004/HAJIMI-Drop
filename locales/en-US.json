@@ -9,6 +9,17 @@
     "name": "HAJIMI-Drop",
     "tagline": "Lightweight, safe, rule-based file organizer"
   },
+  "ipc": {
+    "invalid_length": "The message body must be between 1 byte and 1 MiB",
+    "truncated": "The connection closed before the full message arrived",
+    "malformed": "Invalid local message or path",
+    "busy": "The desktop app is busy",
+    "server_unavailable": "The desktop service is not running",
+    "outcome_unknown": "The request may have run. Check history before trying again",
+    "transport": "Local communication failed",
+    "denied": "Access to the desktop service was denied",
+    "profile_mismatch": "The configuration or profile does not match the desktop app"
+  },
   "tray": {
     "open_settings": "Open Settings",
     "show_floating": "Show Floating Target",
