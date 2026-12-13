@@ -10,6 +10,15 @@
     "tagline": "轻量、安全、规则驱动的文件自动整理工具",
     "data_unavailable": "无法使用数据目录。请检查程序旁的 portable.flag、data 目录及写入权限，或检查 APPDATA 设置。应用已停止启动。"
   },
+  "settings": {
+    "title": "{app} 设置",
+    "language": "界面语言",
+    "refresh": "刷新列表",
+    "hint": "将语言包（.json）放入数据目录的 locales 文件夹后，刷新列表即可选择。",
+    "refreshed": "已刷新，共 {count} 种语言。",
+    "unavailable": "无法加载语言包，请刷新列表后重试。",
+    "save_failed": "未能保存语言选择，请检查数据目录的写入权限。"
+  },
   "cli": {
     "help": "hajimi-drop [--lang zh-CN|en-US] <命令>\n\n  check --config <配置.json>                     校验配置与启用的规则\n  run --config <配置.json> [--dry-run|--apply] [--] <路径>...\n      默认只预览。仅 --apply 委托桌面端执行，未运行时在本地执行。\n      离线遇到风险、冲突或拒绝时整批停止。目录按整体处理。\n  undo --config <配置.json> <运行编号>            按条件撤销同目录 history.sqlite 中的运行\n  import-legacy <旧配置.ini> [--output <新配置.json>]\n      迁移的规则默认禁用。省略 --output 时将 JSON 写到标准输出，警告写到标准错误。\n\n退出码  0 完成  1 未完成  2 参数或配置无效  3 结果不明，请检查历史，勿自动重试。",
     "usage": "参数无效或不完整。运行 hajimi-drop --help 查看用法。",

@@ -9,9 +9,20 @@
   </head>
   <body>
     <main>
-      <img src="/src/icon.svg" width="84" height="84" alt="" />
-      <h1></h1>
-      <p></p>
+      <header>
+        <img src="/src/icon.svg" width="60" height="60" alt="" />
+        <div>
+          <h1></h1>
+          <p id="tagline"></p>
+        </div>
+      </header>
+      <label for="language"></label>
+      <div class="controls">
+        <select id="language" aria-describedby="hint" disabled></select>
+        <button type="button" disabled></button>
+      </div>
+      <p id="hint"></p>
+      <p id="status" role="status"></p>
     </main>
   </body>
 </html>

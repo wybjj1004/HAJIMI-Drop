@@ -50,7 +50,7 @@ impl DataPaths {
 }
 
 // A junction or symlink must not redirect startup writes to a different tree.
-fn entry(path: &Path) -> io::Result<Option<fs::Metadata>> {
+pub(crate) fn entry(path: &Path) -> io::Result<Option<fs::Metadata>> {
     let meta = match fs::symlink_metadata(path) {
         Ok(meta) => meta,
         Err(e) if e.kind() == ErrorKind::NotFound => return Ok(None),
