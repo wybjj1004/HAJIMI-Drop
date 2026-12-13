@@ -8,25 +8,25 @@ use std::{
     time::SystemTime,
 };
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub enum NodeKind {
     File,
     Directory,
     Unsupported,
 }
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct NodeMetadata {
     pub identity: Vec<u8>,
     pub kind: NodeKind,
     pub size: u64,
     pub modified: SystemTime,
 }
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct Entry {
     pub metadata: NodeMetadata,
     pub sha256: Option<[u8; 32]>,
 }
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct Manifest {
     pub entries: BTreeMap<PathBuf, Entry>,
 }

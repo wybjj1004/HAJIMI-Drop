@@ -1,0 +1,24 @@
+   Compiling hajimi-core v0.1.0 (D:\Program_code\cloudflare_worker\HAJIMI-Drop\crates\hajimi-core)
+    Finished `test` profile [unoptimized + debuginfo] target(s) in 2.34s
+     Running tests\ledger_tests.rs (target\debug\build\hajimi-core/ca5a7e075eadcfa3\out\ledger_tests-ca5a7e075eadcfa3.exe)
+
+running 1 test
+test held_writer_exhausts_busy_timeout_without_losing_prior_history ... FAILED
+
+failures:
+
+---- held_writer_exhausts_busy_timeout_without_losing_prior_history stdout ----
+
+thread 'held_writer_exhausts_busy_timeout_without_losing_prior_history' (44800) panicked at crates\hajimi-core\tests\ledger_tests.rs:650:5:
+assertion failed: start.elapsed() >= Duration::from_secs(1)
+note: run with `RUST_BACKTRACE=1` environment variable to display a backtrace
+
+
+failures:
+    held_writer_exhausts_busy_timeout_without_losing_prior_history
+
+test result: FAILED. 0 passed; 1 failed; 0 ignored; 0 measured; 17 filtered out; finished in 0.07s
+
+error: test failed, to rerun pass `-p hajimi-core --test ledger_tests`
+
+EXIT_CODE=101

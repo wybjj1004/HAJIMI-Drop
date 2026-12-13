@@ -1,0 +1,39 @@
+    Updating crates.io index
+     Locking 10 packages to highest compatible versions
+      Adding cc v1.14.0
+      Adding fallible-iterator v0.3.0
+      Adding fallible-streaming-iterator v0.1.9
+      Adding find-msvc-tools v0.1.18
+      Adding libsqlite3-sys v0.41.0
+      Adding pkg-config v0.3.34
+      Adding rusqlite v0.44.0
+      Adding shlex v2.0.1
+      Adding smallvec v1.16.6
+      Adding vcpkg v0.2.15
+ Downloading crates ...
+  Downloaded fallible-streaming-iterator v0.1.9
+  Downloaded fallible-iterator v0.3.0
+  Downloaded vcpkg v0.2.15
+  Downloaded libsqlite3-sys v0.41.0
+   Compiling shlex v2.0.1
+   Compiling find-msvc-tools v0.1.18
+   Compiling vcpkg v0.2.15
+   Compiling pkg-config v0.3.34
+   Compiling fallible-iterator v0.3.0
+   Compiling smallvec v1.16.6
+   Compiling fallible-streaming-iterator v0.1.9
+   Compiling bitflags v2.13.2
+   Compiling cc v1.14.0
+   Compiling libsqlite3-sys v0.41.0
+   Compiling rusqlite v0.44.0
+   Compiling hajimi-core v0.1.0 (D:\Program_code\cloudflare_worker\HAJIMI-Drop\crates\hajimi-core)
+error[E0432]: unresolved import `hajimi_core::ledger`
+ --> crates\hajimi-core\tests\ledger_tests.rs:4:5
+  |
+4 |     ledger::*,
+  |     ^^^^^^ could not find `ledger` in `hajimi_core`
+
+For more information about this error, try `rustc --explain E0432`.
+error: could not compile `hajimi-core` (test "ledger_tests") due to 1 previous error
+
+EXIT_CODE=101

@@ -1,0 +1,112 @@
+//! SQLite history only: stored observations never authorize filesystem execution or undo.
+use crate::{fs_ops::Manifest, planner::SourceSnapshot, ActionSpec, LocalizedMessage};
+use rusqlite::{params, Connection, OpenFlags, OptionalExtension, TransactionBehavior};
+use serde::{de::DeserializeOwned, Deserialize, Serialize};
+use std::{path::Path, time::Duration};
+
+pub const LEDGER_SCHEMA_VERSION: i64 = 1;
+/// Per connection; callers receive Busy instead of unbounded retries.
+pub const BUSY_TIMEOUT: Duration = Duration::from_millis(1500);
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum LedgerErrorKind { Busy, UnsupportedSchema, InvalidInput, InvalidData, NotFound, Storage }
+#[derive(Debug, Clone, PartialEq)]
+pub struct LedgerError { pub kind: LedgerErrorKind, pub message: LocalizedMessage }
+impl std::fmt::Display for LedgerError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result { f.write_str(&self.message.key) }
+}
+impl std::error::Error for LedgerError {}
+fn failure(kind: LedgerErrorKind) -> LedgerError {
+    let mut message = LocalizedMessage::new("ledger.operation_failed");
+    message.params.insert("reason".into(), serde_json::json!(match kind {
+        LedgerErrorKind::Busy => "busy", LedgerErrorKind::UnsupportedSchema => "unsupported_schema",
+        LedgerErrorKind::InvalidInput => "invalid_input", LedgerErrorKind::InvalidData => "invalid_data",
+        LedgerErrorKind::NotFound => "not_found", LedgerErrorKind::Storage => "storage",
+    }));
+    LedgerError { kind, message }
+}
+impl From<rusqlite::Error> for LedgerError {
+    fn from(error: rusqlite::Error) -> Self {
+        use rusqlite::ErrorCode;
+        failure(match error.sqlite_error_code() {
+            Some(ErrorCode::DatabaseBusy | ErrorCode::DatabaseLocked) => LedgerErrorKind::Busy,
+            Some(ErrorCode::DatabaseCorrupt | ErrorCode::NotADatabase) => LedgerErrorKind::InvalidData,
+            _ => LedgerErrorKind::Storage,
+        })
+    }
+}
+type Result<T> = std::result::Result<T, LedgerError>;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum RunStatus { Running, Completed, Failed, Cancelled }
+#[derive(Debug, Clone, PartialEq)]
+pub struct Run {
+    pub id: i64, pub profile_id: String, pub started_at_ms: i64,
+    pub finished_at_ms: Option<i64>, pub status: RunStatus, pub message: Option<LocalizedMessage>,
+}
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ActionStatus { Started, Succeeded, Failed, Skipped, Stale, Conflict, Cancelled }
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum RecordPhase { Execution, Undo }
+/// An append-only event for one plan step. `source` is the actual step input,
+/// not necessarily the original chain source; indices refer to the frozen plan.
+/// `verification` is the observed committed target manifest, not a size/mtime guess.
+/// None means no verification material: consumers MUST refuse conditional undo.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ActionRecordDraft {
+    pub run_id: i64, pub chain_index: u32, pub step_index: u32, pub rule_id: String,
+    pub action: ActionSpec, pub source: SourceSnapshot, pub target: Option<String>,
+    pub verification: Option<Manifest>, pub status: ActionStatus, pub phase: RecordPhase,
+    /// Target may be published even when status is Failed (e.g. source removal failed).
+    pub committed: bool, pub message: LocalizedMessage, pub recorded_at_ms: i64,
+    /// Link to a prior event in the SAME run (e.g. intent -> outcome, execution -> undo).
+    pub related_record_id: Option<i64>,
+}
+#[derive(Debug, Clone, PartialEq)]
+pub struct ActionRecord { pub id: i64, pub data: ActionRecordDraft }
+/// Paths/rule IDs are exact, caller-normalized identities; no OS canonicalization here.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct AntiRetriggerDraft { pub path: String, pub rule_id: String, pub expires_at_ms: i64 }
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ReviewDraft {
+    pub run_id: i64, pub chain_index: u32, pub source: SourceSnapshot,
+    pub reason: LocalizedMessage, pub created_at_ms: i64,
+}
+#[derive(Debug, Clone, PartialEq)]
+pub struct ReviewItem { pub id: i64, pub data: ReviewDraft }
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ReviewDecision { Approved, Rejected }
+/// Literal case-sensitive source-basename substring, exact rule/run, time [from,to).
+/// Newest (recorded_at_ms,id) first; OFFSET pages are stable only without new inserts.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct HistoryQuery {
+    pub filename_contains: Option<String>, pub rule_id: Option<String>, pub run_id: Option<i64>,
+    pub from_ms: Option<i64>, pub to_ms: Option<i64>, pub limit: u32, pub offset: u64,
+}
+impl Default for HistoryQuery {
+    fn default() -> Self { Self { filename_contains: None, rule_id: None, run_id: None, from_ms: None, to_ms: None, limit: 50, offset: 0 } }
+}
+/// One synchronous connection per worker. Never share a transaction across filesystem I/O.
+pub struct Ledger { connection: Connection }
+impl Ledger {
+    pub fn open(path: impl AsRef<Path>) -> Result<Self> {
+        let connection = Connection::open(path)?;
+        Ok(Self { connection })
+    }
+    pub fn start_run(&mut self, _: &str, _: i64) -> Result<i64> { Err(failure(LedgerErrorKind::Storage)) }
+    pub fn finish_run(&mut self, _: i64, _: i64, _: RunStatus, _: LocalizedMessage) -> Result<()> { Err(failure(LedgerErrorKind::Storage)) }
+    pub fn run(&self, _: i64) -> Result<Option<Run>> { Ok(None) }
+    pub fn record_action(&mut self, _: &ActionRecordDraft, _: Option<&AntiRetriggerDraft>) -> Result<i64> { Err(failure(LedgerErrorKind::Storage)) }
+    pub fn action(&self, _: i64) -> Result<Option<ActionRecord>> { Ok(None) }
+    pub fn history(&self, _: &HistoryQuery) -> Result<Vec<ActionRecord>> { Ok(vec![]) }
+    pub fn is_suppressed(&self, _: &str, _: &str, _: i64) -> Result<bool> { Ok(false) }
+    pub fn enqueue_review(&mut self, _: &ReviewDraft) -> Result<i64> { Err(failure(LedgerErrorKind::Storage)) }
+    pub fn pending_reviews(&self, _: u32, _: u64) -> Result<Vec<ReviewItem>> { Ok(vec![]) }
+    pub fn resolve_review(&mut self, _: i64, _: ReviewDecision) -> Result<()> { Err(failure(LedgerErrorKind::Storage)) }
+}

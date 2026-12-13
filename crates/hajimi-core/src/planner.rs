@@ -5,7 +5,7 @@ use crate::{
 };
 use chrono::NaiveDateTime;
 
-#[derive(Debug, Clone, Default, PartialEq, Eq)]
+#[derive(Debug, Clone, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct SourceSnapshot {
     pub path: String,
     pub size: u64,

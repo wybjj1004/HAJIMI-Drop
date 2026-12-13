@@ -4,6 +4,7 @@ pub mod archive;
 pub mod error;
 pub mod fs_ops;
 pub mod i18n;
+pub mod ledger;
 pub mod legacy_import;
 pub mod legacy_template;
 pub mod matcher;

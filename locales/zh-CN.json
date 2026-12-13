@@ -102,6 +102,10 @@
   "fs": {
     "operation_failed": "文件操作失败：{reason}；目标已提交：{committed}"
   },
+  "ledger": {
+    "operation_failed": "账本操作失败：{reason}",
+    "schema_unsupported": "不支持账本版本 {actual}；支持版本：{expected}"
+  },
   "undo": {
     "not_supported": "该动作不支持应用内撤销",
     "source_occupied": "原路径已被占用，已跳过撤销",

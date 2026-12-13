@@ -1,0 +1,32 @@
+rusqlite v0.44.0
+├── bitflags feature "default"
+│   └── bitflags v2.13.2
+├── fallible-iterator feature "default"
+│   ├── fallible-iterator v0.3.0
+│   └── fallible-iterator feature "alloc"
+│       └── fallible-iterator v0.3.0
+├── fallible-streaming-iterator feature "default"
+│   └── fallible-streaming-iterator v0.1.9
+├── libsqlite3-sys feature "default"
+│   ├── libsqlite3-sys v0.41.0
+│   │   [build-dependencies]
+│   │   ├── cc feature "default"
+│   │   │   └── cc v1.14.0
+│   │   │       ├── find-msvc-tools feature "default"
+│   │   │       │   └── find-msvc-tools v0.1.18
+│   │   │       └── shlex feature "default"
+│   │   │           ├── shlex v2.0.1
+│   │   │           └── shlex feature "std"
+│   │   │               └── shlex v2.0.1
+│   │   ├── pkg-config feature "default"
+│   │   │   └── pkg-config v0.3.34
+│   │   └── vcpkg feature "default"
+│   │       └── vcpkg v0.2.15
+│   └── libsqlite3-sys feature "min_sqlite_version_3_45_3"
+│       ├── libsqlite3-sys v0.41.0 (*)
+│       ├── libsqlite3-sys feature "pkg-config"
+│       │   └── libsqlite3-sys v0.41.0 (*)
+│       └── libsqlite3-sys feature "vcpkg"
+│           └── libsqlite3-sys v0.41.0 (*)
+└── smallvec feature "default"
+    └── smallvec v1.16.6

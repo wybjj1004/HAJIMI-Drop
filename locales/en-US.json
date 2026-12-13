@@ -102,6 +102,10 @@
   "fs": {
     "operation_failed": "File operation failed: {reason}; target committed: {committed}"
   },
+  "ledger": {
+    "operation_failed": "Ledger operation failed: {reason}",
+    "schema_unsupported": "Unsupported ledger schema {actual}; supported version: {expected}"
+  },
   "undo": {
     "not_supported": "This action does not support in-app undo",
     "source_occupied": "Original path is occupied; undo skipped",
