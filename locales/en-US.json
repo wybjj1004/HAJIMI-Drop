@@ -7,7 +7,8 @@
   },
   "app": {
     "name": "HAJIMI-Drop",
-    "tagline": "Lightweight, safe, rule-based file organizer"
+    "tagline": "Lightweight, safe, rule-based file organizer",
+    "data_unavailable": "Cannot use the data directory. Check portable.flag, the data folder and write permissions beside the executable, or check APPDATA. Startup has stopped."
   },
   "cli": {
     "help": "hajimi-drop [--lang zh-CN|en-US] <command>\n\n  check --config <profile.json>                    Validate the profile and enabled rules\n  run --config <profile.json> [--dry-run|--apply] [--] <path>...\n      Defaults to a preview. Only --apply requests execution from the desktop app.\n      When offline, runs locally and blocks the batch on risk, conflict or refusal.\n      Directories are handled as a whole.\n  undo --config <profile.json> <run-id>            Conditionally undo a run in the adjacent history.sqlite\n  import-legacy <legacy.ini> [--output <new.json>]\n      Imported rules are disabled. Without --output, JSON goes to stdout and warnings to stderr.\n\nExit codes  0 complete  1 incomplete  2 invalid arguments or profile  3 outcome unknown, check history before retrying.",
