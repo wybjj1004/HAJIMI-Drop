@@ -1,0 +1,608 @@
+#![cfg(windows)]
+#![allow(clippy::unwrap_used)]
+
+use hajimi_core::{
+    ledger::{HistoryQuery, Ledger, RunStatus},
+    Profile,
+};
+use hajimi_ipc::{windows_pipe::Pipe, Outcome, Rejection, Request, Response, WirePath};
+use serde_json::{json, Value};
+use std::{
+    ffi::OsString,
+    fs,
+    io::{BufRead, BufReader},
+    os::windows::{ffi::OsStringExt, fs::OpenOptionsExt},
+    path::PathBuf,
+    process::{Command, Output, Stdio},
+    sync::mpsc,
+    time::{Duration, SystemTime, UNIX_EPOCH},
+};
+
+struct Case {
+    root: PathBuf,
+    pipe: String,
+}
+
+impl Case {
+    fn new() -> Self {
+        let pipe = format!(
+            "hajimi-cli-test-{}-{}",
+            std::process::id(),
+            SystemTime::now()
+                .duration_since(UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        );
+        let root = std::path::absolute(
+            PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+                .join("../../target")
+                .join(&pipe),
+        )
+        .unwrap();
+        fs::create_dir(&root).unwrap();
+        let case = Self { root, pipe };
+        case.write("in.txt", "sample");
+        case.profile(json!({"type":"rename","template":"sorted.txt"}));
+        case
+    }
+    fn write(&self, name: &str, contents: &str) {
+        fs::write(self.root.join(name), contents).unwrap();
+    }
+    fn profile(&self, action: Value) {
+        self.write("p.json", &json!({"schema_version":1,"id":"docs","name":"Docs","rules":[{"id":"r1","name":"Sort","actions":[action]}]}).to_string());
+    }
+    fn command(&self, args: &[&str]) -> Command {
+        let mut cmd = Command::new(env!("CARGO_BIN_EXE_hajimi-drop"));
+        cmd.current_dir(&self.root)
+            .env("HAJIMI_DROP_PIPE", &self.pipe)
+            .args(args);
+        cmd
+    }
+    fn invoke(&self, args: &[&str], code: i32) -> String {
+        output(self.command(args).output().unwrap(), code)
+    }
+    fn apply(&self, code: i32) -> String {
+        self.invoke(&["run", "--config", "p.json", "--apply", "in.txt"], code)
+    }
+    fn ledger(&self) -> PathBuf {
+        self.root.join("history.sqlite")
+    }
+    fn untouched(&self) {
+        assert_eq!(fs::read(self.root.join("in.txt")).unwrap(), b"sample");
+        assert!(!self.root.join("sorted.txt").exists());
+        assert!(!self.ledger().exists());
+    }
+    fn pipe(&self) -> Pipe {
+        Pipe::named(&self.pipe).unwrap()
+    }
+}
+impl Drop for Case {
+    fn drop(&mut self) {
+        let _ = fs::remove_dir_all(&self.root);
+    }
+}
+fn output(o: Output, code: i32) -> String {
+    let text = String::from_utf8([o.stdout, o.stderr].concat()).unwrap();
+    assert_eq!(o.status.code(), Some(code), "{text}");
+    text
+}
+fn contains(text: &str, fields: &[&str]) {
+    for field in fields {
+        assert!(text.contains(field), "missing {field} in {text}");
+    }
+}
+
+#[test]
+fn localized_help_and_ambiguous_flags_never_apply() {
+    let c = Case::new();
+    contains(
+        &c.invoke(&["--help"], 0),
+        &["预览", "--apply", "undo", "import-legacy"],
+    );
+    contains(
+        &c.invoke(&["--lang", "en-US", "--help"], 0),
+        &["preview", "check", "--config"],
+    );
+    for flag in ["--dry-run", "--aply", "--apply"] {
+        contains(
+            &c.invoke(&["run", "--config", "p.json", "--apply", flag, "in.txt"], 2),
+            &["cli.usage", "--help"],
+        );
+    }
+    c.untouched();
+}
+
+#[test]
+fn check_compiles_rules_and_templates_before_any_run() {
+    let c = Case::new();
+    let args = ["check", "--config", "p.json"];
+    contains(&c.invoke(&args, 0), &["cli.valid", "docs"]);
+    c.write("p.json", r#"{"schema_version":2,"id":"p","name":"P"}"#);
+    contains(&c.invoke(&args, 2), &["profile.schema_version_unsupported"]);
+    c.write("p.json",r#"{"schema_version":1,"id":"p","name":"P","rules":[{"id":"r","name":"R","conditions":[{"type":"name_regex","pattern":"["}],"actions":[{"type":"ignore"}]}]}"#);
+    contains(
+        &c.invoke(&args, 2),
+        &["evaluator.rule_invalid", "matcher.regex_invalid"],
+    );
+    c.profile(json!({"type":"script","command":"private-value"}));
+    let error = c.invoke(&args, 2);
+    contains(&error, &["action.unsupported"]);
+    assert!(!error.contains("private-value"));
+    c.profile(json!({"type":"rename","template":"{typo}"}));
+    contains(&c.invoke(&args, 2), &["template.placeholder_unknown"]);
+    c.profile(json!({"type":"move","destination":"relative.txt"}));
+    contains(&c.invoke(&args, 2), &["template.path_invalid"]);
+    c.untouched();
+}
+
+#[test]
+fn default_preview_includes_observations_match_steps_and_no_writes_or_ipc() {
+    let c = Case::new();
+    let (tx, rx) = mpsc::channel();
+    let _server = c
+        .pipe()
+        .serve(Duration::from_secs(5), move |r| {
+            let _ = tx.send(r);
+            Response::Pong {}
+        })
+        .unwrap();
+    c.write("p.json",r#"{"schema_version":1,"id":"docs","name":"Docs","rules":[{"id":"r1","name":"Sort","conditions":[{"type":"text_contains","value":"sample"}],"actions":[{"type":"rename","template":"{name}-one.txt"},{"type":"rename","template":"{name}-two.txt"}]}]}"#);
+    let out = c.invoke(&["run", "--config", "p.json", "in.txt"], 0);
+    contains(
+        &out,
+        &[
+            "cli.preview",
+            "in.txt",
+            "size",
+            "6",
+            "mtime_nanos",
+            "r1",
+            "evaluator.all_matched",
+            "in-one.txt",
+            "in-one-two.txt",
+            "conflict",
+            "risks",
+            "default_selected",
+            "action.rename",
+        ],
+    );
+    assert!(rx.try_recv().is_err());
+    assert_eq!(fs::read_dir(&c.root).unwrap().count(), 2);
+    c.untouched();
+}
+
+#[test]
+fn offline_apply_writes_wal_and_undo_survives_restart_but_refuses_edits() {
+    let c = Case::new();
+    contains(&c.apply(0), &["run_id", "succeeded", "committed"]);
+    assert!(!c.root.join("in.txt").exists());
+    assert_eq!(fs::read(c.root.join("sorted.txt")).unwrap(), b"sample");
+    let db = rusqlite::Connection::open(c.ledger()).unwrap();
+    assert_eq!(
+        db.query_row("PRAGMA journal_mode", [], |row| row.get::<_, String>(0))
+            .unwrap(),
+        "wal"
+    );
+    let ledger = Ledger::open(c.ledger()).unwrap();
+    assert_eq!(ledger.run(1).unwrap().unwrap().status, RunStatus::Completed);
+    let records = ledger.history(&HistoryQuery::default()).unwrap();
+    assert_eq!(records.len(), 2);
+    assert!(records
+        .iter()
+        .any(|r| r.data.committed && r.data.verification.is_some()));
+    contains(
+        &c.invoke(&["undo", "--config", "p.json", "1"], 0),
+        &["undo.succeeded"],
+    );
+    assert_eq!(fs::read(c.root.join("in.txt")).unwrap(), b"sample");
+    assert!(!c.root.join("sorted.txt").exists());
+    c.apply(0);
+    c.write("sorted.txt", "edited by user");
+    contains(
+        &c.invoke(&["undo", "--config", "p.json", "2"], 1),
+        &["undo.target_modified"],
+    );
+    assert_eq!(
+        fs::read(c.root.join("sorted.txt")).unwrap(),
+        b"edited by user"
+    );
+    assert!(!c.root.join("in.txt").exists());
+}
+
+#[test]
+fn dangerous_rejected_and_conflicting_chains_cannot_be_approved_by_apply() {
+    let c = Case::new();
+    c.write("bill.pdf.exe", "sample");
+    contains(
+        &c.invoke(&["run", "--apply", "--config", "p.json", "bill.pdf.exe"], 1),
+        &["risk.deceptive_executable"],
+    );
+    c.profile(json!({"type":"delete","permanent":true}));
+    contains(&c.apply(1), &["risk.permanent_delete"]);
+    c.profile(json!({"type":"rename","template":"in.txt"}));
+    contains(&c.apply(1), &["source_target_overlap"]);
+    c.untouched();
+    c.write("sorted.txt", "mine");
+    for policy in ["rename_new", "skip", "overwrite", "trash_existing"] {
+        c.profile(json!({"type":"rename","template":"sorted.txt","conflict_policy":policy}));
+        let preview = c.invoke(&["run", "--config", "p.json", "in.txt"], 0);
+        contains(&preview, &[policy, "planner.review_required"]);
+        if policy == "rename_new" {
+            contains(&preview, &["sorted (1).txt"]);
+        }
+        contains(&c.apply(1), &["planner.review_required"]);
+        assert_eq!(fs::read(c.root.join("sorted.txt")).unwrap(), b"mine");
+        assert_eq!(fs::read(c.root.join("in.txt")).unwrap(), b"sample");
+        assert!(!c.root.join("sorted (1).txt").exists());
+        assert!(!c.ledger().exists());
+    }
+}
+
+#[test]
+fn mixed_inputs_are_planned_together_and_intra_batch_conflict_blocks_apply() {
+    let c = Case::new();
+    c.write("second.txt", "second");
+    let text = c.invoke(
+        &[
+            "run",
+            "--config",
+            "p.json",
+            "--apply",
+            "in.txt",
+            "second.txt",
+        ],
+        1,
+    );
+    contains(
+        &text,
+        &[
+            "in.txt",
+            "second.txt",
+            "within_plan",
+            "planner.review_required",
+        ],
+    );
+    c.untouched();
+}
+
+#[test]
+fn uncertain_ledger_summary_is_not_reported_as_success_or_replayed() {
+    let c = Case::new();
+    drop(Ledger::open(c.ledger()).unwrap());
+    let db = rusqlite::Connection::open(c.ledger()).unwrap();
+    db.execute_batch(
+        "CREATE TRIGGER stop_finish BEFORE UPDATE ON runs BEGIN SELECT RAISE(ABORT,'stop'); END;",
+    )
+    .unwrap();
+    let out = c.apply(3);
+    contains(&out, &["cli.uncertain", "run_id", "\"uncertain\":true"]);
+    assert!(!out.contains("status.success"));
+    assert!(c.root.join("sorted.txt").exists());
+    assert_eq!(
+        db.query_row("SELECT count(*) FROM runs", [], |row| row.get::<_, i64>(0))
+            .unwrap(),
+        1
+    );
+}
+
+#[test]
+fn offline_non_unicode_path_cannot_hit_replacement_character_file() {
+    let c = Case::new();
+    c.write("\u{fffd}", "mine");
+    let out = c
+        .command(&["run", "--apply", "--config", "p.json"])
+        .arg(OsString::from_wide(&[0xd800]))
+        .output()
+        .unwrap();
+    contains(&output(out, 2), &["cli.path_encoding"]);
+    assert_eq!(fs::read(c.root.join("\u{fffd}")).unwrap(), b"mine");
+    c.untouched();
+}
+
+#[test]
+fn online_delegation_preserves_native_units_and_reports_each_outcome() {
+    let c = Case::new();
+    let (tx, rx) = mpsc::channel();
+    let _server = c
+        .pipe()
+        .serve(Duration::from_secs(5), move |r| {
+            let _ = tx.send(r);
+            Response::RunPaths {
+                outcomes: vec![
+                    Outcome::Applied { run_id: 71 },
+                    Outcome::NeedsReview,
+                    Outcome::Skipped,
+                    Outcome::Failed,
+                ],
+            }
+        })
+        .unwrap();
+    let native = c.root.join(OsString::from_wide(&[0xd800]));
+    let out = c
+        .command(&[
+            "run", "--config", "p.json", "--apply", "in.txt", "目录 x", "third",
+        ])
+        .arg(&native)
+        .output()
+        .unwrap();
+    contains(
+        &output(out, 1),
+        &["71", "cli.needs_review", "status.skipped", "status.failed"],
+    );
+    assert_eq!(
+        rx.try_recv().unwrap(),
+        Request::RunPaths {
+            config: WirePath::from_path(&c.root.join("p.json")),
+            profile_id: "docs".into(),
+            paths: [
+                c.root.join("in.txt"),
+                c.root.join("目录 x"),
+                c.root.join("third"),
+                native
+            ]
+            .iter()
+            .map(|p| WirePath::from_path(p))
+            .collect()
+        }
+    );
+    assert!(rx.try_recv().is_err());
+    c.untouched();
+}
+
+#[test]
+fn desktop_success_denial_busy_and_unknown_never_execute_locally_or_retry() {
+    let c = Case::new();
+    for (response, code, key) in [
+        (
+            Response::RunPaths {
+                outcomes: vec![Outcome::Applied { run_id: 42 }],
+            },
+            0,
+            "42",
+        ),
+        (
+            Response::Rejected {
+                reason: Rejection::Denied,
+            },
+            1,
+            "ipc.denied",
+        ),
+        (
+            Response::Rejected {
+                reason: Rejection::Busy,
+            },
+            1,
+            "ipc.busy",
+        ),
+        (
+            Response::Rejected {
+                reason: Rejection::ProfileMismatch,
+            },
+            1,
+            "ipc.profile_mismatch",
+        ),
+        (Response::Pong {}, 3, "ipc.outcome_unknown"),
+        (
+            Response::RunPaths { outcomes: vec![] },
+            3,
+            "ipc.outcome_unknown",
+        ),
+    ] {
+        let (tx, rx) = mpsc::channel();
+        let server = c
+            .pipe()
+            .serve(Duration::from_secs(5), move |r| {
+                let _ = tx.send(r);
+                response.clone()
+            })
+            .unwrap();
+        contains(&c.apply(code), &[key]);
+        server.shutdown().unwrap();
+        assert_eq!(rx.try_iter().count(), 1);
+        c.untouched();
+    }
+}
+
+#[test]
+fn saturated_pipe_does_not_fall_back() {
+    let c = Case::new();
+    let pipe = c.pipe();
+    let _server = pipe
+        .serve(Duration::from_secs(30), |_| Response::Pong {})
+        .unwrap();
+    let _peers: Vec<_> = (0..4)
+        .map(|_| {
+            fs::OpenOptions::new()
+                .read(true)
+                .write(true)
+                .open(pipe.name())
+                .unwrap()
+        })
+        .collect();
+    contains(&c.apply(1), &["ipc.busy"]);
+    c.untouched();
+}
+
+#[test]
+fn migration_keeps_disabled_profile_separate_from_warnings_and_never_overwrites() {
+    let c = Case::new();
+    c.write("legacy.ini","[Docs]\nRules=*.txt\nAction=Move\nDestination=C:\\Archive\n[Unsafe]\nRules=*.cmd\nAction=Delete");
+    let out = c
+        .command(&["import-legacy", "legacy.ini"])
+        .output()
+        .unwrap();
+    assert!(out.status.success());
+    contains(
+        &String::from_utf8(out.stderr).unwrap(),
+        &[
+            "legacy_import.review_required",
+            "unsafe_unknown_or_incomplete_action",
+            "entry_index",
+        ],
+    );
+    let profile = Profile::from_json(&String::from_utf8(out.stdout).unwrap()).unwrap();
+    assert_eq!(profile.rules.len(), 2);
+    assert!(profile
+        .rules
+        .iter()
+        .all(|r| !r.enabled && !r.continue_matching));
+    let args = ["import-legacy", "legacy.ini", "--output", "converted.json"];
+    c.invoke(&args, 0);
+    c.write("converted.json", "mine");
+    c.invoke(&args, 1);
+    assert_eq!(fs::read(c.root.join("converted.json")).unwrap(), b"mine");
+    c.untouched();
+}
+
+#[test]
+fn locked_source_reports_engine_failure_and_committed_state() {
+    let c = Case::new();
+    let _locked = fs::OpenOptions::new()
+        .read(true)
+        .share_mode(1)
+        .open(c.root.join("in.txt"))
+        .unwrap();
+    let text = c.apply(1);
+    contains(
+        &text,
+        &["\"committed\":false", "operation_failed", "status.failed"],
+    );
+    assert_eq!(fs::read(c.root.join("in.txt")).unwrap(), b"sample");
+    assert!(!c.root.join("sorted.txt").exists());
+    assert_eq!(
+        Ledger::open(c.ledger())
+            .unwrap()
+            .run(1)
+            .unwrap()
+            .unwrap()
+            .status,
+        RunStatus::Failed
+    );
+}
+
+#[test]
+fn reserved_history_files_cannot_be_outputs_even_before_db_exists() {
+    let c = Case::new();
+    for name in [
+        "history.sqlite",
+        "HISTORY.SQLITE-wal",
+        "history.sqlite-shm",
+        "history.sqlite-journal",
+    ] {
+        c.profile(json!({"type":"rename","template":name}));
+        contains(&c.apply(1), &["cli.reserved_path"]);
+        c.untouched();
+    }
+}
+
+#[test]
+fn partial_match_is_reported_and_directory_is_never_implicitly_expanded() {
+    let c = Case::new();
+    fs::create_dir(c.root.join("folder")).unwrap();
+    c.write("folder/child.txt", "keep");
+    let text = c.invoke(
+        &["run", "--config", "p.json", "--apply", "in.txt", "folder"],
+        1,
+    );
+    contains(&text, &["cli.no_match", "folder", "succeeded"]);
+    assert_eq!(fs::read(c.root.join("sorted.txt")).unwrap(), b"sample");
+    assert_eq!(fs::read(c.root.join("folder/child.txt")).unwrap(), b"keep");
+}
+
+#[test]
+fn undo_rejects_another_profiles_run_in_the_shared_directory() {
+    let c = Case::new();
+    c.apply(0);
+    c.write(
+        "other.json",
+        r#"{"schema_version":1,"id":"other","name":"Other"}"#,
+    );
+    contains(
+        &c.invoke(&["undo", "--config", "other.json", "1"], 1),
+        &["cli.run_mismatch"],
+    );
+    assert_eq!(fs::read(c.root.join("sorted.txt")).unwrap(), b"sample");
+    assert!(!c.root.join("in.txt").exists());
+}
+
+#[test]
+fn directory_rules_have_real_verified_targets_and_can_be_undone() {
+    let c = Case::new();
+    fs::create_dir(c.root.join("folder")).unwrap();
+    c.write("folder/child.txt", "keep");
+    c.write("p.json",r#"{"schema_version":1,"id":"docs","name":"Docs","rules":[{"id":"r1","name":"Sort","target_kind":"directory","actions":[{"type":"rename","template":"sorted"}]}]}"#);
+    let text = c.invoke(&["run", "--config", "p.json", "--dry-run", "folder"], 0);
+    contains(&text, &["cli.planned", "/sorted", "\"is_dir\":true"]);
+    assert!(!c.ledger().exists());
+    c.invoke(&["run", "--config", "p.json", "--apply", "folder"], 0);
+    assert_eq!(fs::read(c.root.join("sorted/child.txt")).unwrap(), b"keep");
+    c.invoke(&["undo", "--config", "p.json", "1"], 0);
+    assert_eq!(fs::read(c.root.join("folder/child.txt")).unwrap(), b"keep");
+}
+
+#[test]
+fn new_conflict_after_freeze_stops_even_a_skip_chain() {
+    let c = Case::new();
+    c.write("p.json",r#"{"schema_version":1,"id":"docs","name":"Docs","rules":[{"id":"r1","name":"Sort","actions":[{"type":"rename","template":"sorted.txt","on_error":"skip"},{"type":"rename","template":"later.txt"}]}]}"#);
+    // Hold the ledger writer so the execution cannot start before the target appears.
+    drop(Ledger::open(c.ledger()).unwrap());
+    let db = rusqlite::Connection::open(c.ledger()).unwrap();
+    db.execute_batch("BEGIN IMMEDIATE").unwrap();
+    let mut child = c
+        .command(&["run", "--apply", "--config", "p.json", "in.txt"])
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap();
+    let mut reader = BufReader::new(child.stdout.take().unwrap());
+    let mut line = String::new();
+    reader.read_line(&mut line).unwrap();
+    c.write("sorted.txt", "foreign");
+    db.execute_batch("COMMIT").unwrap();
+    let result = child.wait_with_output().unwrap();
+    let results = reader
+        .lines()
+        .collect::<std::io::Result<Vec<_>>>()
+        .unwrap()
+        .join("\n");
+    contains(&line, &["cli.offline", "later.txt"]);
+    contains(&output(result, 1), &["cli.incomplete"]);
+    contains(&results, &["status.conflict", "status.skipped"]);
+    assert_eq!(fs::read(c.root.join("sorted.txt")).unwrap(), b"foreign");
+    assert!(!c.root.join("later.txt").exists());
+    assert_eq!(fs::read(c.root.join("in.txt")).unwrap(), b"sample");
+}
+
+#[test]
+fn missing_target_parent_still_explains_the_unexecutable_plan() {
+    let c = Case::new();
+    c.profile(json!({"type":"copy","destination":c.root.join("absent/out.txt")}));
+    let out = c.invoke(&["run", "--config", "p.json", "in.txt"], 1);
+    contains(
+        &out,
+        &[
+            "action.copy",
+            "absent/out.txt",
+            "planner.rejected",
+            "ancestor_authority",
+        ],
+    );
+    assert!(!c.root.join("absent").exists());
+    c.untouched();
+}
+
+#[test]
+fn locale_extensions_fall_back_and_invalid_profile_errors_identify_the_file() {
+    let c = Case::new();
+    fs::create_dir(c.root.join("locales")).unwrap();
+    c.write("locales/custom.json",r#"{"_meta":{"code":"test","name":"Test","native_name":"Test"},"cli":{"valid":"custom-ok"}}"#);
+    contains(
+        &c.invoke(&["--lang", "test", "check", "--config", "p.json"], 0),
+        &["custom-ok"],
+    );
+    contains(
+        &c.invoke(&["--lang", "test", "check", "--config", "missing.json"], 2),
+        &["Cannot read", "missing.json"],
+    );
+    c.untouched();
+}

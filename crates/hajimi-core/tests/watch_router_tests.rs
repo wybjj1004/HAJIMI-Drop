@@ -1,0 +1,205 @@
+use hajimi_core::model::MonitorMode;
+use hajimi_core::watcher::{IgnoreFilter, WatchFolder, WatchRouter, DROPITIGNORE_FILENAME};
+use std::fs;
+use std::path::{Path, PathBuf};
+use std::time::{SystemTime, UNIX_EPOCH};
+
+fn folder(id: &str, path: &str, recursive: bool) -> WatchFolder {
+    WatchFolder {
+        id: id.to_owned(),
+        path: PathBuf::from(path),
+        profile_id: format!("profile-{id}"),
+        mode: MonitorMode::Auto,
+        recursive,
+    }
+}
+
+#[test]
+fn sibling_prefix_folders_do_not_collide() {
+    let router = WatchRouter::new(vec![folder("inbox", r"C:\Inbox", true)]);
+
+    let matched = router.route(Path::new(r"C:\Inbox\report.pdf"));
+    assert_eq!(matched.map(|f| f.id.as_str()), Some("inbox"));
+
+    assert!(router
+        .route(Path::new(r"C:\Inbox-old\report.pdf"))
+        .is_none());
+    assert!(router.route(Path::new(r"C:\Inbox2\report.pdf")).is_none());
+    assert!(router.route(Path::new(r"C:\Inbox")).is_none());
+}
+
+#[test]
+fn nested_watch_folders_prefer_most_specific_regardless_of_order() {
+    let router = WatchRouter::new(vec![
+        folder("root", r"C:\Inbox", true),
+        folder("deep", r"C:\Inbox\Urgent\VIP", true),
+        folder("mid", r"C:\Inbox\Urgent", true),
+    ]);
+
+    assert_eq!(
+        router
+            .route(Path::new(r"C:\Inbox\Urgent\VIP\contract.pdf"))
+            .map(|f| f.id.as_str()),
+        Some("deep")
+    );
+    assert_eq!(
+        router
+            .route(Path::new(r"C:\Inbox\Urgent\invoice.pdf"))
+            .map(|f| f.id.as_str()),
+        Some("mid")
+    );
+    assert_eq!(
+        router
+            .route(Path::new(r"C:\Inbox\misc\note.txt"))
+            .map(|f| f.id.as_str()),
+        Some("root")
+    );
+    assert!(router.route(Path::new(r"D:\Other\file.txt")).is_none());
+}
+
+#[test]
+fn non_recursive_folder_matches_only_direct_children() {
+    let router = WatchRouter::new(vec![folder("flat", r"C:\FlatInbox", false)]);
+
+    assert_eq!(
+        router
+            .route(Path::new(r"C:\FlatInbox\direct.txt"))
+            .map(|f| f.id.as_str()),
+        Some("flat")
+    );
+    assert!(router
+        .route(Path::new(r"C:\FlatInbox\nested\child.txt"))
+        .is_none());
+}
+
+#[test]
+fn omitted_recursive_setting_defaults_to_false_and_explicit_true_is_preserved(
+) -> Result<(), Box<dyn std::error::Error>> {
+    let omitted: WatchFolder =
+        serde_json::from_str(r#"{"id":"flat","path":"C:\\Inbox","profile_id":"p","mode":"auto"}"#)?;
+    assert!(!omitted.recursive);
+
+    let explicit: WatchFolder = serde_json::from_str(
+        r#"{"id":"deep","path":"C:\\Inbox","profile_id":"p","mode":"auto","recursive":true}"#,
+    )?;
+    assert!(explicit.recursive);
+    let router = WatchRouter::new(vec![omitted]);
+    assert!(router
+        .route(Path::new(r"C:\Inbox\nested\child.txt"))
+        .is_none());
+    let router = WatchRouter::new(vec![explicit]);
+    assert_eq!(
+        router
+            .route(Path::new(r"C:\Inbox\nested\child.txt"))
+            .map(|folder| folder.id.as_str()),
+        Some("deep")
+    );
+    Ok(())
+}
+
+#[test]
+fn normalizes_separators_dot_segments_verbatim_prefix_and_windows_case() {
+    let router = WatchRouter::new(vec![folder("inbox", r"C:\Inbox\Sub\", true)]);
+
+    assert_eq!(
+        router
+            .route(Path::new("c:/inbox/sub/file.txt"))
+            .map(|f| f.id.as_str()),
+        Some("inbox")
+    );
+    assert_eq!(
+        router
+            .route(Path::new(r"\\?\C:\INBOX\Sub\.\nested\..\file.txt"))
+            .map(|f| f.id.as_str()),
+        Some("inbox")
+    );
+    assert!(router
+        .route(Path::new(r"C:\Inbox\Sub\..\Sub-other\file.txt"))
+        .is_none());
+}
+
+#[test]
+fn builtin_ignore_rules_filter_temp_downloads_and_os_artifacts() {
+    let filter = IgnoreFilter::builtin_only();
+
+    let ignored_cases = [
+        r"C:\Inbox\archive.zip.crdownload",
+        r"C:\Inbox\video.mp4.PART",
+        r"C:\Inbox\download.tmp",
+        r"C:\Inbox\draft.temp",
+        r"C:\Inbox\installer.download",
+        r"C:\Inbox\Thumbs.db",
+        r"C:\Inbox\THUMBS.DB",
+        r"C:\Inbox\desktop.ini",
+        r"C:\Inbox\.DS_Store",
+        r"C:\Inbox\~$QuarterlyReport.docx",
+        r"C:\Inbox\.dropitignore",
+    ];
+
+    for case in ignored_cases {
+        assert!(
+            filter.is_ignored(Path::new(case)),
+            "expected builtin filter to ignore {case}"
+        );
+    }
+
+    let kept_cases = [
+        r"C:\Inbox\QuarterlyReport.docx",
+        r"C:\Inbox\photo.jpg",
+        r"C:\Inbox\part_one.pdf",
+        r"C:\Inbox\template.xlsx",
+    ];
+
+    for case in kept_cases {
+        assert!(
+            !filter.is_ignored(Path::new(case)),
+            "expected builtin filter to keep {case}"
+        );
+    }
+}
+
+#[test]
+fn dropitignore_globs_comments_and_directory_rules_work() {
+    let rules = r#"
+# Comment line
+   # Indented comment
+
+*.bak
+secret_*.txt
+build/*.log
+cache/
+nested/tmp/
+"#;
+    let filter = IgnoreFilter::from_dropitignore_str(rules);
+
+    assert!(filter.is_ignored(Path::new("notes.bak")));
+    assert!(filter.is_ignored(Path::new("sub/notes.bak")));
+    assert!(filter.is_ignored(Path::new("secret_keys.txt")));
+    assert!(filter.is_ignored(Path::new("build/output.log")));
+    assert!(filter.is_ignored(Path::new("cache/item.bin")));
+    assert!(filter.is_ignored(Path::new("nested/tmp/scratch.dat")));
+
+    assert!(!filter.is_ignored(Path::new("docs/output.log")));
+    assert!(!filter.is_ignored(Path::new("public_keys.txt")));
+    assert!(!filter.is_ignored(Path::new("nested/keep/data.dat")));
+}
+
+#[test]
+fn ignore_filter_loads_from_dir_or_falls_back_to_builtin() -> Result<(), Box<dyn std::error::Error>>
+{
+    let nanos = SystemTime::now().duration_since(UNIX_EPOCH)?.as_nanos();
+    let dir = std::env::temp_dir().join(format!("hajimi_s3_01_ignore_{nanos}"));
+    fs::create_dir_all(&dir)?;
+
+    let fallback = IgnoreFilter::from_dir(&dir)?;
+    assert!(fallback.is_ignored(Path::new("file.crdownload")));
+    assert!(!fallback.is_ignored(Path::new("custom.skip")));
+
+    fs::write(dir.join(DROPITIGNORE_FILENAME), "*.skip\n")?;
+    let loaded = IgnoreFilter::from_dir(&dir)?;
+    assert!(loaded.is_ignored(Path::new("custom.skip")));
+    assert!(loaded.is_ignored(Path::new("Thumbs.db")));
+
+    fs::remove_dir_all(&dir)?;
+    Ok(())
+}

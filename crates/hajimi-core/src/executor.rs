@@ -88,6 +88,11 @@ impl ExecutionLedger for Ledger {
         self.finish_run(r, t, s, m)
     }
 }
+enum ExecutionMode {
+    Manual,
+    Auto,
+}
+
 pub struct Executor;
 impl Executor {
     pub fn execute(
@@ -96,6 +101,46 @@ impl Executor {
         plan: &ExecutionPlan,
         selection: &Selection,
         control: &mut dyn OperationControl,
+    ) -> Result<ExecutionReport, ExecutionError> {
+        Self::run(
+            platform,
+            ledger,
+            plan,
+            selection,
+            control,
+            ExecutionMode::Manual,
+        )
+    }
+
+    /// Unattended selection never supplies approval and stops a changed chain even on Skip.
+    pub fn execute_auto(
+        platform: &dyn FsPlatform,
+        ledger: &mut dyn ExecutionLedger,
+        plan: &ExecutionPlan,
+        selected_ids: Vec<usize>,
+        control: &mut dyn OperationControl,
+    ) -> Result<ExecutionReport, ExecutionError> {
+        let selection = Selection {
+            selected_ids,
+            ..Selection::default()
+        };
+        Self::run(
+            platform,
+            ledger,
+            plan,
+            &selection,
+            control,
+            ExecutionMode::Auto,
+        )
+    }
+
+    fn run(
+        platform: &dyn FsPlatform,
+        ledger: &mut dyn ExecutionLedger,
+        plan: &ExecutionPlan,
+        selection: &Selection,
+        control: &mut dyn OperationControl,
+        mode: ExecutionMode,
     ) -> Result<ExecutionReport, ExecutionError> {
         let frozen = plan
             .frozen
@@ -272,7 +317,11 @@ impl Executor {
                     ActionStatus::Succeeded | ActionStatus::Skipped
                 ) {
                     failed = true;
-                    if on_error(&step.action) == OnError::Stop {
+                    // Auto must return a changed chain to review even on Skip.
+                    if on_error(&step.action) == OnError::Stop
+                        || (matches!(mode, ExecutionMode::Auto)
+                            && matches!(event.status, ActionStatus::Stale | ActionStatus::Conflict))
+                    {
                         stopped = true;
                     }
                 }

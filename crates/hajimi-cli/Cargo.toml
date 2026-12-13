@@ -1,0 +1,23 @@
+[package]
+name = "hajimi-cli"
+version.workspace = true
+edition.workspace = true
+rust-version = "1.93"
+authors.workspace = true
+description.workspace = true
+
+[[bin]]
+name = "hajimi-drop"
+path = "src/main.rs"
+
+[dependencies]
+hajimi-core = { path = "../hajimi-core" }
+hajimi-platform = { path = "../hajimi-platform" }
+hajimi-ipc = { path = "../hajimi-ipc" }
+serde_json = "1"
+
+[dev-dependencies]
+rusqlite = { version = "=0.44.0", default-features = false, features = ["bundled"] }
+
+[lints]
+workspace = true

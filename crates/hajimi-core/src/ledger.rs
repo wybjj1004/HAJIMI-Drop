@@ -127,6 +127,13 @@ pub struct AntiRetriggerDraft {
     pub rule_id: String,
     pub expires_at_ms: i64,
 }
+/// Observed file fingerprint used to check whether an undone file's content has changed.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct ContentFingerprint {
+    pub size: u64,
+    pub mtime_nanos: i128,
+    pub sha256: Option<[u8; 32]>,
+}
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct ReviewDraft {
@@ -415,6 +422,62 @@ impl Ledger {
     pub fn is_suppressed(&self, path: &str, rule_id: &str, now_ms: i64) -> Result<bool> {
         Ok(self.connection.query_row("SELECT EXISTS(SELECT 1 FROM anti_retrigger WHERE path=?1 AND rule_id=?2 AND created_at_ms<=?3 AND expires_at_ms>?3)", params![path, rule_id, now_ms], |r| r.get(0))?)
     }
+    /// Returns `true` if `path` has a recorded anti-retrigger guard whose file
+    /// fingerprint still matches `fingerprint` (i.e. undone file has not been modified).
+    /// Unlike `is_suppressed` (which preserves S2 TTL semantics), S3 content protection
+    /// remains active across TTL expiry and ledger reopens until file content changes.
+    pub fn is_anti_retrigger_protected(
+        &self,
+        path: &Path,
+        fingerprint: &ContentFingerprint,
+    ) -> Result<bool> {
+        let target_components = crate::watcher::normalize_components(path);
+        let mut statement = self.connection.prepare(
+            "SELECT g.path, a.payload \
+             FROM anti_retrigger g \
+             JOIN action_records a ON a.id = g.record_id \
+             ORDER BY g.record_id DESC",
+        )?;
+        let rows =
+            statement.query_map([], |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?)))?;
+        for row in rows {
+            let (stored_path, payload) = row?;
+            if crate::watcher::normalize_components(Path::new(&stored_path)) != target_components {
+                continue;
+            }
+            let record: ActionRecordDraft = decode(&payload)?;
+            if let Some(root_entry) = record
+                .verification
+                .as_ref()
+                .and_then(|manifest| manifest.entries.get(Path::new("")))
+            {
+                if let (Some(expected), Some(actual)) = (root_entry.sha256, fingerprint.sha256) {
+                    return Ok(expected == actual);
+                }
+                let expected_mtime = system_time_to_nanos(root_entry.metadata.modified);
+                return Ok(root_entry.metadata.size == fingerprint.size
+                    && expected_mtime == fingerprint.mtime_nanos);
+            }
+            if record.phase == RecordPhase::Undo {
+                if let Some(intent_id) = record.related_record_id {
+                    if let Some(expected) =
+                        self.engine_source(intent_id)?
+                            .flatten()
+                            .and_then(|manifest| {
+                                manifest.entries.get(Path::new("")).and_then(|e| e.sha256)
+                            })
+                    {
+                        if let Some(actual) = fingerprint.sha256 {
+                            return Ok(expected == actual);
+                        }
+                    }
+                }
+            }
+            return Ok(record.source.size == fingerprint.size
+                && record.source.mtime_nanos == fingerprint.mtime_nanos);
+        }
+        Ok(false)
+    }
     pub fn enqueue_review(&mut self, item: &ReviewDraft) -> Result<i64> {
         nonempty(&item.source.path)?;
         nonempty(&item.reason.key)?;
@@ -467,6 +530,12 @@ fn nonempty(value: &str) -> Result<()> {
         Err(failure(LedgerErrorKind::InvalidInput))
     } else {
         Ok(())
+    }
+}
+fn system_time_to_nanos(time: std::time::SystemTime) -> i128 {
+    match time.duration_since(std::time::UNIX_EPOCH) {
+        Ok(duration) => duration.as_nanos() as i128,
+        Err(err) => -(err.duration().as_nanos() as i128),
     }
 }
 fn page(limit: u32, offset: u64) -> Result<i64> {

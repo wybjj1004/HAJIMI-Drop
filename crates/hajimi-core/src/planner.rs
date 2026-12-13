@@ -90,6 +90,12 @@ pub(crate) struct VerifiedPlan {
 }
 pub struct Planner;
 impl Planner {
+    /// Discover destination leaves using the same directory/extraction semantics as
+    /// build_verified. This intermediate plan has no seal and cannot authorize execution.
+    pub fn discover_targets(input: &PlanInput) -> Result<ExecutionPlan, CoreError> {
+        Self::build(input, true)
+    }
+
     /// Capture native content/identity and freeze rule IDs plus the entire preview.
     /// Mutable display fields are not execution authority; Executor compares them to this seal.
     pub fn build_verified(
