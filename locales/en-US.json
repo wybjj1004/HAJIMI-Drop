@@ -29,6 +29,19 @@
     "review": "Review",
     "paused": "Paused"
   },
+  "watch": {
+    "folder_mismatch": "File event does not match the current watched-folder configuration: {folder_id}",
+    "profile_missing": "The profile bound to this watched folder is not loaded: {profile_id}",
+    "review_mode": "The watched folder is in review-only mode",
+    "review_queued": "The watched file was added to the review queue",
+    "review_queue_failed": "The watched review item could not be persisted",
+    "planning_unavailable": "The watched file could not be read safely for planning",
+    "hidden_unavailable": "The file's hidden attribute is unavailable. Review the file manually.",
+    "namespace_unavailable": "The planned destination could not be inspected safely",
+    "execution_conflict": "A new destination conflict was found during execution; later actions were stopped",
+    "execution_stale": "The source changed during execution; later actions were stopped",
+    "execution_uncertain": "Execution ledger state is uncertain; no automatic retry was attempted"
+  },
   "action": {
     "move": "Move",
     "copy": "Copy",

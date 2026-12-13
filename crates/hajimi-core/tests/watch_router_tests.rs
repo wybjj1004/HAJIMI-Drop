@@ -73,6 +73,31 @@ fn non_recursive_folder_matches_only_direct_children() {
 }
 
 #[test]
+fn omitted_recursive_setting_defaults_to_false_and_explicit_true_is_preserved(
+) -> Result<(), Box<dyn std::error::Error>> {
+    let omitted: WatchFolder =
+        serde_json::from_str(r#"{"id":"flat","path":"C:\\Inbox","profile_id":"p","mode":"auto"}"#)?;
+    assert!(!omitted.recursive);
+
+    let explicit: WatchFolder = serde_json::from_str(
+        r#"{"id":"deep","path":"C:\\Inbox","profile_id":"p","mode":"auto","recursive":true}"#,
+    )?;
+    assert!(explicit.recursive);
+    let router = WatchRouter::new(vec![omitted]);
+    assert!(router
+        .route(Path::new(r"C:\Inbox\nested\child.txt"))
+        .is_none());
+    let router = WatchRouter::new(vec![explicit]);
+    assert_eq!(
+        router
+            .route(Path::new(r"C:\Inbox\nested\child.txt"))
+            .map(|folder| folder.id.as_str()),
+        Some("deep")
+    );
+    Ok(())
+}
+
+#[test]
 fn normalizes_separators_dot_segments_verbatim_prefix_and_windows_case() {
     let router = WatchRouter::new(vec![folder("inbox", r"C:\Inbox\Sub\", true)]);
 

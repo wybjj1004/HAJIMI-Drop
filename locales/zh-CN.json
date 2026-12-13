@@ -29,6 +29,19 @@
     "review": "仅收集待确认",
     "paused": "已暂停"
   },
+  "watch": {
+    "folder_mismatch": "文件事件与当前监控目录配置不匹配：{folder_id}",
+    "profile_missing": "监控目录绑定的配置未加载：{profile_id}",
+    "review_mode": "监控目录处于仅审阅模式",
+    "review_queued": "监控文件已加入待审队列",
+    "review_queue_failed": "监控待审项未能持久化",
+    "planning_unavailable": "无法安全读取监控文件以生成计划",
+    "hidden_unavailable": "无法确认文件的隐藏属性，请手动审阅",
+    "namespace_unavailable": "无法安全检查计划目标路径",
+    "execution_conflict": "执行时发现新的目标冲突，后续动作已停止",
+    "execution_stale": "执行时发现源文件已变化，后续动作已停止",
+    "execution_uncertain": "执行账本状态不确定，未自动重试"
+  },
   "action": {
     "move": "移动",
     "copy": "复制",

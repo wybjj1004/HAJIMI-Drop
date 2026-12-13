@@ -13,7 +13,7 @@ pub struct WatchFolder {
 }
 
 fn recursive_by_default() -> bool {
-    true
+    false
 }
 
 #[derive(Debug, Clone)]
