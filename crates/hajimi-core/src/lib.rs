@@ -1,5 +1,6 @@
 //! Cross-platform core models, planning, and verified filesystem operation contracts.
 
+pub mod archive;
 pub mod error;
 pub mod fs_ops;
 pub mod i18n;

@@ -1,0 +1,6 @@
+c1ba91f66e2c4803bf1a79921e7fdfeb5377d97e4d193f161178428b048d16b7  crates/hajimi-core/src/archive.rs
+35903e70ef85d3d4dceba478f63db0077bcba535fb299ff11bf7abd1252732f2  crates/hajimi-core/tests/archive_tests.rs
+30de97b55bdc34626907e005282dbbdb0d1663857c4acdef8ff04a4864446bc9  crates/hajimi-core/src/fs_ops.rs
+891ea1d0d220185772f53de72cf9882c04a40a5165127afb0fa1c1dd67b8f6a4  crates/hajimi-core/src/lib.rs
+2d6d19a8bc80692f0118b5b2369f8adada2cc527836b1027692194336efd6542  crates/hajimi-core/Cargo.toml
+da4db6b7ec3b92900b814d28a1236866d4c13a60b668527ca2cca3ed5116e885  Cargo.lock

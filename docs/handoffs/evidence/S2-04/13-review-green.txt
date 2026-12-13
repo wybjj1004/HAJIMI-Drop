@@ -1,0 +1,36 @@
+start=2026-12-13T07:49:58.0821288+08:00
+   Compiling hajimi-core v0.1.0 (D:\Program_code\cloudflare_worker\HAJIMI-Drop\crates\hajimi-core)
+    Finished `test` profile [unoptimized + debuginfo] target(s) in 3.18s
+     Running tests\archive_tests.rs (target\debug\build\hajimi-core/9b36f44e09d4ba56\out\archive_tests-9b36f44e09d4ba56.exe)
+
+running 25 tests
+test owned_publish_rejects_unowned_or_incomplete_manifests ... ok
+test owned_publish_cannot_adopt_unowned_identity ... ok
+test owned_publish_requires_hashes_and_retains_ownership_on_failure ... ok
+test full_locale_key_and_placeholder_sets_remain_equal ... ok
+test injected_ancestor_link_and_source_special_objects_are_rejected ... ok
+test tar_requires_both_end_markers_even_with_valid_gzip_crc ... ok
+test cleanup_failure_and_unsupported_authority_are_visible ... ok
+test compression_rejects_valid_archive_of_wrong_format ... ok
+test zip_reparse_attributes_and_dual_headers_fail_closed ... ok
+test exact_duplicate_entries_are_not_silently_lost ... ok
+test compression_verifies_temp_contents_before_publishing ... ok
+test source_changes_and_source_nested_destination_are_rejected ... ok
+test links_and_special_entries_are_rejected ... ok
+test duplicate_case_and_file_directory_conflicts_are_rejected ... ok
+test extraction_cancel_and_foreign_temp_content_are_reported_not_deleted ... ok
+test empty_file_and_empty_directory_are_real_archives ... ok
+test occupied_nonempty_targets_and_publish_races_preserve_user_data ... ok
+test compression_checks_decoded_content_not_only_crc_and_names ... ok
+test truncated_and_damaged_archives_never_publish ... ok
+test all_formats_file_directory_empty_unicode_roundtrip ... ok
+test extraction_readback_and_publish_manifest_detect_tampering ... ok
+test cancellation_and_io_interruptions_preserve_source_and_clean_only_owned ... ok
+test every_cancellation_point_also_stops_extraction ... ok
+test every_format_rejects_untrusted_paths_without_publication ... ok
+test entry_count_and_declared_size_bombs_fail_before_publication ... ok
+
+test result: ok. 25 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 18.75s
+
+exit=0
+end=2026-12-13T07:50:20.6186384+08:00

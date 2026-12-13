@@ -204,6 +204,32 @@ impl<'a> OwnedArtifacts<'a> {
         }
         failures
     }
+    /// Publish exactly this guard's complete owned tree through the platform authority.
+    /// No adoption/disarm escape hatch: failure retains ownership for explicit cleanup.
+    pub fn publish(&mut self, root: &Path, target: &Path, expected: &Manifest) -> io::Result<()> {
+        if expected.entries.len() != self.entries.len() || self.entries.is_empty() {
+            return Err(io::ErrorKind::InvalidData.into());
+        }
+        for (rel, entry) in &expected.entries {
+            if (entry.metadata.kind == NodeKind::File && entry.sha256.is_none())
+                || entry.metadata.kind == NodeKind::Unsupported
+                || rel.is_absolute()
+                || rel
+                    .components()
+                    .any(|c| !matches!(c, std::path::Component::Normal(_)))
+                || !self.entries.iter().any(|(path, metadata)| {
+                    *path == at(root, rel)
+                        && metadata.identity == entry.metadata.identity
+                        && metadata.kind == entry.metadata.kind
+                })
+            {
+                return Err(io::ErrorKind::InvalidData.into());
+            }
+        }
+        self.platform.rename_noreplace(root, target, expected)?;
+        self.release();
+        Ok(())
+    }
     fn release(&mut self) {
         self.entries.clear();
     }
@@ -214,7 +240,7 @@ impl Drop for OwnedArtifacts<'_> {
     }
 }
 
-fn io_kind(error: io::Error) -> FsErrorKind {
+pub(crate) fn io_kind(error: io::Error) -> FsErrorKind {
     match error.kind() {
         io::ErrorKind::AlreadyExists => FsErrorKind::Conflict,
         io::ErrorKind::Unsupported => FsErrorKind::Unsupported,
@@ -223,7 +249,7 @@ fn io_kind(error: io::Error) -> FsErrorKind {
         _ => FsErrorKind::Io,
     }
 }
-fn error(kind: FsErrorKind, committed: bool) -> FsError {
+pub(crate) fn error(kind: FsErrorKind, committed: bool) -> FsError {
     let mut message = LocalizedMessage::new("fs.operation_failed");
     let code = match kind {
         FsErrorKind::Conflict => "conflict",
@@ -338,7 +364,7 @@ fn unchanged(
     }
     Ok(())
 }
-fn checked_paths(
+pub(crate) fn checked_paths(
     platform: &dyn FsPlatform,
     source: &Path,
     target: &Path,

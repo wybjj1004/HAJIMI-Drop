@@ -1,0 +1,27 @@
+start=2026-12-13T07:51:23.0525962+08:00
+   Compiling hajimi-core v0.1.0 (D:\Program_code\cloudflare_worker\HAJIMI-Drop\crates\hajimi-core)
+    Finished `test` profile [unoptimized + debuginfo] target(s) in 1.34s
+     Running tests\archive_tests.rs (target\debug\build\hajimi-core/9b36f44e09d4ba56\out\archive_tests-9b36f44e09d4ba56.exe)
+
+running 1 test
+test zip_preallocation_uses_both_eocd_counts_and_rejects_zip64 ... FAILED
+
+failures:
+
+---- zip_preallocation_uses_both_eocd_counts_and_rejects_zip64 stdout ----
+
+thread 'zip_preallocation_uses_both_eocd_counts_and_rejects_zip64' (19548) panicked at crates\hajimi-core\tests\archive_tests.rs:1165:9:
+assertion `left == right` failed
+  left: Verification
+ right: Unsupported
+note: run with `RUST_BACKTRACE=1` environment variable to display a backtrace
+
+
+failures:
+    zip_preallocation_uses_both_eocd_counts_and_rejects_zip64
+
+test result: FAILED. 0 passed; 1 failed; 0 ignored; 0 measured; 25 filtered out; finished in 0.03s
+
+error: test failed, to rerun pass `-p hajimi-core --test archive_tests`
+exit=101
+end=2026-12-13T07:51:24.9829842+08:00

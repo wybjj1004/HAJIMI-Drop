@@ -1,0 +1,28 @@
+mutation: disable parent AND trailing-dot rejection (two independent parent guards)
+start=2026-12-13T07:55:10.1197975+08:00
+   Compiling hajimi-core v0.1.0 (D:\Program_code\cloudflare_worker\HAJIMI-Drop\crates\hajimi-core)
+    Finished `test` profile [unoptimized + debuginfo] target(s) in 1.77s
+     Running tests\archive_tests.rs (target\debug\build\hajimi-core/9b36f44e09d4ba56\out\archive_tests-9b36f44e09d4ba56.exe)
+
+running 1 test
+test every_format_rejects_untrusted_paths_without_publication ... FAILED
+
+failures:
+
+---- every_format_rejects_untrusted_paths_without_publication stdout ----
+
+thread 'every_format_rejects_untrusted_paths_without_publication' (32068) panicked at crates\hajimi-core\tests\archive_tests.rs:403:13:
+assertion `left == right` failed: Zip ../escape
+  left: Conflict
+ right: InvalidPath
+note: run with `RUST_BACKTRACE=1` environment variable to display a backtrace
+
+
+failures:
+    every_format_rejects_untrusted_paths_without_publication
+
+test result: FAILED. 0 passed; 1 failed; 0 ignored; 0 measured; 25 filtered out; finished in 0.01s
+
+error: test failed, to rerun pass `-p hajimi-core --test archive_tests`
+exit=101
+end=2026-12-13T07:55:12.0753487+08:00

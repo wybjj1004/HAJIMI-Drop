@@ -1,0 +1,23 @@
+mutation: invert decoded archive manifest equality
+start=2026-12-13T07:52:54.5676729+08:00
+   Compiling hajimi-core v0.1.0 (D:\Program_code\cloudflare_worker\HAJIMI-Drop\crates\hajimi-core)
+    Finished `test` profile [unoptimized + debuginfo] target(s) in 2.05s
+     Running tests\archive_tests.rs (target\debug\build\hajimi-core/9b36f44e09d4ba56\out\archive_tests-9b36f44e09d4ba56.exe)
+
+running 1 test
+test all_formats_file_directory_empty_unicode_roundtrip ... FAILED
+
+failures:
+
+---- all_formats_file_directory_empty_unicode_roundtrip stdout ----
+Error: FsError { kind: Verification, committed: false, message: LocalizedMessage { key: "fs.operation_failed", params: {"committed": Bool(false), "reason": String("verification")} }, cleanup_failures: [] }
+
+
+failures:
+    all_formats_file_directory_empty_unicode_roundtrip
+
+test result: FAILED. 0 passed; 1 failed; 0 ignored; 0 measured; 25 filtered out; finished in 0.05s
+
+error: test failed, to rerun pass `-p hajimi-core --test archive_tests`
+exit=101
+end=2026-12-13T07:52:56.8428050+08:00
