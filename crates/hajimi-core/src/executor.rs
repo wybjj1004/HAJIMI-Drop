@@ -112,7 +112,8 @@ impl Executor {
         )
     }
 
-    pub(crate) fn execute_auto(
+    /// Unattended selection never supplies approval and stops a changed chain even on Skip.
+    pub fn execute_auto(
         platform: &dyn FsPlatform,
         ledger: &mut dyn ExecutionLedger,
         plan: &ExecutionPlan,

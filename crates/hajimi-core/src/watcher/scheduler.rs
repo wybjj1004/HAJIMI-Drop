@@ -412,26 +412,45 @@ fn plan_input(
 ) -> Result<PlanInput, LocalizedMessage> {
     let metadata = std::fs::symlink_metadata(&ready.path)
         .map_err(|_| LocalizedMessage::new("watch.planning_unavailable"))?;
-    if !metadata.is_file() || metadata.file_type().is_symlink() {
+    let source = observe_source(ready_snapshot(ready)?, &metadata, profile, now_ms, None)?;
+    Ok(PlanInput {
+        profile: profile.clone(),
+        sources: vec![source],
+        existing: Vec::new(),
+    })
+}
+
+/// Collect only the metadata needed by enabled rules. The caller supplies the native
+/// snapshot and, when available, the hidden bit. Freeze the result before execution.
+pub fn observe_source(
+    snapshot: SourceSnapshot,
+    metadata: &std::fs::Metadata,
+    profile: &Profile,
+    now_ms: i64,
+    hidden: Option<bool>,
+) -> Result<PlanSource, LocalizedMessage> {
+    if metadata.file_type().is_symlink()
+        || metadata.is_dir() != snapshot.is_dir
+        || (!metadata.is_file() && !metadata.is_dir())
+    {
         return Err(LocalizedMessage::new("watch.planning_unavailable"));
     }
-    let path = path_text(&ready.path)?;
     let modified_seconds = metadata.modified().ok().and_then(unix_seconds);
     let accessed_seconds = metadata.accessed().ok().and_then(unix_seconds);
     let created_seconds = metadata.created().ok().and_then(unix_seconds);
     let candidate = Candidate {
-        path: &path,
-        is_dir: false,
-        size_bytes: ready.size,
+        path: &snapshot.path,
+        is_dir: snapshot.is_dir,
+        size_bytes: snapshot.size,
         created: created_seconds,
         modified: modified_seconds,
         accessed: accessed_seconds,
         read_only: Some(metadata.permissions().readonly()),
-        hidden: None,
+        hidden,
     };
     let context = LazyFileContext::new(candidate, TEXT_OBSERVATION_LIMIT);
     let mut content = FileObservations::default();
-    let (wants_hash, wants_text, exif_tags) = observation_needs(profile)?;
+    let (wants_hash, wants_text, exif_tags) = observation_needs(profile, snapshot.is_dir, hidden)?;
     if wants_hash {
         content.sha256 = context.sha256().map(str::to_owned);
     }
@@ -443,32 +462,35 @@ fn plan_input(
             content.exif.insert(tag, value);
         }
     }
-    Ok(PlanInput {
-        profile: profile.clone(),
-        sources: vec![PlanSource {
-            snapshot: ready_snapshot(ready)?,
-            created: created_seconds,
-            accessed: accessed_seconds,
-            read_only: Some(metadata.permissions().readonly()),
-            hidden: None,
-            content,
-            date: utc_datetime(now_ms),
-            counter: None,
-        }],
-        existing: Vec::new(),
+    Ok(PlanSource {
+        snapshot,
+        created: created_seconds,
+        accessed: accessed_seconds,
+        read_only: Some(metadata.permissions().readonly()),
+        hidden,
+        content,
+        date: utc_datetime(now_ms),
+        counter: None,
     })
 }
 
 fn observation_needs(
     profile: &Profile,
+    is_dir: bool,
+    hidden: Option<bool>,
 ) -> Result<(bool, bool, BTreeSet<String>), LocalizedMessage> {
     let mut wants_hash = false;
     let mut wants_text = false;
     let mut exif = BTreeSet::new();
+    let excluded = if is_dir {
+        TargetKind::File
+    } else {
+        TargetKind::Directory
+    };
     for rule in profile
         .rules
         .iter()
-        .filter(|rule| rule.enabled && rule.target_kind != TargetKind::Directory)
+        .filter(|rule| rule.enabled && rule.target_kind != excluded)
     {
         for condition in &rule.conditions {
             match condition {
@@ -477,7 +499,7 @@ fn observation_needs(
                 Condition::Attribute {
                     attribute: FileAttribute::Hidden,
                     ..
-                } => {
+                } if hidden.is_none() => {
                     return Err(LocalizedMessage::new("watch.hidden_unavailable"));
                 }
                 Condition::HashSha256 { .. } => wants_hash = true,

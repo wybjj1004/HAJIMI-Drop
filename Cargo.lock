@@ -220,6 +220,17 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "e4eba85ea1d0a966a983acd07deee566e67395d2d96b6fb39e62b5a833f1eb0b"
 
 [[package]]
+name = "hajimi-cli"
+version = "0.1.0"
+dependencies = [
+ "hajimi-core",
+ "hajimi-ipc",
+ "hajimi-platform",
+ "rusqlite",
+ "serde_json",
+]
+
+[[package]]
 name = "hajimi-core"
 version = "0.1.0"
 dependencies = [

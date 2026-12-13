@@ -1,0 +1,328 @@
+use super::{Catalog, Failure, Result};
+use hajimi_core::{
+    executor::Executor,
+    fs_ops::{CleanupFailure, FsPlatform, NoCancellation, NodeKind},
+    ledger::{ActionStatus, Ledger},
+    planner::{ExecutionPlan, NamespaceEntry, PlanInput, Planner, SourceSnapshot, StepStatus},
+    undo::Undo,
+    watcher::{normalize_components, scheduler::observe_source},
+    LocalizedMessage, Profile,
+};
+use hajimi_ipc::{windows_pipe::Pipe, Error, Outcome, Request, Response, WirePath};
+use hajimi_platform::windows_fs::WindowsFs;
+use serde_json::json;
+use std::{
+    collections::HashSet,
+    env, fs, io,
+    os::windows::fs::MetadataExt,
+    path::{Path, PathBuf},
+    time::{Duration, SystemTime, UNIX_EPOCH},
+};
+
+fn now_ms() -> Result<i64> {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|t| t.as_millis() as i64)
+        .map_err(|_| Failure::failed("cli.clock"))
+}
+
+fn history(config: &Path) -> Result<PathBuf> {
+    config
+        .to_str()
+        .ok_or_else(|| Failure::invalid("cli.path_encoding"))?;
+    Ok(config.with_file_name("history.sqlite"))
+}
+
+fn protect_app_files(plan: &ExecutionPlan, config: &Path, db: &Path) -> Result<()> {
+    let mut reserved = vec![normalize_components(config), normalize_components(db)];
+    for suffix in ["-wal", "-shm", "-journal"] {
+        let mut sidecar = db.as_os_str().to_owned();
+        sidecar.push(suffix);
+        reserved.push(normalize_components(Path::new(&sidecar)));
+    }
+    for c in &plan.chains {
+        for path in std::iter::once(c.source.path.as_str())
+            .chain(c.steps.iter().filter_map(|s| s.to.as_deref()))
+        {
+            let parts = normalize_components(Path::new(path));
+            if reserved
+                .iter()
+                .any(|p| p.starts_with(&parts) || parts.starts_with(p))
+            {
+                return Err(Failure::failed("cli.reserved_path"));
+            }
+        }
+    }
+    Ok(())
+}
+
+/// None is exclusively the initial ERROR_FILE_NOT_FOUND from S3-04.
+fn delegate(config: &Path, profile: &Profile, paths: &[PathBuf]) -> Result<Option<Vec<Outcome>>> {
+    let pipe = match env::var_os("HAJIMI_DROP_PIPE") {
+        None => Pipe::default(),
+        Some(name) => Pipe::named(
+            name.to_str()
+                .ok_or_else(|| Failure::invalid("ipc.malformed"))?,
+        )
+        .map_err(|e| Failure::invalid(e.key()))?,
+    };
+    let request = Request::RunPaths {
+        config: WirePath::from_path(config),
+        profile_id: profile.id.clone(),
+        paths: paths.iter().map(|p| WirePath::from_path(p)).collect(),
+    };
+    match pipe.call(&request, Duration::from_secs(5)) {
+        Err(Error::ServerUnavailable) => Ok(None),
+        Err(Error::OutcomeUnknown)
+        | Ok(Response::Pong {} | Response::Status { .. } | Response::Reloaded {}) => Err(Failure(
+            3,
+            LocalizedMessage::new(Error::OutcomeUnknown.key()),
+        )),
+        Err(error) => Err(Failure::failed(error.key())),
+        Ok(Response::Rejected { reason }) => Err(Failure::failed(reason.key())),
+        Ok(Response::RunPaths { outcomes }) => Ok(Some(outcomes)),
+    }
+}
+
+pub fn organize(
+    ui: &Catalog,
+    config: &Path,
+    profile: Profile,
+    paths: &[PathBuf],
+    apply: bool,
+) -> Result<()> {
+    if apply {
+        if let Some(outcomes) = delegate(config, &profile, paths)? {
+            let mut complete = true;
+            for (index, (path, outcome)) in paths.iter().zip(&outcomes).enumerate() {
+                let key = match outcome {
+                    Outcome::Applied { .. } => "status.success",
+                    Outcome::NeedsReview => "cli.needs_review",
+                    Outcome::Skipped => "status.skipped",
+                    Outcome::Failed => "status.failed",
+                };
+                complete &= matches!(outcome, Outcome::Applied { .. });
+                println!(
+                    "{}",
+                    json!({"index":index,"path":path.to_str(),"outcome":outcome,"message":ui.label(key)})
+                );
+            }
+            return finish(complete);
+        }
+    }
+
+    let db = history(config)?;
+    let platform = WindowsFs::new();
+    let time = now_ms()?;
+    let mut sources = Vec::new();
+    for (index, path) in paths.iter().enumerate() {
+        let text = path
+            .to_str()
+            .ok_or_else(|| Failure::invalid("cli.path_encoding"))?;
+        let unavailable = || Failure::failed("cli.source_unavailable").at(path);
+        let info = platform.inspect(path).map_err(|_| unavailable())?;
+        let snapshot = SourceSnapshot {
+            path: text.replace('\\', "/"),
+            size: info.size,
+            mtime_nanos: info
+                .modified
+                .duration_since(UNIX_EPOCH)
+                .map_err(|_| unavailable())?
+                .as_nanos() as i128,
+            is_dir: info.kind == NodeKind::Directory,
+        };
+        let metadata = fs::symlink_metadata(path).map_err(|_| unavailable())?;
+        const FILE_ATTRIBUTE_HIDDEN: u32 = 0x2;
+        let hidden = metadata.file_attributes() & FILE_ATTRIBUTE_HIDDEN != 0;
+        let mut source = observe_source(snapshot, &metadata, &profile, time, Some(hidden))
+            .map_err(|m| Failure(1, m))?;
+        source.counter = Some(index as u64 + 1);
+        sources.push(source);
+    }
+    let mut input = PlanInput {
+        profile,
+        sources,
+        existing: Vec::new(),
+    };
+    let preview = discover(&mut input, &platform)?;
+    let plan = if blocked(&preview) {
+        // Rejections can name the source itself. Report them without authorizing them.
+        preview
+    } else {
+        Planner::build_verified(&input, &platform).map_err(|e| {
+            ui.preview(&input.profile, &preview, "cli.unverified");
+            Failure(1, e.message)
+        })?
+    };
+    ui.preview(
+        &input.profile,
+        &plan,
+        if apply { "cli.offline" } else { "cli.preview" },
+    );
+    protect_app_files(&plan, config, &db)?;
+    if !apply {
+        return Ok(());
+    }
+    execute(ui, &platform, &plan, &db)
+}
+
+fn execute(ui: &Catalog, platform: &WindowsFs, plan: &ExecutionPlan, db: &Path) -> Result<()> {
+    if blocked(plan) {
+        return Err(Failure::failed("planner.review_required"));
+    }
+    let selected: Vec<_> = plan
+        .chains
+        .iter()
+        .enumerate()
+        .filter_map(|(i, c)| (!c.steps.is_empty()).then_some(i))
+        .collect();
+    if selected.is_empty() {
+        return Err(Failure::failed("cli.no_match"));
+    }
+    let all_matched = selected.len() == plan.chains.len();
+    let mut ledger = Ledger::open(db)?;
+    let report = Executor::execute_auto(platform, &mut ledger, plan, selected, &mut NoCancellation)
+        .map_err(|e| Failure(1, e.message))?;
+    for r in &report.results {
+        let label = match r.status {
+            ActionStatus::Succeeded if report.uncertain => ui.message(&uncertain(report.run_id).1),
+            ActionStatus::Succeeded => ui.label("status.success"),
+            ActionStatus::Skipped => ui.label("status.skipped"),
+            ActionStatus::Stale => ui.label("status.stale"),
+            ActionStatus::Conflict => ui.label("status.conflict"),
+            ActionStatus::Cancelled => ui.label("status.cancelled"),
+            ActionStatus::Failed => ui.label("status.failed"),
+            ActionStatus::Started => ui.label("cli.started"),
+        };
+        println!(
+            "{}",
+            json!({
+                "run_id":report.run_id, "chain":r.chain_index, "step":r.step_index,
+                "rule_id":r.rule_id, "from":r.source.path, "to":r.target,
+                "status":r.status, "committed":r.committed, "label":label, "uncertain":report.uncertain,
+                "message":ui.message(&r.message)
+            })
+        );
+    }
+    report_cleanup(ui, &report.cleanup_failures);
+    if report.uncertain {
+        return Err(uncertain(report.run_id));
+    }
+    finish(
+        all_matched
+            && report.cleanup_failures.is_empty()
+            && report
+                .results
+                .iter()
+                .all(|r| r.status == ActionStatus::Succeeded),
+    )
+}
+
+fn report_cleanup(ui: &Catalog, failures: &[CleanupFailure]) {
+    for failure in failures {
+        eprintln!(
+            "{}",
+            json!({"message":ui.label("cli.cleanup_failed"),"path":failure.path.to_str(),"kind":format!("{:?}",failure.kind)})
+        );
+    }
+}
+
+fn blocked(plan: &ExecutionPlan) -> bool {
+    plan.chains.iter().any(|c| {
+        !c.default_selected
+            || !c.risks.is_empty()
+            || c.steps
+                .iter()
+                .any(|s| s.conflict.is_some() || s.status != StepStatus::Planned)
+    })
+}
+
+// A RenameNew suffix or a later rule can expose a new leaf. Discover occupied
+// leaves before freezing, never retry a failed freeze or an execution attempt.
+fn discover(input: &mut PlanInput, platform: &WindowsFs) -> Result<ExecutionPlan> {
+    let mut seen = HashSet::new();
+    loop {
+        let preview = Planner::discover_targets(input)?;
+        let mut changed = false;
+        for target in preview
+            .chains
+            .iter()
+            .flat_map(|c| &c.steps)
+            .filter_map(|s| s.to.as_deref())
+        {
+            if !seen.insert(target.to_owned()) {
+                continue;
+            }
+            match platform.inspect(Path::new(target)) {
+                Ok(node) => {
+                    input.existing.push(NamespaceEntry {
+                        path: target.into(),
+                        is_dir: node.kind == NodeKind::Directory,
+                    });
+                    changed = true;
+                }
+                Err(e) if e.kind() == io::ErrorKind::NotFound => (),
+                Err(_) => return Err(Failure::failed("watch.namespace_unavailable")),
+            }
+        }
+        if !changed {
+            return Ok(preview);
+        }
+    }
+}
+
+fn uncertain(id: i64) -> Failure {
+    let mut message = LocalizedMessage::new("cli.uncertain");
+    message.params.insert("run_id".into(), id.into());
+    Failure(3, message)
+}
+fn finish(complete: bool) -> Result<()> {
+    if complete {
+        Ok(())
+    } else {
+        Err(Failure::failed("cli.incomplete"))
+    }
+}
+
+pub fn undo(ui: &Catalog, config: &Path, id: i64) -> Result<()> {
+    // Rules may have changed since execution. Bind only the profile identity.
+    let profile = Profile::from_json(super::read(config)?.trim_start_matches('\u{feff}'))?;
+    let path = history(config)?;
+    if !path.is_file() {
+        return Err(Failure::failed("undo.record_missing"));
+    }
+    let mut ledger = Ledger::open(path)?;
+    let run = ledger
+        .run(id)?
+        .ok_or_else(|| Failure::failed("undo.record_missing"))?;
+    if run.profile_id != profile.id {
+        return Err(Failure::failed("cli.run_mismatch"));
+    }
+    let time = now_ms()?;
+    let report = Undo::run(
+        &WindowsFs::new(),
+        &mut ledger,
+        id,
+        time,
+        time + 86_400_000,
+        &mut NoCancellation,
+    )?;
+    for r in &report.results {
+        println!(
+            "{}",
+            json!({"run_id":id,"record_id":r.execution_record_id,"status":r.status,"uncertain":report.uncertain,"message":ui.message(&r.message)})
+        );
+    }
+    report_cleanup(ui, &report.cleanup_failures);
+    if report.uncertain {
+        return Err(uncertain(id));
+    }
+    finish(
+        !report.results.is_empty()
+            && report.cleanup_failures.is_empty()
+            && report
+                .results
+                .iter()
+                .all(|r| r.status == ActionStatus::Succeeded),
+    )
+}
