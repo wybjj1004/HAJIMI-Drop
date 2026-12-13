@@ -424,7 +424,7 @@ impl hajimi_core::executor::ExecutionLedger for FailingLedger {
     }
     fn append(
         &mut self,
-        e: &hajimi_core::ledger::ActionRecordDraft,
+        e: &hajimi_core::executor::ExecutionEvent,
     ) -> Result<i64, hajimi_core::ledger::LedgerError> {
         self.append_count += 1;
         if self.append_count == self.fail_at {
@@ -433,7 +433,7 @@ impl hajimi_core::executor::ExecutionLedger for FailingLedger {
                 message: hajimi_core::LocalizedMessage::new("ledger.operation_failed"),
             });
         }
-        self.inner.record_action(e, None)
+        hajimi_core::executor::ExecutionLedger::append(&mut self.inner, e)
     }
     fn finish(
         &mut self,

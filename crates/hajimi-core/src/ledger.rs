@@ -1,10 +1,10 @@
-//! SQLite history only: stored observations never authorize filesystem execution or undo.
+//! SQLite history and private engine provenance. Public history inserts never authorize undo.
 use crate::{fs_ops::Manifest, planner::SourceSnapshot, ActionSpec, LocalizedMessage};
 use rusqlite::{params, Connection, OpenFlags, OptionalExtension, TransactionBehavior};
 use serde::{de::DeserializeOwned, Deserialize, Serialize};
 use std::{path::Path, time::Duration};
 
-pub const LEDGER_SCHEMA_VERSION: i64 = 1;
+pub const LEDGER_SCHEMA_VERSION: i64 = 2;
 /// Per connection; callers receive Busy instead of unbounded retries.
 pub const BUSY_TIMEOUT: Duration = Duration::from_millis(1500);
 
@@ -199,7 +199,7 @@ impl Ledger {
             return Err(failure(LedgerErrorKind::Storage));
         }
         connection.execute_batch("PRAGMA foreign_keys=ON; PRAGMA synchronous=FULL;")?;
-        if version == 0 {
+        if version < LEDGER_SCHEMA_VERSION {
             let transaction =
                 connection.transaction_with_behavior(TransactionBehavior::Immediate)?;
             // Another opener may have migrated while this connection waited for the writer.
@@ -208,12 +208,18 @@ impl Ledger {
             if current == 0 {
                 check_empty(&transaction)?;
                 transaction.execute_batch(SCHEMA_V1)?;
+            }
+            if current < 2 {
+                // Validate v1 before migration; never repair an incomplete legacy database.
+                transaction.prepare(SCHEMA_PREFLIGHT_V1)?;
+                transaction.execute_batch(SCHEMA_V2)?;
                 transaction.pragma_update(None, "user_version", LEDGER_SCHEMA_VERSION)?;
             }
             transaction.commit()?;
         }
         // Fail closed on incomplete schema; do not silently CREATE IF NOT EXISTS.
-        connection.prepare("SELECT r.id,r.profile_id,r.started_at_ms,r.finished_at_ms,r.status,r.message,a.id,a.run_id,a.filename,a.rule_id,a.recorded_at_ms,a.related_record_id,a.payload,g.record_id,g.path,g.rule_id,g.created_at_ms,g.expires_at_ms,q.id,q.run_id,q.chain_index,q.created_at_ms,q.payload,q.decision FROM runs r, action_records a, anti_retrigger g, review_queue q LIMIT 0")?;
+        connection.prepare(SCHEMA_PREFLIGHT_V1)?;
+        connection.prepare("SELECT e.record_id,e.source_manifest,c.execution_id,c.intent_id FROM engine_events e,undo_claims c LIMIT 0")?;
         Ok(Self { connection })
     }
     pub fn start_run(&mut self, profile_id: &str, started_at_ms: i64) -> Result<i64> {
@@ -266,6 +272,24 @@ impl Ledger {
         record: &ActionRecordDraft,
         guard: Option<&AntiRetriggerDraft>,
     ) -> Result<i64> {
+        self.append_internal(record, guard, None, None)
+    }
+    pub(crate) fn append_engine(
+        &mut self,
+        record: &ActionRecordDraft,
+        source: Option<&Manifest>,
+        guard: Option<&AntiRetriggerDraft>,
+        claim: Option<i64>,
+    ) -> Result<i64> {
+        self.append_internal(record, guard, Some(source), claim)
+    }
+    fn append_internal(
+        &mut self,
+        record: &ActionRecordDraft,
+        guard: Option<&AntiRetriggerDraft>,
+        engine_source: Option<Option<&Manifest>>,
+        claim: Option<i64>,
+    ) -> Result<i64> {
         nonempty(&record.source.path)?;
         nonempty(&record.rule_id)?;
         nonempty(&record.message.key)?;
@@ -285,6 +309,18 @@ impl Ledger {
         transaction.execute("INSERT INTO action_records(run_id,filename,rule_id,recorded_at_ms,related_record_id,payload) VALUES(?1,?2,?3,?4,?5,?6)",
             params![record.run_id, filename, record.rule_id, record.recorded_at_ms, record.related_record_id, payload])?;
         let id = transaction.last_insert_rowid();
+        if let Some(source) = engine_source {
+            transaction.execute(
+                "INSERT INTO engine_events(record_id,source_manifest) VALUES(?1,?2)",
+                params![id, source.map(encode).transpose()?],
+            )?;
+        }
+        if let Some(execution) = claim {
+            transaction.execute(
+                "INSERT INTO undo_claims(execution_id,intent_id) VALUES(?1,?2)",
+                params![execution, id],
+            )?;
+        }
         if let Some(guard) = guard {
             nonempty(&guard.path)?;
             nonempty(&guard.rule_id)?;
@@ -293,6 +329,43 @@ impl Ledger {
         }
         transaction.commit()?;
         Ok(id)
+    }
+    pub(crate) fn engine_source(&self, id: i64) -> Result<Option<Option<Manifest>>> {
+        let row: Option<Option<String>> = self
+            .connection
+            .query_row(
+                "SELECT source_manifest FROM engine_events WHERE record_id=?1",
+                [id],
+                |r| r.get(0),
+            )
+            .optional()?;
+        row.map(|s| s.map(|v| decode(&v)).transpose()).transpose()
+    }
+    pub(crate) fn undo_claim(&self, id: i64) -> Result<Option<i64>> {
+        Ok(self
+            .connection
+            .query_row(
+                "SELECT intent_id FROM undo_claims WHERE execution_id=?1",
+                [id],
+                |r| r.get(0),
+            )
+            .optional()?)
+    }
+    /// Stable append order, not wall-clock order. Used only for bounded run recovery/undo.
+    pub(crate) fn run_events(&self, run: i64) -> Result<Vec<ActionRecord>> {
+        let mut statement = self
+            .connection
+            .prepare("SELECT id,payload FROM action_records WHERE run_id=?1 ORDER BY id DESC")?;
+        let rows =
+            statement.query_map([run], |r| Ok((r.get::<_, i64>(0)?, r.get::<_, String>(1)?)))?;
+        rows.map(|r| {
+            let (id, payload) = r?;
+            Ok(ActionRecord {
+                id,
+                data: decode(&payload)?,
+            })
+        })
+        .collect()
     }
     pub fn action(&self, id: i64) -> Result<Option<ActionRecord>> {
         let payload: Option<String> = self
@@ -447,6 +520,7 @@ fn check_empty(connection: &Connection) -> Result<()> {
         Ok(())
     }
 }
+const SCHEMA_PREFLIGHT_V1: &str = "SELECT r.id,r.profile_id,r.started_at_ms,r.finished_at_ms,r.status,r.message,a.id,a.run_id,a.filename,a.rule_id,a.recorded_at_ms,a.related_record_id,a.payload,g.record_id,g.path,g.rule_id,g.created_at_ms,g.expires_at_ms,q.id,q.run_id,q.chain_index,q.created_at_ms,q.payload,q.decision FROM runs r, action_records a, anti_retrigger g, review_queue q LIMIT 0";
 const SCHEMA_V1: &str = "
 CREATE TABLE runs (
  id INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -488,4 +562,15 @@ CREATE TABLE review_queue (
  UNIQUE(run_id,chain_index)
 );
 CREATE INDEX pending_review ON review_queue(decision,created_at_ms,id);
+";
+
+const SCHEMA_V2: &str = "
+CREATE TABLE engine_events (
+ record_id INTEGER PRIMARY KEY REFERENCES action_records(id),
+ source_manifest TEXT
+);
+CREATE TABLE undo_claims (
+ execution_id INTEGER PRIMARY KEY REFERENCES action_records(id),
+ intent_id INTEGER NOT NULL UNIQUE REFERENCES action_records(id)
+);
 ";

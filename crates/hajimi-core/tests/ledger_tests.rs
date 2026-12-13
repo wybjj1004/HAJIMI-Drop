@@ -164,7 +164,7 @@ fn real_file_reopen_retains_typed_actions_runs_guards_and_reviews() {
     assert_eq!(
         raw.query_row("PRAGMA user_version", [], |r| r.get::<_, i64>(0))
             .unwrap(),
-        1
+        LEDGER_SCHEMA_VERSION
     );
     for table in ["runs", "action_records", "anti_retrigger", "review_queue"] {
         let exists: bool = raw
@@ -333,7 +333,7 @@ fn failed_guard_or_foreign_key_rolls_back_record_without_losing_history() {
 
 #[test]
 fn schema_rejects_future_and_unversioned_content_without_mutating_it() {
-    for version in [2, -1, 0] {
+    for version in [3, -1, 0] {
         let f = Fixture::new();
         {
             let raw = Connection::open(f.db()).unwrap();
@@ -765,7 +765,7 @@ fn incomplete_v1_is_rejected_without_rebuilding_and_missing_parent_fails() {
     assert_eq!(
         raw.query_row("PRAGMA user_version", [], |r| r.get::<_, i64>(0))
             .unwrap(),
-        1
+        LEDGER_SCHEMA_VERSION
     );
 }
 

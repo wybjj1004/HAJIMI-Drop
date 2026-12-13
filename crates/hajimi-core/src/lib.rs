@@ -12,6 +12,7 @@ pub mod matcher;
 pub mod model;
 pub mod planner;
 pub mod template;
+pub mod undo;
 
 pub use error::CoreError;
 pub use i18n::LocalizedMessage;

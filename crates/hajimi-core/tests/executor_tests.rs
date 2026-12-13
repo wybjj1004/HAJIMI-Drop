@@ -2,7 +2,7 @@
 use hajimi_core::{
     executor::{Executor, Selection},
     fs_ops::*,
-    ledger::{ActionRecordDraft, LedgerError, RunStatus},
+    ledger::{LedgerError, RunStatus},
     planner::{PlanInput, Planner},
     LocalizedMessage, Profile,
 };
@@ -63,7 +63,7 @@ impl hajimi_core::executor::ExecutionLedger for NoLedger {
     fn start(&mut self, _: &str, _: i64) -> Result<i64, LedgerError> {
         panic!("unverified plan must not touch ledger")
     }
-    fn append(&mut self, _: &ActionRecordDraft) -> Result<i64, LedgerError> {
+    fn append(&mut self, _: &hajimi_core::executor::ExecutionEvent) -> Result<i64, LedgerError> {
         panic!("unverified plan must not touch ledger")
     }
     fn finish(

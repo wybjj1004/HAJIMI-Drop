@@ -49,10 +49,20 @@ fn now() -> i64 {
         .map(|x| x.as_millis().min(i64::MAX as u128) as i64)
         .unwrap_or(0)
 }
+/// Opaque engine observation; only Executor constructs it, adapters may forward but not forge it.
+pub struct ExecutionEvent {
+    record: ActionRecordDraft,
+    source: Option<Manifest>,
+}
+impl ExecutionEvent {
+    pub fn record(&self) -> &ActionRecordDraft {
+        &self.record
+    }
+}
 /// Injectable durability boundary, not an authorization source.
 pub trait ExecutionLedger {
     fn start(&mut self, profile: &str, time: i64) -> Result<i64, LedgerError>;
-    fn append(&mut self, event: &ActionRecordDraft) -> Result<i64, LedgerError>;
+    fn append(&mut self, event: &ExecutionEvent) -> Result<i64, LedgerError>;
     fn finish(
         &mut self,
         run: i64,
@@ -65,8 +75,8 @@ impl ExecutionLedger for Ledger {
     fn start(&mut self, p: &str, t: i64) -> Result<i64, LedgerError> {
         self.start_run(p, t)
     }
-    fn append(&mut self, e: &ActionRecordDraft) -> Result<i64, LedgerError> {
-        self.record_action(e, None)
+    fn append(&mut self, e: &ExecutionEvent) -> Result<i64, LedgerError> {
+        self.append_engine(&e.record, e.source.as_ref(), None, None)
     }
     fn finish(
         &mut self,
@@ -141,7 +151,8 @@ impl Executor {
                     .get(step.rule_index)
                     .ok_or_else(|| fail("rule_binding"))?
                     .clone();
-                let expected = known.get(&step.from);
+                let expected_source = known.get(&step.from).cloned();
+                let expected = expected_source.as_ref();
                 let source = expected
                     .and_then(|m| m.entries.get(Path::new("")))
                     .map(|e| snapshot(&step.from, &e.metadata))
@@ -166,7 +177,10 @@ impl Executor {
                     related_record_id: None,
                 };
                 let binding = platform.bind_ancestors(&frozen.ancestors[id]);
-                let intent = match ledger.append(&event) {
+                let intent = match ledger.append(&ExecutionEvent {
+                    record: event.clone(),
+                    source: expected.cloned(),
+                }) {
                     Ok(id) => id,
                     Err(_) => {
                         report.uncertain = true;
@@ -277,7 +291,13 @@ impl Executor {
                 event.related_record_id = Some(intent);
                 event.recorded_at_ms = now();
                 report.results.push(event.clone());
-                if ledger.append(&event).is_err() {
+                if ledger
+                    .append(&ExecutionEvent {
+                        record: event.clone(),
+                        source: expected.cloned(),
+                    })
+                    .is_err()
+                {
                     report.uncertain = true;
                     return Ok(report);
                 }
