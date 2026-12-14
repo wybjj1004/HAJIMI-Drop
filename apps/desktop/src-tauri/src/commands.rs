@@ -12,7 +12,7 @@ use hajimi_core::{
         normalize_components, scheduler::observe_source, ScheduleContext, SchedulerError,
         SchedulerEvent, WatchConfig, WatchEngine, WatchFolder, WatchRouter, WatchScheduler,
     },
-    Profile,
+    ActionSpec, ConflictPolicy, LocalizedMessage, Profile,
 };
 use hajimi_ipc::{Outcome, Rejection, Request, Response};
 use hajimi_platform::{windows::WindowsPlatform, windows_fs::WindowsFs, FileLockProbe};
@@ -196,9 +196,13 @@ pub struct Host {
     paused: bool,
     pending_drop: HashMap<String, PendingDrop>,
     pending_order: VecDeque<String>,
+    completed_drop: HashMap<String, DropExecutionResult>,
+    completed_order: VecDeque<String>,
 }
 struct PendingDrop {
-    profile_id: String,
+    profile: Profile,
+    // Planner sorts chains, but template counters depend on native drop order.
+    inputs: Vec<PathBuf>,
     plan: ExecutionPlan,
 }
 #[derive(Debug, Clone, serde::Serialize)]
@@ -212,22 +216,35 @@ pub struct DropPreviewChain {
     pub source: String,
     pub selected_by_default: bool,
     pub requires_high_risk_approval: bool,
-    pub risks: Vec<String>,
+    pub risks: Vec<LocalizedMessage>,
+    pub matches: Vec<DropRuleMatch>,
     pub steps: Vec<DropPreviewStep>,
 }
 #[derive(Debug, Clone, serde::Serialize)]
+pub struct DropRuleMatch {
+    pub rule_id: String,
+    pub name: String,
+    pub reason: LocalizedMessage,
+}
+#[derive(Debug, Clone, serde::Serialize)]
 pub struct DropPreviewStep {
+    pub rule_id: String,
+    pub action: &'static str,
     pub from: String,
     pub to: Option<String>,
     pub status: String,
     pub conflict: bool,
-    pub warnings: Vec<String>,
+    pub conflict_policy: Option<ConflictPolicy>,
+    pub within_plan: bool,
+    pub reason: Option<LocalizedMessage>,
+    pub warning_details: Vec<LocalizedMessage>,
 }
 #[derive(Debug, Clone, serde::Serialize)]
 pub struct DropExecutionResult {
     pub id: String,
-    pub run_id: i64,
+    pub run_id: Option<i64>,
     pub uncertain: bool,
+    pub cleanup_failures: usize,
     pub chains: Vec<DropExecutionChain>,
 }
 #[derive(Debug, Clone, serde::Serialize)]
@@ -243,7 +260,8 @@ pub struct DropExecutionStep {
     pub from: String,
     pub to: Option<String>,
     pub status: String,
-    pub message: String,
+    pub message: LocalizedMessage,
+    pub committed: bool,
 }
 impl Host {
     pub fn open(paths: DataPaths) -> io::Result<Self> {
@@ -260,6 +278,8 @@ impl Host {
             paused: false,
             pending_drop: HashMap::new(),
             pending_order: VecDeque::new(),
+            completed_drop: HashMap::new(),
+            completed_order: VecDeque::new(),
         })
     }
     pub fn request(&mut self, request: Request, notes: &mut Notices) -> Response {
@@ -347,26 +367,67 @@ impl Host {
                     })
             });
         if needs_preview {
-            let preview_id = format!(
-                "drop-{}-{}",
-                std::process::id(),
-                NEXT_PREVIEW.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
-            );
-            let preview = preview_summary(&preview_id, &plan);
-            if self.pending_drop.len() >= 32 {
-                if let Some(oldest) = self.pending_order.pop_front() {
-                    self.pending_drop.remove(&oldest);
-                }
-            }
-            self.pending_drop
-                .insert(preview_id.clone(), PendingDrop { profile_id, plan });
-            self.pending_order.push_back(preview_id);
             notes.reviews += 1;
-            return Some(preview);
+            return Some(self.queue_preview(PendingDrop {
+                profile: self.config.profiles[&profile_id].clone(),
+                inputs,
+                plan,
+            }));
         }
         drop(plan);
         self.apply(&profile_id, &inputs, notes);
         None
+    }
+
+    fn queue_preview(&mut self, pending: PendingDrop) -> DropPreview {
+        let id = format!(
+            "drop-{}-{}",
+            std::process::id(),
+            NEXT_PREVIEW.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
+        );
+        let preview = preview_summary(&id, &pending);
+        if self.pending_drop.len() >= 32 {
+            if let Some(oldest) = self.pending_order.pop_front() {
+                self.pending_drop.remove(&oldest);
+            }
+        }
+        self.pending_drop.insert(id.clone(), pending);
+        self.pending_order.push_back(id);
+        preview
+    }
+
+    fn take_pending(&mut self, id: &str) -> Result<PendingDrop, &'static str> {
+        let pending = self
+            .pending_drop
+            .remove(id)
+            .ok_or("drop.preview_unavailable")?;
+        self.pending_order.retain(|key| key != id);
+        Ok(pending)
+    }
+
+    fn verify_pending_profile(&self, profile: &Profile) -> Result<(), &'static str> {
+        if self.config.profiles.get(&profile.id) != Some(profile)
+            || load_profile(&self.paths).ok().flatten().as_ref() != Some(profile)
+        {
+            return Err("drop.profile_changed");
+        }
+        Ok(())
+    }
+
+    pub fn refresh_pending_drop(&mut self, id: &str) -> Result<DropPreview, &'static str> {
+        // Retire first, even if verification or planning fails. Never enter the auto route.
+        let PendingDrop {
+            profile, inputs, ..
+        } = self.take_pending(id)?;
+        self.verify_pending_profile(&profile)?;
+        let plan = self
+            .plan_drop(&profile.id, &inputs)
+            .map_err(|_| "drop.planning_failed")?;
+        Ok(self.queue_preview(PendingDrop {
+            profile,
+            inputs,
+            plan,
+        }))
     }
 
     pub fn pending_previews(&self) -> Vec<DropPreview> {
@@ -375,7 +436,7 @@ impl Host {
             .filter_map(|id| {
                 self.pending_drop
                     .get(id)
-                    .map(|pending| preview_summary(id, &pending.plan))
+                    .map(|pending| preview_summary(id, pending))
             })
             .collect()
     }
@@ -408,33 +469,17 @@ impl Host {
         {
             return Err("drop.selection_required");
         }
-        if selected.iter().any(|index| {
-            let chain = &plan.chains[*index];
-            (!chain.risks.is_empty()
-                || chain.steps.iter().any(|step| {
-                    matches!(
-                        step.action,
-                        hajimi_core::ActionSpec::Delete {
-                            permanent: true,
-                            ..
-                        }
-                    )
-                }))
-                && !approved.contains(index)
-        }) {
+        if selected
+            .iter()
+            .any(|index| requires_approval(&plan.chains[*index]) && !approved.contains(index))
+        {
             return Err("drop.approval_required");
         }
-        let profile_id = pending.profile_id.clone();
-        if load_profile(&self.paths).ok().flatten().as_ref()
-            != self.config.profiles.get(&profile_id)
-        {
+        if self.verify_pending_profile(&pending.profile).is_err() {
+            self.take_pending(id)?;
             return Err("drop.profile_changed");
         }
-        let pending = self
-            .pending_drop
-            .remove(id)
-            .ok_or("drop.preview_unavailable")?;
-        self.pending_order.retain(|pending| pending != id);
+        let pending = self.take_pending(id)?;
         let sources = pending
             .plan
             .chains
@@ -497,26 +542,31 @@ impl Host {
                                 let (status, message) = match record {
                                     Some(record) => (
                                         action_status_key(record.status).to_owned(),
-                                        record.message.key.clone(),
+                                        record.message.clone(),
                                     ),
                                     None if selected && report.uncertain => (
                                         "uncertain".to_owned(),
-                                        "drop.outcome_uncertain".to_owned(),
+                                        LocalizedMessage::new("drop.outcome_uncertain"),
                                     ),
-                                    None if selected => {
-                                        ("not_run".to_owned(), "drop.not_run".to_owned())
-                                    }
-                                    None => ("skipped".to_owned(), "status.skipped".to_owned()),
+                                    None if selected => (
+                                        "not_run".to_owned(),
+                                        LocalizedMessage::new("drop.not_run"),
+                                    ),
+                                    None => (
+                                        "skipped".to_owned(),
+                                        LocalizedMessage::new("status.skipped"),
+                                    ),
                                 };
                                 DropExecutionStep {
                                     from: from.clone(),
                                     to: to.clone(),
                                     status,
                                     message,
+                                    committed: record.is_some_and(|r| r.committed),
                                 }
                             })
                             .collect::<Vec<_>>();
-                        let status = if !selected {
+                        let status = if !selected || steps.iter().all(|s| s.status == "skipped") {
                             "skipped".to_owned()
                         } else if report.uncertain && records.len() < step_paths[chain_index].len()
                         {
@@ -538,26 +588,82 @@ impl Host {
                         }
                     })
                     .collect();
-                Ok(DropExecutionResult {
+                let result = DropExecutionResult {
                     id: id.to_owned(),
-                    run_id: report.run_id,
+                    run_id: Some(report.run_id),
                     uncertain: report.uncertain,
+                    cleanup_failures: report.cleanup_failures.len(),
                     chains,
-                })
+                };
+                self.cache_drop_result(result.clone());
+                Ok(result)
             }
-            Err(_) => {
+            Err(error) => {
                 notes.failures += 1;
-                Err("drop.execution_failed")
+                let uncertain = DropExecutionResult {
+                    id: id.to_owned(),
+                    run_id: None,
+                    uncertain: true,
+                    cleanup_failures: 0,
+                    chains: sources
+                        .iter()
+                        .enumerate()
+                        .map(|(chain_index, source)| {
+                            let is_selected = selected.contains(&chain_index);
+                            DropExecutionChain {
+                                chain_index: chain_index as u32,
+                                source: source.clone(),
+                                selected: is_selected,
+                                status: if is_selected { "uncertain" } else { "skipped" }
+                                    .to_owned(),
+                                steps: step_paths[chain_index]
+                                    .iter()
+                                    .map(|(from, to)| DropExecutionStep {
+                                        from: from.clone(),
+                                        to: to.clone(),
+                                        status: if is_selected { "uncertain" } else { "skipped" }
+                                            .to_owned(),
+                                        message: if is_selected {
+                                            error.message.clone()
+                                        } else {
+                                            LocalizedMessage::new("status.skipped")
+                                        },
+                                        committed: false,
+                                    })
+                                    .collect(),
+                            }
+                        })
+                        .collect(),
+                };
+                self.cache_drop_result(uncertain.clone());
+                Ok(uncertain)
             }
         }
     }
 
     pub fn reject_pending_drop(&mut self, id: &str) -> Result<(), &'static str> {
-        self.pending_drop
-            .remove(id)
-            .ok_or("drop.preview_unavailable")?;
-        self.pending_order.retain(|pending| pending != id);
-        Ok(())
+        self.take_pending(id).map(drop)
+    }
+
+    pub fn drop_execution_result(&self, id: &str) -> Option<DropExecutionResult> {
+        self.completed_drop.get(id).cloned()
+    }
+
+    pub fn recent_drop_results(&self) -> Vec<DropExecutionResult> {
+        self.completed_order
+            .iter()
+            .filter_map(|id| self.completed_drop.get(id).cloned())
+            .collect()
+    }
+
+    fn cache_drop_result(&mut self, result: DropExecutionResult) {
+        if self.completed_drop.len() >= 32 {
+            if let Some(oldest) = self.completed_order.pop_front() {
+                self.completed_drop.remove(&oldest);
+            }
+        }
+        self.completed_order.push_back(result.id.clone());
+        self.completed_drop.insert(result.id.clone(), result);
     }
 
     fn plan_drop(&self, id: &str, inputs: &[PathBuf]) -> io::Result<ExecutionPlan> {
@@ -718,35 +824,69 @@ impl Host {
     }
 }
 
-fn preview_summary(id: &str, plan: &ExecutionPlan) -> DropPreview {
+fn requires_approval(chain: &hajimi_core::planner::PlanChain) -> bool {
+    !chain.risks.is_empty()
+        || chain.steps.iter().any(|step| {
+            matches!(
+                step.action,
+                ActionSpec::Delete {
+                    permanent: true,
+                    ..
+                }
+            )
+        })
+}
+
+fn preview_summary(id: &str, pending: &PendingDrop) -> DropPreview {
     use hajimi_core::planner::StepStatus::*;
+    let rules = &pending.profile.rules;
     DropPreview {
         id: id.to_owned(),
-        chains: plan
+        chains: pending
+            .plan
             .chains
             .iter()
             .enumerate()
             .map(|(index, chain)| {
-                let requires_high_risk_approval = !chain.risks.is_empty()
-                    || chain.steps.iter().any(|step| {
-                        matches!(
-                            step.action,
-                            hajimi_core::ActionSpec::Delete {
-                                permanent: true,
-                                ..
-                            }
-                        )
-                    });
+                let requires_high_risk_approval = requires_approval(chain);
                 DropPreviewChain {
                     chain_index: index as u32,
                     source: chain.source.path.clone(),
-                    selected_by_default: chain.default_selected && !requires_high_risk_approval,
+                    selected_by_default: !chain.steps.is_empty()
+                        && chain.default_selected
+                        && !requires_high_risk_approval,
                     requires_high_risk_approval,
-                    risks: chain.risks.iter().map(|m| m.key.clone()).collect(),
+                    risks: chain.risks.clone(),
+                    matches: chain
+                        .matches
+                        .iter()
+                        .map(|hit| {
+                            let rule = &rules[hit.rule_index];
+                            DropRuleMatch {
+                                rule_id: rule.id.clone(),
+                                name: rule.name.clone(),
+                                reason: hit.reason.clone(),
+                            }
+                        })
+                        .collect(),
                     steps: chain
                         .steps
                         .iter()
                         .map(|step| DropPreviewStep {
+                            rule_id: rules[step.rule_index].id.clone(),
+                            action: match step.action {
+                                ActionSpec::Move { .. } => "action.move",
+                                ActionSpec::Copy { .. } => "action.copy",
+                                ActionSpec::Rename { .. } => "action.rename",
+                                ActionSpec::Delete {
+                                    permanent: true, ..
+                                } => "action.delete_permanent",
+                                ActionSpec::Delete { .. } => "action.delete_trash",
+                                ActionSpec::Ignore { .. } => "action.ignore",
+                                ActionSpec::Compress { .. } => "action.compress",
+                                ActionSpec::Extract { .. } => "action.extract",
+                                ActionSpec::Unknown(_) => "action.unsupported",
+                            },
                             from: step.from.clone(),
                             to: step.to.clone(),
                             status: match &step.status {
@@ -757,7 +897,13 @@ fn preview_summary(id: &str, plan: &ExecutionPlan) -> DropPreview {
                             }
                             .to_owned(),
                             conflict: step.conflict.is_some(),
-                            warnings: step.warnings.iter().map(|m| m.key.clone()).collect(),
+                            conflict_policy: step.conflict.as_ref().map(|c| c.policy),
+                            within_plan: step.conflict.as_ref().is_some_and(|c| c.within_plan),
+                            reason: match &step.status {
+                                Rejected(m) | NotReached(m) => Some(m.clone()),
+                                _ => None,
+                            },
+                            warning_details: step.warnings.clone(),
                         })
                         .collect(),
                 }

@@ -4,7 +4,7 @@ use hajimi_ipc::windows_pipe::Pipe;
 use std::{
     env, fs,
     io::{self, Write},
-    path::PathBuf,
+    path::{Path, PathBuf},
     thread,
     time::{Duration, Instant},
 };
@@ -30,6 +30,15 @@ pub fn record(app: &AppHandle, text: &str) {
         let _ = writeln!(file, "{text}");
     }
 }
+fn wait_limit(exe_dir: &Path) -> Duration {
+    let name = exe_dir.file_name().and_then(|s| s.to_str());
+    if name.is_some_and(|s| s.starts_with("s404-ui05-")) {
+        Duration::from_secs(1800)
+    } else {
+        Duration::from_secs(300)
+    }
+}
+
 pub fn start(app: &AppHandle) {
     let handle = app.clone();
     let root = app.state::<DataPaths>().root.clone();
@@ -37,6 +46,7 @@ pub fn start(app: &AppHandle) {
         .ok()
         .and_then(|p| p.parent().map(PathBuf::from))
         .unwrap_or_default();
+    let timeout = wait_limit(&dir);
     let s404 = dir
         .file_name()
         .and_then(|s| s.to_str())
@@ -73,7 +83,7 @@ pub fn start(app: &AppHandle) {
         };
         for (i, command) in commands.iter().copied().enumerate() {
             while !root.join(format!("step-{i}")).exists() {
-                if start.elapsed() > Duration::from_secs(300) {
+                if start.elapsed() >= timeout {
                     handle.exit(1);
                     return;
                 }
@@ -185,4 +195,18 @@ fn step(app: &AppHandle, command: &str) -> Result<(), Box<dyn std::error::Error>
     }
     record(app, &format!("{command} {hwnd}"));
     Ok(())
+}
+
+#[test]
+fn wait_limit_only_extends_for_the_manual_probe_directory() {
+    for (dir, seconds) in [
+        ("target/s404-ui05-a", 1800),
+        ("target/s404-ui05-a/s404-other", 300),
+        ("target/s404-ui05", 300),
+        ("target/s404-auto", 300),
+        ("target/s403-ui05-a", 300),
+        ("", 300),
+    ] {
+        assert_eq!(wait_limit(Path::new(dir)).as_secs(), seconds, "{dir}");
+    }
 }

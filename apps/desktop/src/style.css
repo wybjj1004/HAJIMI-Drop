@@ -119,8 +119,38 @@ h2 {
 .check { display: flex; align-items: center; gap: 0.55rem; cursor: pointer; }
 .check input { width: 1rem; height: 1rem; accent-color: #187b66; }
 #floating-status { min-height: 1.5em; }
-.preview { margin-top: 1.5rem; padding: 1rem; border-radius: 0.75rem; background: #e5efea; }
-.preview ol { padding-left: 1.4rem; }
-.preview li { padding: 0.25rem 0 0.75rem; overflow-wrap: anywhere; }
-.preview li p { white-space: pre-wrap; margin-top: 0.35rem; }
+.preview {
+  box-sizing: border-box;
+  width: min(58rem, 92vw);
+  max-height: 88vh;
+  overflow: auto;
+  padding: clamp(1rem, 3vw, 1.75rem);
+  border: 1px solid #cadbd5;
+  border-radius: 1rem;
+  background: #f7faf8;
+  color: #163d43;
+  box-shadow: 0 1.5rem 5rem #102c3060;
+}
+.preview::backdrop { background: #102c30a6; backdrop-filter: blur(3px); }
+.preview > h2 { font-size: 1.4rem; }
+.preview-card { padding-block: 1rem; border-top: 1px solid #cadbd5; }
+.preview-card > header { align-items: center; gap: 0.5rem; padding: 0; margin: 0 0 0.75rem; border: 0; }
+.preview-card > header h3 { margin: 0 auto 0 0; font-size: 1.05rem; }
+.preview-card > header button, .preview-actions button { padding: 0.45rem 0.75rem; font-size: 0.9rem; }
+.preview-chain { margin-block: 0.8rem; padding: 0.75rem 1rem; border-left: 3px solid #8fb2a6; background: #eaf2ee; overflow-wrap: anywhere; }
+.preview-chain ol { margin: 0.4rem 0; padding-left: 1.4rem; }
+.preview-chain li { padding: 0.25rem 0 0.55rem; }
+.preview-chain p { white-space: pre-wrap; margin-top: 0.35rem; }
+.preview-chain .preview-detail { margin: 0.5rem 0; }
+.preview-step { border-bottom: 1px solid #d5e3dd; }
 .preview .risk { color: #7b341e; font-weight: 600; }
+.preview-check { font-weight: 600; }
+.preview-check input { flex: 0 0 auto; }
+.preview-actions { display: flex; flex-wrap: wrap; justify-content: flex-end; gap: 0.6rem; padding-top: 0.8rem; }
+.preview-count { font-weight: 600; }
+.preview-result { border-top: 2px solid #187b66; }
+@media (max-width: 36rem) {
+  .preview-card > header { align-items: stretch; flex-direction: column; }
+  .preview-card > header h3 { margin: 0; }
+  .preview-card > header button { width: 100%; }
+}

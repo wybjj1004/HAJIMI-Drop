@@ -24,6 +24,9 @@ fn register<R: tauri::Runtime>(builder: tauri::Builder<R>, paths: DataPaths) -> 
         drop_window::get_floating_settings,
         drop_window::set_floating_settings,
         lifecycle::get_pending_drop_previews,
+        lifecycle::refresh_drop_preview,
+        lifecycle::get_drop_execution_result,
+        lifecycle::get_recent_drop_execution_results,
         lifecycle::approve_drop_preview,
         lifecycle::reject_drop_preview
     ]);

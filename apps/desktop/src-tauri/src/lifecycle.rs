@@ -168,10 +168,44 @@ pub fn get_pending_drop_previews(
     let Some(shared) = host.0.upgrade() else {
         return Vec::new();
     };
-    let Ok(host) = shared.try_lock() else {
+    // A read on WebView startup must not lose pending plans to a concurrent watch tick.
+    let Ok(host) = shared.lock() else {
         return Vec::new();
     };
     host.pending_previews()
+}
+
+#[tauri::command]
+pub fn refresh_drop_preview(
+    host: tauri::State<'_, DesktopHost>,
+    id: String,
+) -> Result<crate::commands::DropPreview, String> {
+    let shared = host.0.upgrade().ok_or("drop.preview_unavailable")?;
+    let mut host = shared.try_lock().map_err(|_| "ipc.busy")?;
+    host.refresh_pending_drop(&id).map_err(str::to_owned)
+}
+
+#[tauri::command]
+pub fn get_drop_execution_result(
+    host: tauri::State<'_, DesktopHost>,
+    id: String,
+) -> Option<crate::commands::DropExecutionResult> {
+    let shared = host.0.upgrade()?;
+    let host = shared.lock().ok()?;
+    host.drop_execution_result(&id)
+}
+
+#[tauri::command]
+pub fn get_recent_drop_execution_results(
+    host: tauri::State<'_, DesktopHost>,
+) -> Vec<crate::commands::DropExecutionResult> {
+    let Some(shared) = host.0.upgrade() else {
+        return Vec::new();
+    };
+    let Ok(host) = shared.lock() else {
+        return Vec::new();
+    };
+    host.recent_drop_results()
 }
 
 #[tauri::command]

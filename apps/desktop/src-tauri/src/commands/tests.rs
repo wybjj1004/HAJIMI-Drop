@@ -208,6 +208,208 @@ fn floating_high_risk_requires_an_explicit_second_approval() -> Result {
 }
 
 #[test]
+fn preview_refresh_uses_original_order_and_never_applies_the_new_plan() -> Result {
+    let f = Fixture::new()?;
+    f.profile(json!({"type":"rename","template":"{counter}.txt"}))?;
+    let mut host = Host::open(f.1.clone())?;
+    let mut notes = Notices::default();
+    let a = f.0.join("a.txt");
+    let z = f.0.join("z.txt");
+    fs::write(&a, "old")?;
+    fs::write(&z, "keep")?;
+    let old = host
+        .drop_paths(vec![z.clone(), a.clone()], true, &mut notes)
+        .ok_or("preview")?;
+    let dto = serde_json::to_value(&old)?;
+    assert_eq!(
+        dto["chains"][0]["matches"][0],
+        json!({"rule_id":"r1","name":"Sort","reason":{"key":"evaluator.all_matched","params":{"condition_count":0}}})
+    );
+    assert_eq!(dto["chains"][0]["steps"][0]["action"], "action.rename");
+    fs::write(&a, "changed")?;
+    let new = host.refresh_pending_drop(&old.id)?;
+    assert_ne!(old.id, new.id);
+    assert_eq!(host.pending_previews().len(), 1);
+    assert!(new.chains[0].steps[0]
+        .to
+        .as_deref()
+        .is_some_and(|p| p.ends_with("/2.txt")));
+    assert!(matches!(
+        host.approve_pending_drop(&old.id, vec![0], vec![], &mut notes),
+        Err("drop.preview_unavailable")
+    ));
+    assert_eq!(fs::read(&a)?, b"changed");
+    for (ids, approvals) in [
+        (vec![], vec![]),
+        (vec![0, 0], vec![]),
+        (vec![2], vec![]),
+        (vec![1], vec![0]),
+    ] {
+        assert!(matches!(
+            host.approve_pending_drop(&new.id, ids, approvals, &mut notes),
+            Err("drop.selection_required")
+        ));
+    }
+    let result = host.approve_pending_drop(&new.id, vec![0], vec![], &mut notes)?;
+    assert_eq!(result.chains[0].steps[0].status, "succeeded");
+    assert_eq!(result.chains[1].steps[0].status, "skipped");
+    assert_eq!(fs::read(f.0.join("2.txt"))?, b"changed");
+    assert_eq!(fs::read(&z)?, b"keep");
+    Ok(())
+}
+
+#[test]
+fn preview_reject_and_failed_refresh_retire_the_id() -> Result {
+    let f = Fixture::new()?;
+    let mut host = Host::open(f.1.clone())?;
+    let source = f.0.join("incoming.txt");
+    fs::write(&source, "keep")?;
+    let mut notes = Notices::default();
+    let old = host
+        .drop_paths(vec![source.clone()], true, &mut notes)
+        .ok_or("preview")?;
+    host.reject_pending_drop(&old.id)?;
+    assert!(matches!(
+        host.refresh_pending_drop(&old.id),
+        Err("drop.preview_unavailable")
+    ));
+    assert_eq!(fs::read(&source)?, b"keep");
+    let old = host
+        .drop_paths(vec![source.clone()], true, &mut notes)
+        .ok_or("preview")?;
+    fs::rename(&source, f.0.join("elsewhere"))?;
+    assert!(matches!(
+        host.refresh_pending_drop(&old.id),
+        Err("drop.planning_failed")
+    ));
+    assert!(matches!(
+        host.approve_pending_drop(&old.id, vec![0], vec![], &mut notes),
+        Err("drop.preview_unavailable")
+    ));
+    assert!(host.pending_previews().is_empty());
+    Ok(())
+}
+
+#[test]
+fn preview_same_id_profile_reload_cannot_authorize_a_frozen_plan() -> Result {
+    let f = Fixture::new()?;
+    let mut host = Host::open(f.1.clone())?;
+    let source = f.0.join("incoming.txt");
+    fs::write(&source, "keep")?;
+    let mut notes = Notices::default();
+    let old = host
+        .drop_paths(vec![source.clone()], true, &mut notes)
+        .ok_or("preview")?;
+    f.profile(json!({"type":"rename","template":"other.txt"}))?;
+    assert_eq!(
+        host.request(Request::ReloadConfig {}, &mut notes),
+        Response::Reloaded {}
+    );
+    assert!(matches!(
+        host.refresh_pending_drop(&old.id),
+        Err("drop.profile_changed")
+    ));
+    assert!(matches!(
+        host.approve_pending_drop(&old.id, vec![0], vec![], &mut notes),
+        Err("drop.preview_unavailable")
+    ));
+    assert_eq!(fs::read(source)?, b"keep");
+    assert!(host.pending_previews().is_empty());
+    Ok(())
+}
+
+#[test]
+fn preview_refuses_changed_source_and_new_target_without_replanning() -> Result {
+    let f = Fixture::new()?;
+    let mut host = Host::open(f.1.clone())?;
+    let source = f.0.join("incoming.txt");
+    let target = f.0.join("sorted.txt");
+    fs::write(&source, "initial")?;
+    let mut notes = Notices::default();
+    for status in ["stale", "conflict"] {
+        let plan = host
+            .drop_paths(vec![source.clone()], true, &mut notes)
+            .ok_or("preview")?;
+        fs::write(
+            if status == "stale" { &source } else { &target },
+            "changed contents",
+        )?;
+        let report = host.approve_pending_drop(&plan.id, vec![0], vec![], &mut notes)?;
+        assert_eq!(report.chains[0].steps[0].status, status);
+        assert_eq!(fs::read(&source)?, b"changed contents");
+        assert!(host.pending_previews().is_empty());
+    }
+    assert_eq!(fs::read(target)?, b"changed contents");
+    assert!(!f.0.join("sorted (1).txt").exists());
+    Ok(())
+}
+
+#[test]
+fn preview_uncertain_run_preserves_step_evidence_and_cannot_be_replayed() -> Result {
+    let f = Fixture::new()?;
+    let mut host = Host::open(f.1.clone())?;
+    let source = f.0.join("incoming.txt");
+    fs::write(&source, "once")?;
+    let mut notes = Notices::default();
+    let old = host
+        .drop_paths(vec![source], true, &mut notes)
+        .ok_or("preview")?;
+    let db = rusqlite::Connection::open(&f.1.history)?;
+    db.execute_batch(
+        "CREATE TRIGGER stop_summary BEFORE UPDATE ON runs BEGIN SELECT RAISE(ABORT,'test'); END;",
+    )?;
+    let report = host.approve_pending_drop(&old.id, vec![0], vec![], &mut notes)?;
+    assert!(report.uncertain);
+    assert_eq!(report.chains[0].steps[0].status, "succeeded");
+    assert!(matches!(
+        host.approve_pending_drop(&old.id, vec![0], vec![], &mut notes),
+        Err("drop.preview_unavailable")
+    ));
+    assert!(matches!(
+        host.refresh_pending_drop(&old.id),
+        Err("drop.preview_unavailable")
+    ));
+    assert_eq!(fs::read(f.0.join("sorted.txt"))?, b"once");
+    assert_eq!(
+        db.query_row("SELECT count(*) FROM runs", [], |row| row.get::<_, i64>(0))?,
+        1
+    );
+    Ok(())
+}
+
+#[test]
+fn preview_execution_error_is_cached_as_uncertain_and_cannot_be_replayed() -> Result {
+    let f = Fixture::new()?;
+    let mut host = Host::open(f.1.clone())?;
+    let source = f.0.join("incoming.txt");
+    fs::write(&source, "keep")?;
+    let mut notes = Notices::default();
+    let preview = host
+        .drop_paths(vec![source.clone()], true, &mut notes)
+        .ok_or("preview")?;
+    let db = rusqlite::Connection::open(&f.1.history)?;
+    db.execute_batch(
+        "CREATE TRIGGER stop_start BEFORE INSERT ON runs BEGIN SELECT RAISE(ABORT,'test'); END;",
+    )?;
+    let result = host.approve_pending_drop(&preview.id, vec![0], vec![], &mut notes)?;
+    assert_eq!(result.run_id, None);
+    assert!(result.uncertain);
+    assert_eq!(result.chains[0].steps[0].status, "uncertain");
+    let cached = host
+        .drop_execution_result(&preview.id)
+        .ok_or("missing cached result")?;
+    assert_eq!(cached.id, preview.id);
+    assert!(cached.uncertain);
+    assert_eq!(cached.chains[0].steps[0].status, "uncertain");
+    assert!(matches!(
+        host.approve_pending_drop(&preview.id, vec![0], vec![], &mut notes),
+        Err("drop.preview_unavailable")
+    ));
+    assert_eq!(fs::read(source)?, b"keep");
+    Ok(())
+}
+
+#[test]
 fn floating_low_risk_default_path_executes_via_the_shared_scheduler() -> Result {
     let f = Fixture::new()?;
     let mut host = Host::open(f.1.clone())?;
