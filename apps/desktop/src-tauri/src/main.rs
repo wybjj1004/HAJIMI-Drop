@@ -2,6 +2,8 @@
 
 #[cfg(windows)]
 mod commands;
+#[cfg(windows)]
+mod drop_window;
 mod i18n;
 #[cfg(windows)]
 mod lifecycle;
@@ -14,13 +16,23 @@ use paths::DataPaths;
 use tauri::{Manager, WebviewUrl, WebviewWindowBuilder};
 
 fn register<R: tauri::Runtime>(builder: tauri::Builder<R>, paths: DataPaths) -> tauri::Builder<R> {
+    let builder = builder.manage(i18n::Language::new(&paths)).manage(paths);
+    #[cfg(windows)]
+    let builder = builder.invoke_handler(tauri::generate_handler![
+        i18n::list_locales,
+        i18n::load_locale,
+        drop_window::get_floating_settings,
+        drop_window::set_floating_settings,
+        lifecycle::get_pending_drop_previews,
+        lifecycle::approve_drop_preview,
+        lifecycle::reject_drop_preview
+    ]);
+    #[cfg(not(windows))]
+    let builder = builder.invoke_handler(tauri::generate_handler![
+        i18n::list_locales,
+        i18n::load_locale
+    ]);
     builder
-        .manage(i18n::Language::new(&paths))
-        .manage(paths)
-        .invoke_handler(tauri::generate_handler![
-            i18n::list_locales,
-            i18n::load_locale
-        ])
 }
 
 #[cfg(windows)]
@@ -62,6 +74,7 @@ mod probe;
 
 #[cfg(windows)]
 fn main() -> Result<(), Box<dyn std::error::Error>> {
+    drop_window::enable_per_monitor_dpi()?;
     #[cfg(not(feature = "lifecycle-probe"))]
     let (name, pipe) = (
         "hajimi-drop".to_owned(),

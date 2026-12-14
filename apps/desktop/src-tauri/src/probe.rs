@@ -4,6 +4,7 @@ use hajimi_ipc::windows_pipe::Pipe;
 use std::{
     env, fs,
     io::{self, Write},
+    path::PathBuf,
     thread,
     time::{Duration, Instant},
 };
@@ -12,7 +13,7 @@ use tauri::{AppHandle, Manager};
 pub fn endpoint() -> Result<(String, Pipe), Box<dyn std::error::Error>> {
     let dir = env::current_exe()?.parent().ok_or("exe")?.to_owned();
     let name = dir.file_name().and_then(|s| s.to_str()).ok_or("dir")?;
-    if !name.starts_with("s403-")
+    if !(name.starts_with("s403-") || name.starts_with("s404-"))
         || !dir.join("portable.flag").is_file()
         || dir
             .parent()
@@ -32,21 +33,101 @@ pub fn record(app: &AppHandle, text: &str) {
 pub fn start(app: &AppHandle) {
     let handle = app.clone();
     let root = app.state::<DataPaths>().root.clone();
+    let dir = env::current_exe()
+        .ok()
+        .and_then(|p| p.parent().map(PathBuf::from))
+        .unwrap_or_default();
+    let s404 = dir
+        .file_name()
+        .and_then(|s| s.to_str())
+        .is_some_and(|s| s.starts_with("s404-"));
+    if s404 {
+        if let Err(error) = crate::drop_window::FloatingTarget::toggle() {
+            record(app, &format!("error cannot hide initial target: {error}"));
+            app.exit(1);
+            return;
+        }
+        record(app, "floating_initially_hidden");
+    }
     record(app, "ready");
     thread::spawn(move || {
         let start = Instant::now();
-        for (i, command) in ["open", "close", "open", "minimize", "quit"]
-            .into_iter()
-            .enumerate()
-        {
+        let commands: &[&str] = if s404 {
+            &[
+                "floating_show",
+                "floating_move",
+                "floating_hide",
+                "floating_destroy",
+                "floating_rebuild",
+                "route_auto",
+                "route_preview",
+                "route_risk",
+                "open",
+                "close",
+                "open",
+                "minimize",
+                "quit",
+            ]
+        } else {
+            &["open", "close", "open", "minimize", "quit"]
+        };
+        for (i, command) in commands.iter().copied().enumerate() {
             while !root.join(format!("step-{i}")).exists() {
-                if root.join("step-4").exists() || start.elapsed() > Duration::from_secs(300) {
+                if start.elapsed() > Duration::from_secs(300) {
                     handle.exit(1);
                     return;
                 }
                 thread::sleep(Duration::from_millis(100));
             }
             let app = handle.clone();
+            if command.starts_with("route_") {
+                if command == "route_preview" {
+                    let mut settings =
+                        crate::drop_window::load_settings(&root.join("floating.json"))
+                            .unwrap_or_default();
+                    settings.always_preview = true;
+                    if crate::drop_window::save_settings(&root.join("floating.json"), &settings)
+                        .is_err()
+                    {
+                        record(&app, "error cannot set isolated preview fixture");
+                        app.exit(1);
+                        return;
+                    }
+                }
+                let paths = match command {
+                    "route_auto" => vec![dir.join("inbox/auto.txt"), dir.join("inbox/folder")],
+                    "route_preview" => vec![dir.join("inbox/review.txt")],
+                    "route_risk" => {
+                        let mut settings =
+                            crate::drop_window::load_settings(&root.join("floating.json"))
+                                .unwrap_or_default();
+                        settings.always_preview = false;
+                        if crate::drop_window::save_settings(&root.join("floating.json"), &settings)
+                            .is_err()
+                        {
+                            record(&app, "error cannot set isolated risk fixture");
+                            app.exit(1);
+                            return;
+                        }
+                        vec![dir.join("inbox/risk.pdf.exe")]
+                    }
+                    _ => unreachable!(),
+                };
+                if crate::drop_window::probe_drop(&app, &paths).is_err() {
+                    record(&app, &format!("error native drop ingress {command}"));
+                    app.exit(1);
+                    return;
+                }
+                record(
+                    &app,
+                    &format!(
+                        "{command} submitted paths={} preview={}",
+                        paths.len(),
+                        command != "route_auto"
+                    ),
+                );
+                continue;
+            }
             if handle
                 .run_on_main_thread(move || {
                     if command == "quit" {
@@ -66,8 +147,32 @@ pub fn start(app: &AppHandle) {
     });
 }
 fn step(app: &AppHandle, command: &str) -> Result<(), Box<dyn std::error::Error>> {
-    if command == "open" {
-        lifecycle::open_settings(app)?;
+    match command {
+        "floating_show" | "floating_hide" => {
+            crate::drop_window::FloatingTarget::toggle()?;
+            let geometry = crate::drop_window::probe_geometry()
+                .ok_or_else(|| io::Error::other("floating window missing"))?;
+            record(app, &format!("{command} hwnd={} dpi={} width={} height={} x={} y={} visible={} gdi={} user={}", geometry.hwnd, geometry.dpi, geometry.width, geometry.height, geometry.x, geometry.y, geometry.visible, geometry.gdi, geometry.user));
+            return Ok(());
+        }
+        "floating_destroy" => {
+            crate::drop_window::shutdown();
+            return Ok(());
+        }
+        "floating_rebuild" => {
+            crate::drop_window::install(app)?;
+            let geometry = crate::drop_window::probe_geometry()
+                .ok_or_else(|| io::Error::other("floating rebuild missing"))?;
+            record(app, &format!("floating_rebuilt hwnd={} dpi={} width={} height={} x={} y={} visible={} gdi={} user={}", geometry.hwnd, geometry.dpi, geometry.width, geometry.height, geometry.x, geometry.y, geometry.visible, geometry.gdi, geometry.user));
+            return Ok(());
+        }
+        "floating_move" => {
+            let (x, y) = crate::drop_window::probe_move_position(321, 246)?;
+            record(app, &format!("floating_moved x={x} y={y}"));
+            return Ok(());
+        }
+        "open" => lifecycle::open_settings(app)?,
+        _ => {}
     }
     let window = app
         .get_webview_window("settings")

@@ -150,6 +150,9 @@ pub fn notify(app: &AppHandle, notes: Notices) {
             lines.push(locale.text(key).replace("{count}", &count.to_string()));
         }
     }
+    if let Some(key) = notes.detail {
+        lines.push(locale.text(key).to_owned());
+    }
     fill(&mut data.szInfoTitle, locale.text("app.name"));
     fill(&mut data.szInfo, &lines.join("\n"));
     // SAFETY: initialized bounded, terminated buffers, same live icon as NIM_ADD.

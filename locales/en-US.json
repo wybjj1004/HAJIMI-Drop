@@ -17,7 +17,21 @@
     "hint": "Add a .json language pack to the locales folder in your data directory, then refresh the list.",
     "refreshed": "List refreshed. Available languages: {count}.",
     "unavailable": "Could not load the language pack. Refresh the list and try again.",
-    "save_failed": "Could not save your language. Check write access to the data directory."
+    "save_failed": "Could not save your language. Check write access to the data directory.",
+    "floating_title": "Floating Drop Target",
+    "floating_image": "BMP image path",
+    "floating_image_hint": "Leave blank for the default style. The native window uses Windows BMP images.",
+    "floating_opacity": "Opacity",
+    "floating_save": "Save floating target settings",
+    "always_preview": "Always preview and approve first",
+    "floating_saved": "Floating target settings saved.",
+    "preview_waiting": "Waiting for review. No files have been changed.",
+    "preview_title": "Drop plan awaiting approval",
+    "preview_plan": "Frozen plan",
+    "preview_high_risk": "High risk — requires explicit approval",
+    "preview_no_actions": "No executable actions were planned for this item.",
+    "drop_target": "Drop files",
+    "image_unavailable": "This BMP image could not be read. Check the file path and access."
   },
   "cli": {
     "help": "hajimi-drop [--lang zh-CN|en-US] <command>\n\n  check --config <profile.json>                    Validate the profile and enabled rules\n  run --config <profile.json> [--dry-run|--apply] [--] <path>...\n      Defaults to a preview. Only --apply requests execution from the desktop app.\n      When offline, runs locally and blocks the batch on risk, conflict or refusal.\n      Directories are handled as a whole.\n  undo --config <profile.json> <run-id>            Conditionally undo a run in the adjacent history.sqlite\n  import-legacy <legacy.ini> [--output <new.json>]\n      Imported rules are disabled. Without --output, JSON goes to stdout and warnings to stderr.\n\nExit codes  0 complete  1 incomplete  2 invalid arguments or profile  3 outcome unknown, check history before retrying.",
@@ -149,16 +163,40 @@
     "schema_version_unsupported": "Unsupported profile schema version {actual}; expected {expected}",
     "json_invalid": "Invalid profile JSON ({category}, line {line}, column {column})"
   },
+  "drop": {
+    "target": "Drop files",
+    "image_unavailable": "This BMP image is invalid or cannot be read. Check the file path and image contents.",
+    "path_unrepresentable": "A dropped Windows path cannot be represented safely. No items were changed.",
+    "profile_unavailable": "No usable profile is configured. No items were changed.",
+    "profile_changed": "The active profile changed. Review the drop again before continuing.",
+    "planning_failed": "The drop could not be planned safely. No items were changed.",
+    "preview_unavailable": "This plan is no longer available. Drop the items again to review them.",
+    "selection_required": "Select at least one executable chain and explicitly approve each selected high-risk chain.",
+    "approval_required": "A selected high-risk chain needs separate explicit approval.",
+    "selection_invalid": "The selected chains are invalid. Refresh the pending plans and try again.",
+    "execution_failed": "Execution could not start. Review the file history before retrying.",
+    "outcome_uncertain": "The outcome is uncertain. Check history and files before trying again.",
+    "not_run": "This step did not run.",
+    "settings_unavailable": "Floating-target settings could not be loaded.",
+    "settings_save_failed": "Floating-target settings could not be saved."
+  },
   "platform": {
     "operation_failed": "Platform operation failed ({operation}: {reason})"
   },
   "status": {
+    "planned": "Planned",
+    "not_reached": "Not reached",
+    "rejected": "Rejected",
+    "started": "Started",
+    "succeeded": "Succeeded",
     "success": "Success",
     "skipped": "Skipped",
     "stale": "Source file changed since preview; execution rejected",
     "conflict": "New destination conflict detected; execution rejected",
     "failed": "Failed",
-    "cancelled": "Cancelled"
+    "cancelled": "Cancelled",
+    "uncertain": "Outcome uncertain",
+    "not_run": "Not run"
   },
   "risk": {
     "permanent_delete": "High Risk: Permanent delete cannot be undone",

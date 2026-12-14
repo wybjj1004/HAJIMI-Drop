@@ -18,7 +18,7 @@ use std::{
     thread,
     time::Duration,
 };
-use tauri::{AppHandle, Manager, RunEvent, WebviewUrl, WebviewWindowBuilder, WindowEvent};
+use tauri::{AppHandle, Emitter, Manager, RunEvent, WebviewUrl, WebviewWindowBuilder, WindowEvent};
 
 #[allow(unsafe_code)]
 pub fn instance(name: &str) -> io::Result<Option<OwnedHandle>> {
@@ -75,6 +75,70 @@ struct Services {
 /// alive after shutdown. Never expose Request as a webview command.
 pub struct DesktopHost(Weak<Mutex<Host>>);
 impl DesktopHost {
+    pub fn drop_paths(&self, app: &AppHandle, paths: Vec<std::path::PathBuf>) -> bool {
+        #[cfg(feature = "lifecycle-probe")]
+        let path_count = paths.len();
+        let Some(shared) = self.0.upgrade() else {
+            return false;
+        };
+        let Ok(mut host) = shared.try_lock() else {
+            notify(
+                app,
+                Notices {
+                    failures: 1,
+                    ..Default::default()
+                },
+            );
+            return false;
+        };
+        let mut notes = Notices::default();
+        let settings =
+            crate::drop_window::load_settings(&app.state::<DataPaths>().root.join("floating.json"));
+        let preview = match settings {
+            Ok(settings) => host.drop_paths(paths, settings.always_preview, &mut notes),
+            Err(_) => {
+                notes.failures += 1;
+                None
+            }
+        };
+        let is_preview = preview.is_some();
+        #[cfg(feature = "lifecycle-probe")]
+        let pending_count = host.pending_previews().len();
+        drop(host);
+        if let Some(preview) = preview {
+            let handle = app.clone();
+            let _ = app.run_on_main_thread(move || {
+                if open_settings(&handle).is_err() {
+                    notify(
+                        &handle,
+                        Notices {
+                            failures: 1,
+                            ..Default::default()
+                        },
+                    );
+                    return;
+                }
+                #[cfg(feature = "lifecycle-probe")]
+                crate::probe::record(
+                    &handle,
+                    &format!("preview_window_open id={} label=settings", preview.id),
+                );
+                // The persistent pending query is authoritative if this event beats the
+                // newly created WebView's listener. The frontend also subscribes before querying.
+                let _ = handle.emit("drop-preview", preview);
+            });
+        }
+        #[cfg(feature = "lifecycle-probe")]
+        crate::probe::record(
+            app,
+            &format!("native_drop paths={path_count} preview={is_preview}"),
+        );
+        #[cfg(feature = "lifecycle-probe")]
+        crate::probe::record(app, &format!("pending_previews count={pending_count}"));
+        notify(app, notes);
+        is_preview
+    }
+
     pub fn dispatch(&self, app: &AppHandle, request: Request) -> Response {
         let Some(shared) = self.0.upgrade() else {
             return Response::Rejected {
@@ -95,6 +159,40 @@ impl DesktopHost {
         notify(app, notes);
         response
     }
+}
+
+#[tauri::command]
+pub fn get_pending_drop_previews(
+    host: tauri::State<'_, DesktopHost>,
+) -> Vec<crate::commands::DropPreview> {
+    let Some(shared) = host.0.upgrade() else {
+        return Vec::new();
+    };
+    let Ok(host) = shared.try_lock() else {
+        return Vec::new();
+    };
+    host.pending_previews()
+}
+
+#[tauri::command]
+pub fn approve_drop_preview(
+    host: tauri::State<'_, DesktopHost>,
+    id: String,
+    selected_ids: Vec<usize>,
+    approved_high_risk_ids: Vec<usize>,
+) -> Result<crate::commands::DropExecutionResult, String> {
+    let shared = host.0.upgrade().ok_or("drop.preview_unavailable")?;
+    let mut host = shared.try_lock().map_err(|_| "ipc.busy")?;
+    let mut notes = Notices::default();
+    host.approve_pending_drop(&id, selected_ids, approved_high_risk_ids, &mut notes)
+        .map_err(str::to_owned)
+}
+
+#[tauri::command]
+pub fn reject_drop_preview(host: tauri::State<'_, DesktopHost>, id: String) -> Result<(), String> {
+    let shared = host.0.upgrade().ok_or("drop.preview_unavailable")?;
+    let mut host = shared.try_lock().map_err(|_| "ipc.busy")?;
+    host.reject_pending_drop(&id).map_err(str::to_owned)
 }
 impl Services {
     fn start(app: &AppHandle, pipe: Pipe) -> Result<Self, Box<dyn std::error::Error>> {
@@ -150,18 +248,31 @@ pub fn run(paths: DataPaths, pipe: Pipe) -> Result<(), Box<dyn std::error::Error
         .build(tauri::generate_context!())?;
     let mut services = Some(Services::start(app.handle(), pipe)?);
     let mut tray = None;
+    let mut floating_installed = false;
     let result = app.run_return(move |handle, event| match event {
-        RunEvent::Ready => match tray::Tray::install(handle) {
-            Ok(icon) => {
-                tray = Some(icon);
-                #[cfg(feature = "lifecycle-probe")]
-                crate::probe::start(handle);
-            }
-            Err(err) => {
+        RunEvent::Ready => {
+            if let Err(err) = crate::drop_window::install(handle) {
                 eprintln!("{err}");
                 handle.exit(1);
+                return;
             }
-        },
+            floating_installed = true;
+            handle.manage(tray::FloatingTarget {
+                visible: crate::drop_window::FloatingTarget::visible,
+                toggle: crate::drop_window::FloatingTarget::toggle,
+            });
+            match tray::Tray::install(handle) {
+                Ok(icon) => {
+                    tray = Some(icon);
+                    #[cfg(feature = "lifecycle-probe")]
+                    crate::probe::start(handle);
+                }
+                Err(err) => {
+                    eprintln!("{err}");
+                    handle.exit(1);
+                }
+            }
+        }
         #[cfg(feature = "lifecycle-probe")]
         RunEvent::WindowEvent {
             label,
@@ -188,6 +299,10 @@ pub fn run(paths: DataPaths, pipe: Pipe) -> Result<(), Box<dyn std::error::Error
         RunEvent::Exit => {
             let stopped = services.take().is_none_or(Services::shutdown);
             let removed = tray.take().is_none_or(tray::Tray::remove);
+            if floating_installed {
+                crate::drop_window::shutdown();
+                floating_installed = false;
+            }
             #[cfg(feature = "lifecycle-probe")]
             crate::probe::record(handle, &format!("shutdown {stopped} {removed}"));
             if !stopped || !removed {

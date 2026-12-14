@@ -9,7 +9,7 @@ body {
 }
 
 main {
-  width: min(34rem, 88vw);
+  width: min(38rem, 88vw);
   padding-block: 2rem;
   overflow-wrap: anywhere;
 }
@@ -86,3 +86,41 @@ button:hover:enabled {
   margin-top: 1rem;
   min-height: 1.5em;
 }
+
+.floating-settings {
+  margin-top: 1.75rem;
+  padding-top: 1.25rem;
+  border-top: 1px solid #cadbd5;
+}
+
+h2 {
+  margin: 0 0 1rem;
+  font-size: 1.15rem;
+}
+
+#floating-settings {
+  display: grid;
+  gap: 0.625rem;
+}
+
+#floating-image {
+  box-sizing: border-box;
+  width: 100%;
+  font: inherit;
+  padding: 0.6rem 0.75rem;
+  color: inherit;
+  background: white;
+  border: 1px solid #79948b;
+  border-radius: 0.5rem;
+}
+
+#floating-image-hint { margin-bottom: 0.5rem; }
+#floating-opacity { width: 100%; accent-color: #187b66; }
+.check { display: flex; align-items: center; gap: 0.55rem; cursor: pointer; }
+.check input { width: 1rem; height: 1rem; accent-color: #187b66; }
+#floating-status { min-height: 1.5em; }
+.preview { margin-top: 1.5rem; padding: 1rem; border-radius: 0.75rem; background: #e5efea; }
+.preview ol { padding-left: 1.4rem; }
+.preview li { padding: 0.25rem 0 0.75rem; overflow-wrap: anywhere; }
+.preview li p { white-space: pre-wrap; margin-top: 0.35rem; }
+.preview .risk { color: #7b341e; font-weight: 600; }

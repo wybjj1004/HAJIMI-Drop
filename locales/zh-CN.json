@@ -17,7 +17,21 @@
     "hint": "将语言包（.json）放入数据目录的 locales 文件夹后，刷新列表即可选择。",
     "refreshed": "已刷新，共 {count} 种语言。",
     "unavailable": "无法加载语言包，请刷新列表后重试。",
-    "save_failed": "未能保存语言选择，请检查数据目录的写入权限。"
+    "save_failed": "未能保存语言选择，请检查数据目录的写入权限。",
+    "floating_title": "悬浮拖放框",
+    "floating_image": "BMP 图像路径",
+    "floating_image_hint": "留空使用默认样式；图像使用 Windows BMP 文件。",
+    "floating_opacity": "透明度",
+    "floating_save": "保存悬浮框设置",
+    "always_preview": "始终先预览并审批",
+    "floating_saved": "悬浮框设置已保存。",
+    "preview_waiting": "等待审核；文件尚未更改。",
+    "preview_title": "待审批拖放计划",
+    "preview_plan": "冻结计划",
+    "preview_high_risk": "高危：需要单独明确批准",
+    "preview_no_actions": "此项目没有可执行动作。",
+    "drop_target": "拖放文件",
+    "image_unavailable": "无法读取此 BMP 图像，请检查文件路径和权限。"
   },
   "cli": {
     "help": "hajimi-drop [--lang zh-CN|en-US] <命令>\n\n  check --config <配置.json>                     校验配置与启用的规则\n  run --config <配置.json> [--dry-run|--apply] [--] <路径>...\n      默认只预览。仅 --apply 委托桌面端执行，未运行时在本地执行。\n      离线遇到风险、冲突或拒绝时整批停止。目录按整体处理。\n  undo --config <配置.json> <运行编号>            按条件撤销同目录 history.sqlite 中的运行\n  import-legacy <旧配置.ini> [--output <新配置.json>]\n      迁移的规则默认禁用。省略 --output 时将 JSON 写到标准输出，警告写到标准错误。\n\n退出码  0 完成  1 未完成  2 参数或配置无效  3 结果不明，请检查历史，勿自动重试。",
@@ -149,16 +163,40 @@
     "schema_version_unsupported": "不支持配置格式版本 {actual}；需要版本 {expected}",
     "json_invalid": "配置 JSON 无效（类别 {category}，第 {line} 行，第 {column} 列）"
   },
+  "drop": {
+    "target": "拖放文件",
+    "image_unavailable": "BMP 图像无效或无法读取，请检查路径与图像内容。",
+    "path_unrepresentable": "有拖入的 Windows 路径无法安全表示，未更改任何项目。",
+    "profile_unavailable": "未配置可用的规则配置，未更改任何项目。",
+    "profile_changed": "活动配置已更改。请重新审阅此次拖放。",
+    "planning_failed": "无法安全规划此次拖放，未更改任何项目。",
+    "preview_unavailable": "此计划已不可用。请重新拖入项目以进行审阅。",
+    "selection_required": "请至少选择一条可执行动作链，并单独明确批准所选高危动作链。",
+    "approval_required": "所选高危动作链需要单独明确批准。",
+    "selection_invalid": "选择的动作链无效。请刷新待审计划后重试。",
+    "execution_failed": "无法启动执行。重试前请先检查文件历史。",
+    "outcome_uncertain": "执行结果不确定。重试前请检查历史记录与文件。",
+    "not_run": "此步骤未执行。",
+    "settings_unavailable": "无法读取悬浮框设置。",
+    "settings_save_failed": "无法保存悬浮框设置。"
+  },
   "platform": {
     "operation_failed": "平台操作失败（{operation}：{reason}）"
   },
   "status": {
+    "planned": "已规划",
+    "not_reached": "未到达",
+    "rejected": "已拒绝",
+    "started": "已开始",
+    "succeeded": "已成功",
     "success": "成功",
     "skipped": "已跳过",
     "stale": "源文件已变更，已拒绝执行",
     "conflict": "目标路径存在新冲突，已拒绝执行",
     "failed": "失败",
-    "cancelled": "已取消"
+    "cancelled": "已取消",
+    "uncertain": "结果不确定",
+    "not_run": "未执行"
   },
   "risk": {
     "permanent_delete": "高危：永久删除不可恢复",

@@ -1,5 +1,7 @@
 import { _meta, app, settings } from "../../../locales/zh-CN.json";
 import { listLocales, loadLocale, translator, type Locale, type LocaleMeta } from "./i18n";
+import { loadFloatingTarget, renderFloatingTarget } from "./views/FloatingTarget";
+import { loadPendingDropPreviews, renderDropPreviews } from "./views/DropPreview";
 
 const language = document.querySelector("select")!;
 const refresh = document.querySelector("button")!;
@@ -21,6 +23,8 @@ function render(locale: Locale, choices: LocaleMeta[]) {
     return option;
   }));
   language.value = locale.meta.code;
+  renderFloatingTarget(locale);
+  renderDropPreviews(locale);
 }
 
 async function update(code?: string) {
@@ -56,3 +60,5 @@ async function update(code?: string) {
 language.addEventListener("change", () => void update(language.value));
 refresh.addEventListener("click", () => void update());
 void update();
+void loadFloatingTarget();
+void loadPendingDropPreviews();

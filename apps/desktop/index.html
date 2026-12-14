@@ -23,6 +23,24 @@
       </div>
       <p id="hint"></p>
       <p id="status" role="status"></p>
+      <section class="floating-settings" aria-labelledby="floating-heading">
+        <h2 id="floating-heading"></h2>
+        <form id="floating-settings">
+          <label for="floating-image"></label>
+          <input id="floating-image" type="text" autocomplete="off" spellcheck="false" />
+          <p id="floating-image-hint"></p>
+          <label for="floating-opacity"></label>
+          <input id="floating-opacity" type="range" min="20" max="100" value="88" />
+          <label class="check"><input id="always-preview" type="checkbox" /> <span></span></label>
+          <button type="submit" id="save-floating"></button>
+          <p id="floating-status" role="status"></p>
+        </form>
+      </section>
+      <section id="drop-preview" class="preview" hidden aria-labelledby="preview-heading">
+        <h2 id="preview-heading"></h2>
+        <div id="preview-items"></div>
+        <p id="preview-status" role="status"></p>
+      </section>
     </main>
   </body>
 </html>

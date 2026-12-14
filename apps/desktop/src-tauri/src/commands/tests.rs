@@ -139,6 +139,87 @@ fn mixed_inputs_preserve_order_and_durable_conflicts() -> Result {
     assert!(bad.exists() && conflict.exists() && !good.exists());
     Ok(())
 }
+
+#[test]
+fn floating_always_preview_keeps_the_frozen_plan_and_does_not_mutate_sources() -> Result {
+    let f = Fixture::new()?;
+    let mut host = Host::open(f.1.clone())?;
+    let source = f.0.join("incoming.txt");
+    fs::write(&source, "keep")?;
+    let mut notes = Notices::default();
+    let Some(preview) = host.drop_paths(vec![source.clone()], true, &mut notes) else {
+        return Err(invalid().into());
+    };
+    assert_eq!(notes.reviews, 1);
+    assert_eq!(fs::read(&source)?, b"keep");
+    assert!(preview.chains[0].steps[0]
+        .to
+        .as_deref()
+        .is_some_and(|p| p.ends_with("/sorted.txt")));
+    assert!(host.pending_drop.contains_key(&preview.id));
+    assert!(!f.0.join("sorted.txt").exists());
+    Ok(())
+}
+
+#[test]
+fn floating_approval_executes_once_and_returns_each_step_result() -> Result {
+    let f = Fixture::new()?;
+    let mut host = Host::open(f.1.clone())?;
+    let source = f.0.join("incoming.txt");
+    fs::write(&source, "keep")?;
+    let mut notes = Notices::default();
+    let preview = host
+        .drop_paths(vec![source.clone()], true, &mut notes)
+        .ok_or("missing preview")?;
+    let result = host.approve_pending_drop(&preview.id, vec![0], vec![], &mut notes)?;
+    assert_eq!(result.chains[0].status, "succeeded");
+    assert_eq!(result.chains[0].steps[0].status, "succeeded");
+    assert!(!source.exists());
+    assert!(f.0.join("sorted.txt").exists());
+    assert!(host.pending_previews().is_empty());
+    assert!(matches!(
+        host.approve_pending_drop(&preview.id, vec![0], vec![], &mut notes),
+        Err("drop.preview_unavailable")
+    ));
+    Ok(())
+}
+
+#[test]
+fn floating_high_risk_requires_an_explicit_second_approval() -> Result {
+    let f = Fixture::new()?;
+    let mut host = Host::open(f.1.clone())?;
+    let source = f.0.join("incoming.pdf.exe");
+    fs::write(&source, "keep")?;
+    let mut notes = Notices::default();
+    let preview = host
+        .drop_paths(vec![source.clone()], false, &mut notes)
+        .ok_or("risk preview missing")?;
+    assert!(preview.chains[0].requires_high_risk_approval);
+    assert!(!preview.chains[0].selected_by_default);
+    assert!(matches!(
+        host.approve_pending_drop(&preview.id, vec![0], vec![], &mut notes),
+        Err("drop.approval_required")
+    ));
+    assert!(source.exists());
+    let result = host.approve_pending_drop(&preview.id, vec![0], vec![0], &mut notes)?;
+    assert_eq!(result.chains[0].status, "succeeded");
+    assert!(!source.exists());
+    Ok(())
+}
+
+#[test]
+fn floating_low_risk_default_path_executes_via_the_shared_scheduler() -> Result {
+    let f = Fixture::new()?;
+    let mut host = Host::open(f.1.clone())?;
+    let source = f.0.join("incoming.txt");
+    fs::write(&source, "safe")?;
+    let mut notes = Notices::default();
+    let preview = host.drop_paths(vec![source.clone()], false, &mut notes);
+    assert!(preview.is_none());
+    assert!(!source.exists());
+    assert_eq!(fs::read(f.0.join("sorted.txt"))?, b"safe");
+    Ok(())
+}
 #[test]
 fn uncertain_commit_is_not_reported_as_success_or_replayed() -> Result {
     let f = Fixture::new()?;
