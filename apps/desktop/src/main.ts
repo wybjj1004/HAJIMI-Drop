@@ -1,10 +1,30 @@
-import { _meta, app, settings } from "../../../locales/zh-CN.json";
-import { listLocales, loadLocale, translator, type Locale, type LocaleMeta } from "./i18n";
+import builtin from "../../../locales/zh-CN.json";
+import { listLocales, loadLocale, type Locale, type LocaleMeta, translator } from "./i18n";
 import { loadFloatingTarget, renderFloatingTarget } from "./views/FloatingTarget";
 import { loadPendingDropPreviews, renderDropPreviews } from "./views/DropPreview";
+import { loadRules, renderRules } from "./views/RulesView";
 
-const language = document.querySelector("select")!;
-const refresh = document.querySelector("button")!;
+const language = document.querySelector<HTMLSelectElement>("#language")!;
+const refresh = document.querySelector<HTMLButtonElement>("#refresh-locales")!;
+const rules = document.querySelector<HTMLElement>("#rules")!;
+const preferences = document.querySelector<HTMLElement>("#preferences")!;
+const openRules = document.querySelector("#open-rules")!;
+const openSettings = document.querySelector("#open-settings")!;
+function showRules(active: boolean) {
+  rules.hidden = !active;
+  preferences.hidden = active;
+  openRules.setAttribute("aria-pressed", String(active));
+  openSettings.setAttribute("aria-pressed", String(!active));
+}
+openRules.addEventListener("click", () => showRules(true));
+openSettings.addEventListener("click", () => showRules(false));
+// External files and URLs must never navigate the settings WebView away.
+function preventDropNavigation(event: DragEvent) {
+  event.preventDefault();
+  if (event.dataTransfer) event.dataTransfer.dropEffect = "none";
+}
+window.addEventListener("dragover", preventDropNavigation);
+window.addEventListener("drop", preventDropNavigation);
 const status = document.querySelector("#status")!;
 let current: Locale | undefined;
 
@@ -14,7 +34,9 @@ function render(locale: Locale, choices: LocaleMeta[]) {
   document.title = t("settings.title", { app: t("app.name") });
   document.querySelector("h1")!.textContent = t("app.name");
   document.querySelector("#tagline")!.textContent = t("app.tagline");
-  document.querySelector("label")!.textContent = t("settings.language");
+  openRules.textContent = t("nav.rules");
+  openSettings.textContent = t("nav.settings");
+  document.querySelector("label[for=language]")!.textContent = t("settings.language");
   document.querySelector("#hint")!.textContent = t("settings.hint");
   refresh.textContent = t("settings.refresh");
   language.replaceChildren(...choices.map(({ code, native_name }) => {
@@ -25,6 +47,7 @@ function render(locale: Locale, choices: LocaleMeta[]) {
   language.value = locale.meta.code;
   renderFloatingTarget(locale);
   renderDropPreviews(locale);
+  renderRules(locale);
 }
 
 async function update(code?: string) {
@@ -44,12 +67,16 @@ async function update(code?: string) {
       status.textContent = translator(current)(error === "settings.save_failed" ? error : "settings.unavailable");
     } else {
       // IPC failed on first load. Keep the retry action usable offline.
-      const messages = Object.fromEntries([
-        ...Object.entries(app).map(([key, value]) => [`app.${key}`, value]),
-        ...Object.entries(settings).map(([key, value]) => [`settings.${key}`, value]),
-      ]);
-      render({ meta: _meta, messages }, [_meta]);
-      status.textContent = settings.unavailable;
+      const messages: Record<string, string> = {};
+      function collect(value: object, prefix = "") {
+        for (const [key, child] of Object.entries(value)) {
+          if (typeof child === "string") messages[prefix + key] = child;
+          else if (typeof child === "object") collect(child, `${prefix}${key}.`);
+        }
+      }
+      collect(builtin);
+      render({ meta: builtin._meta, messages }, [builtin._meta]);
+      status.textContent = builtin.settings.unavailable;
     }
   } finally {
     language.disabled = !current;
@@ -62,3 +89,4 @@ refresh.addEventListener("click", () => void update());
 void update();
 void loadFloatingTarget();
 void loadPendingDropPreviews();
+void loadRules();

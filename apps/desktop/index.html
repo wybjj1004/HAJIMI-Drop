@@ -16,26 +16,33 @@
           <p id="tagline"></p>
         </div>
       </header>
-      <label for="language"></label>
-      <div class="controls">
-        <select id="language" aria-describedby="hint" disabled></select>
-        <button type="button" disabled></button>
+      <nav class="sections">
+        <button id="open-rules" aria-controls="rules" aria-pressed="true"></button>
+        <button id="open-settings" aria-controls="preferences" aria-pressed="false"></button>
+      </nav>
+      <section id="rules" aria-labelledby="open-rules"></section>
+      <div id="preferences" hidden>
+        <label for="language"></label>
+        <div class="controls">
+          <select id="language" aria-describedby="hint" disabled></select>
+          <button type="button" id="refresh-locales" disabled></button>
+        </div>
+        <p id="hint"></p>
+        <p id="status" role="status"></p>
+        <section class="floating-settings" aria-labelledby="floating-heading">
+          <h2 id="floating-heading"></h2>
+          <form id="floating-settings">
+            <label for="floating-image"></label>
+            <input id="floating-image" type="text" autocomplete="off" spellcheck="false" />
+            <p id="floating-image-hint"></p>
+            <label for="floating-opacity"></label>
+            <input id="floating-opacity" type="range" min="20" max="100" value="88" />
+            <label class="check"><input id="always-preview" type="checkbox" /> <span></span></label>
+            <button type="submit" id="save-floating"></button>
+            <p id="floating-status" role="status"></p>
+          </form>
+        </section>
       </div>
-      <p id="hint"></p>
-      <p id="status" role="status"></p>
-      <section class="floating-settings" aria-labelledby="floating-heading">
-        <h2 id="floating-heading"></h2>
-        <form id="floating-settings">
-          <label for="floating-image"></label>
-          <input id="floating-image" type="text" autocomplete="off" spellcheck="false" />
-          <p id="floating-image-hint"></p>
-          <label for="floating-opacity"></label>
-          <input id="floating-opacity" type="range" min="20" max="100" value="88" />
-          <label class="check"><input id="always-preview" type="checkbox" /> <span></span></label>
-          <button type="submit" id="save-floating"></button>
-          <p id="floating-status" role="status"></p>
-        </form>
-      </section>
       <p id="preview-status" class="preview-notice" role="status" aria-live="polite"></p>
       <dialog id="drop-preview" class="preview" aria-labelledby="preview-heading">
         <h2 id="preview-heading"></h2>

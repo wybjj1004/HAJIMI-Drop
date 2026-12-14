@@ -281,3 +281,98 @@ fn locales_junction_is_ignored() -> Result {
     assert_eq!(list.as_array().map(Vec::len), Some(2));
     Ok(())
 }
+
+#[cfg(windows)]
+#[test]
+fn profile_import_command_previews_warnings_and_disabled_conversion_without_writing() -> Result {
+    let f = Fixture::new()?;
+    let window = f.window()?;
+    let preview = invoke(
+        &window,
+        "preview_profile_import",
+        json!({"legacy":true,"text":"[Pictures]\nRules=*.jpg\nAction=Rename\nDestination=%FileName%_%Unknown%.jpg\n[Blocked]\nRules=*\nAction=Delete"}),
+    )?;
+    let profile: Value = serde_json::from_str(preview["json"].as_str().ok_or("json")?)?;
+    assert_eq!(
+        profile["rules"][0]["actions"][0]["template"],
+        "{name}_%Unknown%.jpg"
+    );
+    assert_eq!(
+        profile["rules"][1]["actions"][0]["type"],
+        "legacy_unapproved"
+    );
+    assert!(profile["rules"]
+        .as_array()
+        .ok_or("rules")?
+        .iter()
+        .all(|r| r["enabled"] == false && r["continue_matching"] == false));
+    assert!(preview["warnings"]
+        .as_array()
+        .ok_or("warnings")?
+        .iter()
+        .any(|w| w["entry_index"] == 0
+            && w["message"]["key"] == "legacy_template.placeholder_unsupported"));
+    assert!(!f.paths().profile.exists());
+    assert!(invoke(
+        &window,
+        "preview_profile_import",
+        json!({"legacy":false,"text":r#"{"schema_version":1,"id":"a","id":"b","name":"p"}"#})
+    )
+    .is_err());
+    Ok(())
+}
+
+#[cfg(windows)]
+#[test]
+fn profile_commands_import_confirm_export_switch_and_reopen() -> Result {
+    use crate::{commands::Host, lifecycle::DesktopHost};
+    use std::sync::{Arc, Mutex};
+    let f = Fixture::new()?;
+    let window = f.window()?;
+    let host = Arc::new(Mutex::new(Host::open(f.paths())?));
+    window.manage(DesktopHost::from_shared(&host));
+    let initial = invoke(&window, "get_profiles", json!({}))?;
+    assert!(initial["json"].is_null());
+    let base = invoke(
+        &window,
+        "save_profile",
+        json!({"expected":null,"create":true,"json":r#"{"schema_version":1,"id":"a","name":"Base"}"#}),
+    )?;
+    let preview = invoke(
+        &window,
+        "preview_profile_import",
+        json!({"legacy":true,"text":"[A]\nRules=*.txt\nAction=Rename\nDestination=%FileName%-new.txt\n[B]\nRules=*\nAction=Delete"}),
+    )?;
+    assert!(!f.0.join("profiles.json").exists());
+    let imported = invoke(
+        &window,
+        "save_profile",
+        json!({"expected":base["json"],"create":true,"json":preview["json"]}),
+    )?;
+    assert_eq!(imported["json"], preview["json"]);
+    let path = invoke(
+        &window,
+        "export_profile",
+        json!({"expected":imported["json"]}),
+    )?;
+    assert_eq!(
+        fs::read_to_string(path.as_str().ok_or("export")?)?,
+        imported["json"].as_str().ok_or("json")?
+    );
+    let selected = invoke(
+        &window,
+        "select_profile",
+        json!({"id":"a","expected":imported["json"]}),
+    )?;
+    assert_eq!(selected["json"], base["json"]);
+    assert_eq!(
+        selected["profiles"],
+        json!([["a", "Base"], ["legacy-import", "legacy-import"]])
+    );
+    drop(host);
+    assert_eq!(
+        serde_json::to_value(Host::open(f.paths())?.editor_state()?)?,
+        selected
+    );
+    Ok(())
+}

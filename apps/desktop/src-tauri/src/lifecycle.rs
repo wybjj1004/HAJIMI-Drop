@@ -1,9 +1,10 @@
 use crate::{
-    commands::{Host, Notices},
+    commands::{profiles::ProfileState, Host, Notices},
     i18n::Language,
     paths::DataPaths,
     tray,
 };
+use hajimi_core::{CoreError, LocalizedMessage};
 use hajimi_ipc::{
     windows_pipe::{Pipe, Server},
     Rejection, Request, Response,
@@ -75,6 +76,10 @@ struct Services {
 /// alive after shutdown. Never expose Request as a webview command.
 pub struct DesktopHost(Weak<Mutex<Host>>);
 impl DesktopHost {
+    pub fn from_shared(host: &Arc<Mutex<Host>>) -> Self {
+        Self(Arc::downgrade(host))
+    }
+
     pub fn drop_paths(&self, app: &AppHandle, paths: Vec<std::path::PathBuf>) -> bool {
         #[cfg(feature = "lifecycle-probe")]
         let path_count = paths.len();
@@ -228,12 +233,61 @@ pub fn reject_drop_preview(host: tauri::State<'_, DesktopHost>, id: String) -> R
     let mut host = shared.try_lock().map_err(|_| "ipc.busy")?;
     host.reject_pending_drop(&id).map_err(str::to_owned)
 }
+
+impl DesktopHost {
+    fn with_profiles<T>(
+        &self,
+        op: impl FnOnce(&mut Host) -> Result<T, CoreError>,
+    ) -> Result<T, LocalizedMessage> {
+        let shared = self
+            .0
+            .upgrade()
+            .ok_or_else(|| LocalizedMessage::new("ipc.server_unavailable"))?;
+        let mut host = shared
+            .lock()
+            .map_err(|_| LocalizedMessage::new("ipc.busy"))?;
+        op(&mut host).map_err(|e| e.message)
+    }
+}
+
+#[tauri::command(async)]
+pub fn get_profiles(host: tauri::State<'_, DesktopHost>) -> Result<ProfileState, LocalizedMessage> {
+    host.with_profiles(Host::editor_state)
+}
+
+#[tauri::command(async)]
+pub fn save_profile(
+    host: tauri::State<'_, DesktopHost>,
+    json: String,
+    create: bool,
+    expected: Option<String>,
+) -> Result<ProfileState, LocalizedMessage> {
+    host.with_profiles(|h| h.save_profile(&json, create, expected.as_deref()))
+}
+
+#[tauri::command(async)]
+pub fn select_profile(
+    host: tauri::State<'_, DesktopHost>,
+    id: String,
+    expected: Option<String>,
+) -> Result<ProfileState, LocalizedMessage> {
+    host.with_profiles(|h| h.select_profile(&id, expected.as_deref()))
+}
+
+#[tauri::command(async)]
+pub fn export_profile(
+    host: tauri::State<'_, DesktopHost>,
+    expected: Option<String>,
+) -> Result<std::path::PathBuf, LocalizedMessage> {
+    host.with_profiles(|h| h.export_profile(expected.as_deref()))
+}
+
 impl Services {
     fn start(app: &AppHandle, pipe: Pipe) -> Result<Self, Box<dyn std::error::Error>> {
         let host = Arc::new(Mutex::new(Host::open(
             app.state::<DataPaths>().inner().clone(),
         )?));
-        app.manage(DesktopHost(Arc::downgrade(&host)));
+        app.manage(DesktopHost::from_shared(&host));
         let handle = app.clone();
         let server = pipe.serve(Duration::from_secs(5), move |request| {
             handle.state::<DesktopHost>().dispatch(&handle, request)

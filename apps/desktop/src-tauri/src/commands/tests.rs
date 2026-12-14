@@ -579,3 +579,258 @@ fn explicit_review_does_not_reenter_the_watcher() -> Result {
     assert_eq!(host.config.engine.pending_count(), 0);
     Ok(())
 }
+
+#[test]
+fn profiles_restart_routes_selected_drop_and_keeps_watch_and_pipe_bindings() -> Result {
+    let f = Fixture::new()?;
+    f.watch()?;
+    let original = fs::read(&f.1.profile)?;
+    let other = f.1.root.join("profile-1.json");
+    fs::write(&other, json!({"schema_version":1,"id":"zzz","name":"Other","rules":[{"id":"r","name":"Other","actions":[{"type":"rename","template":"z-{filename}"}]}]}).to_string())?;
+    fs::write(
+        f.1.root.join("profiles.json"),
+        json!({"schema_version":1,"selected":"zzz","slots":[1]}).to_string(),
+    )?;
+    let mut host = Host::open(f.1.clone())?;
+    let mut notes = Notices::default();
+    let input = f.0.join("drop.txt");
+    fs::write(&input, "drop")?;
+    host.drop_paths(vec![input], false, &mut notes);
+    assert!(f.0.join("z-drop.txt").is_file());
+    let input = f.0.join("pipe.txt");
+    fs::write(&input, "other")?;
+    for (path, id) in [(&other, "docs"), (&f.1.profile, "zzz"), (&other, "zzz")] {
+        let r = host.request(
+            Request::RunPaths {
+                config: WirePath::from_path(path),
+                profile_id: id.into(),
+                paths: vec![WirePath::from_path(&input)],
+            },
+            &mut notes,
+        );
+        if path == &other && id == "zzz" {
+            assert_eq!(
+                r,
+                Response::RunPaths {
+                    outcomes: vec![Outcome::Applied { run_id: 2 }]
+                }
+            );
+        } else {
+            assert_eq!(
+                r,
+                Response::Rejected {
+                    reason: Rejection::ProfileMismatch
+                }
+            );
+        }
+    }
+    assert_eq!(fs::read(f.0.join("z-pipe.txt"))?, b"other");
+    fs::write(&input, "base")?;
+    assert_eq!(
+        host.request(f.request(&[&input]), &mut notes),
+        Response::RunPaths {
+            outcomes: vec![Outcome::Applied { run_id: 3 }]
+        }
+    );
+    assert_eq!(fs::read(f.0.join("sorted.txt"))?, b"base");
+    fs::write(f.0.join("inbox/live.txt"), "watch")?;
+    for _ in 0..30 {
+        thread::sleep(Duration::from_millis(100));
+        host.tick(false, &mut notes);
+        if notes.reviews > 0 {
+            break;
+        }
+    }
+    assert_eq!((notes.reviews, notes.failures), (1, 0));
+    let db = rusqlite::Connection::open(other.with_file_name("history.sqlite"))?;
+    assert_eq!(
+        db.query_row(
+            "SELECT group_concat(profile_id) FROM (SELECT profile_id FROM runs ORDER BY id)",
+            [],
+            |row| row.get::<_, String>(0)
+        )?,
+        "zzz,zzz,docs,docs"
+    );
+    assert_eq!(fs::read(&f.1.profile)?, original);
+    Ok(())
+}
+
+#[test]
+fn profiles_reject_missing_selections_duplicate_ids_and_unlisted_files() -> Result {
+    let f = Fixture::new()?;
+    let extra = f.1.root.join("profile-1.json");
+    fs::copy(&f.1.profile, &extra)?;
+    let mut host = Host::open(f.1.clone())?;
+    let index = f.1.root.join("profiles.json");
+    for (selected, slots) in [("docs", vec![1]), ("missing", vec![]), ("docs", vec![2])] {
+        fs::write(
+            &index,
+            json!({"schema_version":1,"selected":selected,"slots":slots}).to_string(),
+        )?;
+        assert!(matches!(
+            host.request(Request::ReloadConfig {}, &mut Notices::default()),
+            Response::Rejected { .. }
+        ));
+    }
+    Ok(())
+}
+
+#[test]
+fn profiles_create_edit_switch_restart_and_retire_approvals() -> Result {
+    let f = Fixture::new()?;
+    let mut host = Host::open(f.1.clone())?;
+    let source = f.0.join("sample.txt");
+    fs::write(&source, "keep")?;
+    let mut notes = Notices::default();
+    let old = host
+        .drop_paths(vec![source.clone()], true, &mut notes)
+        .ok_or("preview")?;
+    let original = host.profile_state()?.json;
+    let mut p = json!({"schema_version":1,"id":"zzz","name":"New","rules":[{"id":"r","name":"R","actions":[{"type":"rename","template":"first.txt"}]}]});
+    let state = host.save_profile(&p.to_string(), true, original.as_deref())?;
+    assert!(host
+        .save_profile(&p.to_string(), true, state.json.as_deref())
+        .is_err());
+    let base = host.select_profile("docs", state.json.as_deref())?;
+    assert!(host
+        .approve_pending_drop(&old.id, vec![0], vec![], &mut notes)
+        .is_err());
+    let selected = host.select_profile("zzz", base.json.as_deref())?;
+    let old = host
+        .drop_paths(vec![source.clone()], true, &mut notes)
+        .ok_or("preview")?;
+    p["rules"][0]["actions"][0]["template"] = json!("edited.txt");
+    let updated = host.save_profile(&p.to_string(), false, selected.json.as_deref())?;
+    assert!(host.refresh_pending_drop(&old.id).is_err());
+    assert_eq!(fs::read(&source)?, b"keep");
+    assert!(host
+        .save_profile(&p.to_string(), false, selected.json.as_deref())
+        .is_err());
+    let exported = host.export_profile(updated.json.as_deref())?;
+    let again = host.export_profile(updated.json.as_deref())?;
+    assert_ne!(exported, again);
+    assert_eq!(
+        Profile::from_json(&fs::read_to_string(exported)?)?,
+        Profile::from_json(&p.to_string())?
+    );
+    drop(host);
+    let mut host = Host::open(f.1.clone())?;
+    host.drop_paths(vec![source], false, &mut notes);
+    assert_eq!(fs::read(f.0.join("edited.txt"))?, b"keep");
+    Ok(())
+}
+
+#[test]
+fn profiles_first_save_preserves_opaque_data_and_external_edit_wins() -> Result {
+    let f = Fixture::new()?;
+    fs::remove_file(&f.1.profile)?;
+    let mut host = Host::open(f.1.clone())?;
+    assert!(host.profile_state()?.json.is_none());
+    let p = json!({"schema_version":1,"id":"../nested","name":"P","rules":[{"id":"r","name":"R","enabled":false,"conditions":[{"type":"size","comparison":"less","bytes":u64::MAX}],"actions":[{"type":"future","options":{"n":u64::MAX}}]}]});
+    let state = host.save_profile(&p.to_string(), true, None)?;
+    assert_eq!(
+        Profile::from_json(&fs::read_to_string(&f.1.profile)?)?,
+        Profile::from_json(&p.to_string())?
+    );
+    let mut changed = p.clone();
+    changed["rules"][0]["enabled"] = json!(true);
+    assert!(host
+        .save_profile(&changed.to_string(), false, state.json.as_deref())
+        .is_err());
+    changed["rules"][0]["enabled"] = json!(false);
+    changed["name"] = json!("Hand edited");
+    fs::write(&f.1.profile, changed.to_string())?;
+    assert!(host
+        .save_profile(&p.to_string(), false, state.json.as_deref())
+        .is_err());
+    assert_eq!(fs::read_to_string(&f.1.profile)?, changed.to_string());
+    let remote = host.editor_state()?;
+    assert_eq!(
+        Profile::from_json(remote.json.as_deref().ok_or("profile")?)?.name,
+        "Hand edited"
+    );
+    let mut fork = p.clone();
+    fork["id"] = json!("fork");
+    let forked = host.save_profile(&fork.to_string(), true, remote.json.as_deref())?;
+    assert_eq!(fs::read_to_string(&f.1.profile)?, changed.to_string());
+    assert_eq!(
+        Profile::from_json(forked.json.as_deref().ok_or("fork")?)?.id,
+        "fork"
+    );
+    Ok(())
+}
+
+#[test]
+fn profiles_unindexed_exports_and_replaced_slots_cannot_apply() -> Result {
+    let f = Fixture::new()?;
+    let mut host = Host::open(f.1.clone())?;
+    let base = host.profile_state()?;
+    let mut p = Profile::from_json(base.json.as_deref().ok_or("profile")?)?;
+    p.id = "second".into();
+    let selected = host.save_profile(&p.to_json()?, true, base.json.as_deref())?;
+    let exported = host.export_profile(selected.json.as_deref())?;
+    let source = f.0.join("sample.txt");
+    fs::write(&source, "untouched")?;
+    let mut notes = Notices::default();
+    let preview = host
+        .drop_paths(vec![source.clone()], true, &mut notes)
+        .ok_or("preview")?;
+    let slot = f.1.root.join("profile-1.json");
+    p.name = "Replaced".into();
+    fs::write(&slot, p.to_json()?)?;
+    for path in [exported, slot] {
+        assert_eq!(
+            host.request(
+                Request::RunPaths {
+                    config: WirePath::from_path(&path),
+                    profile_id: p.id.clone(),
+                    paths: vec![WirePath::from_path(&source)]
+                },
+                &mut notes
+            ),
+            Response::Rejected {
+                reason: Rejection::ProfileMismatch
+            }
+        );
+    }
+    assert!(matches!(
+        host.approve_pending_drop(&preview.id, vec![0], vec![], &mut notes),
+        Err("drop.profile_changed")
+    ));
+    assert_eq!(fs::read(source)?, b"untouched");
+    Ok(())
+}
+
+#[test]
+fn profiles_removed_slot_loses_pipe_trust_before_reload() -> Result {
+    let f = Fixture::new()?;
+    let mut host = Host::open(f.1.clone())?;
+    let mut notes = Notices::default();
+    let base = host.profile_state()?;
+    let mut other = Profile::from_json(base.json.as_deref().ok_or("base")?)?;
+    other.id = "other".into();
+    host.save_profile(&other.to_json()?, true, base.json.as_deref())?;
+    fs::write(
+        f.1.root.join("profiles.json"),
+        r#"{"schema_version":1,"selected":"docs","slots":[]}"#,
+    )?;
+    let source = f.0.join("untouched.txt");
+    fs::write(&source, "sample")?;
+    let request = Request::RunPaths {
+        config: WirePath::from_path(&f.1.root.join("profile-1.json")),
+        profile_id: other.id,
+        paths: vec![WirePath::from_path(&source)],
+    };
+    assert_eq!(
+        host.request(request, &mut notes),
+        Response::Rejected {
+            reason: Rejection::ProfileMismatch
+        }
+    );
+    assert_eq!(fs::read(&source)?, b"sample");
+    assert!(matches!(
+        host.request(f.request(&[&source]), &mut notes),
+        Response::RunPaths { .. }
+    ));
+    Ok(())
+}

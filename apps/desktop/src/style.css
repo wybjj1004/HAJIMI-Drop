@@ -154,3 +154,73 @@ h2 {
   .preview-card > header h3 { margin: 0; }
   .preview-card > header button { width: 100%; }
 }
+
+/* The settings window is disposable. Keep profile actions visible while scrolling. */
+.sections { display: flex; gap: .35rem; margin-bottom: 1rem; border-bottom: 1px solid #cadbd5; }
+.sections button { border-radius: .4rem .4rem 0 0; }
+.sections button[aria-pressed=false] { color: #345c59; background: transparent; }
+.sections button[aria-pressed=false]:hover { background: #e2eeea; }
+#rules { min-width: 0; }
+#rules h3, #rules h4 { margin: 0; }
+#rules h3 { margin-right: auto; font-size: 1.1rem; }
+#rules button, #rules input:not([type=checkbox]), #rules select, #rules textarea {
+  box-sizing: border-box;
+  min-width: 0;
+  max-width: 100%;
+  font: inherit;
+  padding: .43rem .65rem;
+  border-radius: .45rem;
+}
+#rules button { font-size: .9rem; overflow-wrap: anywhere; }
+#rules :disabled { cursor: default; opacity: .55; }
+#rules .secondary { background: #fff; color: #15564c; border-color: #acc8bf; }
+#rules .secondary:hover:enabled { background: #e2f1ec; border-color: #187b66; }
+#rules .danger, #rules .warning { color: #933613; }
+#rules .danger { margin-left: auto; }
+#rules input:not([type=checkbox]), #rules textarea, #rules .rule-field select {
+  width: 100%; background: white; border: 1px solid #87a49b; color: inherit; font-weight: 400;
+}
+#rules input[readonly] { background: #edf3f0; }
+#rules textarea { resize: vertical; min-height: 5rem; }
+#rules p, #rules label, #rules li { font-size: .9rem; }
+#rules .check { font-weight: 500; }
+#rules .check input { flex-shrink: 0; }
+#rules .profile-path { font-size: .82rem; user-select: all; }
+#rules .rule-field { display: grid; gap: .3rem; min-width: 0; flex: 1 1 12rem; }
+.rule-row { display: flex; flex-wrap: wrap; gap: .45rem; align-items: center; margin-block: .65rem; }
+.rule-row > * { min-width: 0; }
+.rule-row > select { flex: 1 1 9rem; }
+.rule-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%,12rem),1fr)); gap: .75rem; align-items: end; }
+.rule-list, .import-review { margin-top: 1rem; padding-top: .7rem; border-top: 1px solid #cadbd5; }
+.rule-card { background: #fff; border-radius: .65rem; margin-top: .65rem; padding: .2rem .85rem; border: 1px solid #bfd5ce; }
+.rule-card:has(.rule-editor) { border-color: #458879; }
+.rule-card.drop-here { outline: 2px solid #187b66; background: #e7f4ef; }
+.drag-handle { flex: 1 1 9rem; cursor: grab; user-select: none; touch-action: none; display: flex; align-items: center; min-height: 2.35rem; gap: .65rem; }
+.rule-card.dragging { border-style: dashed; border-color: #458879; }
+.rule-card.dragging .drag-handle { cursor: grabbing; }
+.drag-handle span { white-space: nowrap; font-variant-numeric: tabular-nums; color: #53746d; }
+.rule-editor { border-top: 1px solid #cadbd5; padding-block: 1rem; display: grid; gap: 1rem; }
+.rule-group { min-width: 0; }
+.rule-item { background: #eef5f2; padding: .75rem; border-radius: .45rem; margin-block: .6rem; }
+.rule-item > .rule-row:first-child { margin-top: 0; }
+.rule-item pre { white-space: pre-wrap; overflow-wrap: anywhere; }
+.template-field { grid-column: 1 / -1; }
+#rules summary { color: #15564c; cursor: pointer; font-size: .9rem; margin-top: .25rem; }
+#rules .template-field button { font: .85rem Consolas, monospace; }
+.import-review ul { max-height: 12rem; overflow-y: auto; padding-left: 1.4rem; }
+.import-review .rule-item strong { display: block; margin-top: .4rem; }
+.import-review .rule-item p { white-space: pre-wrap; }
+.rule-footer {
+  position: sticky; bottom: 0; padding-block: .5rem; border-top: 1px solid #acc8bf;
+  background: #f5f9f7; margin-top: .7rem; max-height: 40vh; overflow: auto;
+}
+.rule-footer .rule-row { margin: .25rem 0; justify-content: flex-end; }
+.rule-status span { display: block; }
+#rules :is(input, textarea, select, button, .rule-item, .rule-card) { scroll-margin-block: 1rem min(35vh, 9rem); }
+@media (max-width: 38rem), (max-height: 40rem) {
+  main { width: min(38rem, 94vw); padding-block: .75rem; }
+  main > header { margin-bottom: .65rem; padding-bottom: .65rem; }
+  main > header img { width: 2.6rem; height: 2.6rem; }
+  main > header h1 { font-size: 1.32rem; }
+  .rule-card, .rule-item { padding-inline: .55rem; }
+}

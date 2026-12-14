@@ -61,29 +61,11 @@ fn read_config(path: &Path) -> io::Result<Option<String>> {
     Ok(Some(text.trim_start_matches('\u{feff}').to_owned()))
 }
 
-fn load_profile(paths: &DataPaths) -> io::Result<Option<Profile>> {
-    let Some(text) = read_config(&paths.profile)? else {
-        return Ok(None);
-    };
-    let profile = Profile::from_json(&text).map_err(io::Error::other)?;
-    let mut ids = HashSet::new();
-    let valid = |s: &str| !s.trim().is_empty() && !s.contains('\0');
-    if !valid(&profile.id)
-        || !valid(&profile.name)
-        || profile.rules.iter().any(|rule| {
-            !valid(&rule.id)
-                || !valid(&rule.name)
-                || !ids.insert(&rule.id)
-                || rule.actions.is_empty()
-        })
-    {
-        return Err(invalid());
-    }
-    Ok(Some(profile))
-}
+pub mod profiles;
+use profiles::Catalog;
 
 struct Config {
-    profiles: HashMap<String, Profile>,
+    catalog: Catalog,
     engine: WatchEngine,
     scheduler: WatchScheduler,
     watching: bool,
@@ -91,7 +73,7 @@ struct Config {
 impl Config {
     fn load(paths: &DataPaths, paused: bool) -> io::Result<Self> {
         let exe = env::current_exe()?;
-        let profile = load_profile(paths)?;
+        let catalog = Catalog::load(paths)?;
         let folders = match read_config(&paths.root.join("watches.json"))? {
             Some(text) => {
                 let watches: Watches = serde_json::from_str(&text)?;
@@ -116,7 +98,7 @@ impl Config {
             if folder.id.trim().is_empty()
                 || !ids.insert(&folder.id)
                 || !roots.insert(normalize_components(&folder.path))
-                || profile.as_ref().is_none_or(|p| p.id != folder.profile_id)
+                || !catalog.profiles.contains_key(&folder.profile_id)
                 || scheduler.is_protected(&folder.path)
                 || WindowsFs::new().inspect(&folder.path)?.kind != NodeKind::Directory
             {
@@ -134,7 +116,7 @@ impl Config {
             engine.start().map_err(io::Error::other)?;
         }
         Ok(Self {
-            profiles: profile.into_iter().map(|p| (p.id.clone(), p)).collect(),
+            catalog,
             engine,
             scheduler,
             watching,
@@ -200,6 +182,7 @@ pub struct Host {
     completed_order: VecDeque<String>,
 }
 struct PendingDrop {
+    invalidated: bool,
     profile: Profile,
     // Planner sorts chains, but template counters depend on native drop order.
     inputs: Vec<PathBuf>,
@@ -298,6 +281,9 @@ impl Host {
                     return denied;
                 };
                 config.engine.inherit_suppressions(&mut self.config.engine);
+                if config.catalog != self.config.catalog {
+                    self.invalidate_previews();
+                }
                 self.config = config;
                 Response::Reloaded {}
             }
@@ -306,10 +292,9 @@ impl Host {
                 profile_id,
                 paths,
             } => {
-                if config.to_path().as_deref() != Ok(self.paths.profile.as_path())
-                    || !self.config.profiles.contains_key(&profile_id)
-                    || load_profile(&self.paths).ok().flatten().as_ref()
-                        != self.config.profiles.get(&profile_id)
+                if !config
+                    .to_path()
+                    .is_ok_and(|path| self.config.catalog.trusted(&self.paths, &profile_id, &path))
                 {
                     return Response::Rejected {
                         reason: Rejection::ProfileMismatch,
@@ -339,14 +324,12 @@ impl Host {
             notes.detail = Some("drop.path_unrepresentable");
             return None;
         }
-        let Some(profile_id) = self.config.profiles.keys().min().cloned() else {
+        let Some(profile_id) = self.config.catalog.selected().map(str::to_owned) else {
             notes.failures += inputs.len().max(1);
             notes.detail = Some("drop.profile_unavailable");
             return None;
         };
-        if load_profile(&self.paths).ok().flatten().as_ref()
-            != self.config.profiles.get(&profile_id)
-        {
+        if !self.config.catalog.current(&self.paths) {
             notes.failures += inputs.len().max(1);
             notes.detail = Some("drop.profile_changed");
             return None;
@@ -369,7 +352,8 @@ impl Host {
         if needs_preview {
             notes.reviews += 1;
             return Some(self.queue_preview(PendingDrop {
-                profile: self.config.profiles[&profile_id].clone(),
+                invalidated: false,
+                profile: self.config.catalog.profiles[&profile_id].clone(),
                 inputs,
                 plan,
             }));
@@ -377,6 +361,12 @@ impl Host {
         drop(plan);
         self.apply(&profile_id, &inputs, notes);
         None
+    }
+
+    fn invalidate_previews(&mut self) {
+        for plan in self.pending_drop.values_mut() {
+            plan.invalidated = true;
+        }
     }
 
     fn queue_preview(&mut self, pending: PendingDrop) -> DropPreview {
@@ -405,9 +395,12 @@ impl Host {
         Ok(pending)
     }
 
-    fn verify_pending_profile(&self, profile: &Profile) -> Result<(), &'static str> {
-        if self.config.profiles.get(&profile.id) != Some(profile)
-            || load_profile(&self.paths).ok().flatten().as_ref() != Some(profile)
+    fn verify_pending_profile(&self, pending: &PendingDrop) -> Result<(), &'static str> {
+        let profile = &pending.profile;
+        if pending.invalidated
+            || self.config.catalog.profiles.get(&profile.id) != Some(profile)
+            || self.config.catalog.selected() != Some(&profile.id)
+            || !self.config.catalog.current(&self.paths)
         {
             return Err("drop.profile_changed");
         }
@@ -416,14 +409,17 @@ impl Host {
 
     pub fn refresh_pending_drop(&mut self, id: &str) -> Result<DropPreview, &'static str> {
         // Retire first, even if verification or planning fails. Never enter the auto route.
+        let pending = self.take_pending(id)?;
+        self.verify_pending_profile(&pending)?;
         let PendingDrop {
             profile, inputs, ..
-        } = self.take_pending(id)?;
-        self.verify_pending_profile(&profile)?;
+        } = pending;
+
         let plan = self
             .plan_drop(&profile.id, &inputs)
             .map_err(|_| "drop.planning_failed")?;
         Ok(self.queue_preview(PendingDrop {
+            invalidated: false,
             profile,
             inputs,
             plan,
@@ -475,7 +471,7 @@ impl Host {
         {
             return Err("drop.approval_required");
         }
-        if self.verify_pending_profile(&pending.profile).is_err() {
+        if self.verify_pending_profile(pending).is_err() {
             self.take_pending(id)?;
             return Err("drop.profile_changed");
         }
@@ -675,7 +671,13 @@ impl Host {
         {
             return Err(invalid());
         }
-        let profile = self.config.profiles.get(id).ok_or_else(invalid)?.clone();
+        let profile = self
+            .config
+            .catalog
+            .profiles
+            .get(id)
+            .ok_or_else(invalid)?
+            .clone();
         let mut sources = Vec::with_capacity(inputs.len());
         for (index, input) in inputs.iter().enumerate() {
             let node = WindowsFs::new().inspect(input)?;
@@ -724,7 +726,7 @@ impl Host {
         let now = now_ms();
         let fs = WindowsFs::new();
         let config = &mut self.config;
-        let profile = &config.profiles[id];
+        let profile = &config.catalog.profiles[id];
         let mut roots = HashMap::new();
         let mut blocked = HashSet::new();
         for (index, input) in inputs.iter().enumerate() {
@@ -777,7 +779,7 @@ impl Host {
                     id,
                     source,
                     ScheduleContext {
-                        profiles: &config.profiles,
+                        profiles: &config.catalog.profiles,
                         platform: &fs,
                         ledger: &mut self.ledger,
                         control: &mut NoCancellation,
@@ -815,7 +817,7 @@ impl Host {
             Instant::now(),
             now_ms(),
             ScheduleContext {
-                profiles: &c.profiles,
+                profiles: &c.catalog.profiles,
                 platform: &WindowsFs::new(),
                 ledger: &mut self.ledger,
                 control: &mut NoCancellation,
