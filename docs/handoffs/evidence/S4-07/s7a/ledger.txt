@@ -1,0 +1,13 @@
+E:\hajimi-s4-stage04-target\target\s404-ui05-s7a
+(1, 'zzz', '"completed"') (2, 'zzz', '"completed"') (3, 'docs', '"completed"') (4, 'docs', '"completed"') (5, 'docs', '"completed"') (6, 'docs', '"completed"')
+1 3 "approved" {'path': 'E:/hajimi-s4-stage04-target/target/s404-ui05-s7a/审阅 样本/A 甲.txt', 'size': 5, 'mtime_nanos': 1797266821872760000, 'is_
+2 4 None {'path': 'E:/hajimi-s4-stage04-target/target/s404-ui05-s7a/审阅 样本/B 乙.txt', 'size': 6, 'mtime_nanos': 1797266821879811300, 'is_
+3 5 None {'path': 'E:/hajimi-s4-stage04-target/target/s404-ui05-s7a/审阅 样本/C.pdf.exe', 'size': 13, 'mtime_nanos': 1797266821880811200, '
+1 1 execution started E:/hajimi-s4-stage04-target/target/s404-ui05-s7a/inbox/zzz-auto.txt
+2 1 execution succeeded E:/hajimi-s4-stage04-target/target/s404-ui05-s7a/inbox/zzz-auto.txt
+3 2 execution started E:/hajimi-s4-stage04-target/target/s404-ui05-s7a/inbox/zzz-folder
+4 2 execution succeeded E:/hajimi-s4-stage04-target/target/s404-ui05-s7a/inbox/zzz-folder
+5 6 execution started E:/hajimi-s4-stage04-target/target/s404-ui05-s7a/审阅 样本/docs-A 甲.txt
+6 6 execution succeeded E:/hajimi-s4-stage04-target/target/s404-ui05-s7a/审阅 样本/docs-A 甲.txt
+7 6 undo started E:/hajimi-s4-stage04-target/target/s404-ui05-s7a/审阅 样本/docs-A 甲.txt
+8 6 undo succeeded E:/hajimi-s4-stage04-target/target/s404-ui05-s7a/审阅 样本/docs-A 甲.txt
