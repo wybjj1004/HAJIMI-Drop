@@ -224,3 +224,21 @@ h2 {
   main > header h1 { font-size: 1.32rem; }
   .rule-card, .rule-item { padding-inline: .55rem; }
 }
+
+.sections { flex-wrap: wrap; }
+.sections button { padding: .5rem .65rem; font-size: .94rem; }
+.operations fieldset { min-width: 0; margin: 0; padding: 0; border: none; }
+.operations .rule-card { display: grid; gap: .35rem; padding-block: .8rem; }
+.operations .rule-field { display: grid; gap: .25rem; min-width: 0; flex: 1 1 12rem; }
+.operations input:not([type=checkbox]), .operations select, .operations textarea {
+  box-sizing: border-box; width: 100%; min-width: 0; font: inherit; color: inherit;
+  font-weight: 400; border: 1px solid #87a49b; border-radius: .45rem; padding: .45rem;
+}
+.operations textarea { min-height: 8rem; resize: vertical; }
+.operations .secondary { color: #15564c; background: white; border-color: #acc8bf; }
+.operations .secondary:hover:enabled { background: #e2f1ec; }
+.operations button { font-size: .92rem; padding: .45rem .7rem; }
+.operations .risk { color: #873616; font-weight: 600; }
+.operations ol { padding-left: 1.4rem; margin: 0; }
+.operations .rule-row { margin: .3rem 0; }
+.operations .rule-card > strong { user-select: text; }

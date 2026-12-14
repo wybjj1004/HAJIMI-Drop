@@ -834,3 +834,385 @@ fn profiles_removed_slot_loses_pipe_trust_before_reload() -> Result {
     ));
     Ok(())
 }
+
+fn scan(host: &mut Host) -> Result {
+    let now = Instant::now();
+    host.config.engine.rescan(now);
+    for seconds in [1, 2, 3] {
+        let c = &mut host.config;
+        c.scheduler.poll_and_schedule(
+            &mut c.engine,
+            now + Duration::from_secs(seconds),
+            now_ms(),
+            ScheduleContext {
+                profiles: &c.catalog.profiles,
+                platform: &WindowsFs::new(),
+                ledger: &mut host.ledger,
+                control: &mut NoCancellation,
+            },
+        )?;
+    }
+    Ok(())
+}
+#[test]
+fn panels_bind_pause_filter_restart_review_and_restore() -> Result {
+    use hajimi_core::MonitorMode::*;
+    let f = Fixture::new()?;
+    let mut h = Host::open(f.1.clone())?;
+    let root = f.0.join("inbox");
+    let mut w = WatchFolder {
+        id: "w".into(),
+        path: root.clone(),
+        profile_id: "docs".into(),
+        mode: Paused,
+        recursive: false,
+    };
+    h.save_watches(vec![], vec![w.clone()])?;
+    assert!(h.save_watches(vec![], vec![]).is_err());
+    assert!(h
+        .save_watches(vec![w.clone()], vec![w.clone(), w.clone()])
+        .is_err());
+    let input = root.join("中文 sample.txt");
+    fs::write(&input, "keep")?;
+    fs::create_dir(root.join("sub"))?;
+    fs::write(root.join("sub/deep.txt"), "keep")?;
+    fs::write(root.join("a.bak"), "ignored")?;
+    scan(&mut h)?;
+    assert_eq!(h.ledger.pending_review_count()?, 0);
+    assert!(h.save_ignore(&w, None, "[").is_err());
+    h.save_ignore(&w, None, "*.bak")?;
+    assert!(h.save_ignore(&w, None, "*").is_err());
+    assert_eq!(h.read_ignore(&w)?.as_deref(), Some("*.bak"));
+    let old = w.clone();
+    w.mode = Review;
+    h.save_watches(vec![old], vec![w.clone()])?;
+    scan(&mut h)?;
+    let id = h.ledger.pending_reviews(10, 0)?[0].id;
+    assert_eq!(h.ledger.pending_review_count()?, 1);
+    let expected = h.profile_state()?.json;
+    h.save_profile(
+        r#"{"schema_version":1,"id":"zzz","name":"Z","rules":[]}"#,
+        true,
+        expected.as_deref(),
+    )?;
+    drop(h);
+    let mut h = Host::open(f.1.clone())?;
+    scan(&mut h)?;
+    assert_eq!(h.ledger.pending_review_count()?, 1);
+    let preview = h.inspect_review(id)?;
+    assert!(preview.chains[0].steps[0]
+        .to
+        .as_ref()
+        .ok_or("target")?
+        .ends_with("sorted.txt"));
+    let result = h.approve_review(id, &preview.id, false)?;
+    assert_eq!(result.chains[0].status, "succeeded");
+    assert!(h.approve_review(id, &preview.id, false).is_err());
+    let run = result.run_id.ok_or("run")?;
+    drop(h);
+    let mut h = Host::open(f.1.clone())?;
+    assert_eq!(h.decision(id)?.run_id, Some(run));
+    assert!(h.inspect_review(id).is_err());
+    let old = w.clone();
+    w.mode = Auto;
+    h.save_watches(vec![old], vec![w.clone()])?;
+    scan(&mut h)?;
+    assert_eq!(h.history(Default::default())?.len(), 2);
+    assert_eq!(
+        h.undo_history(run, None)?.results[0].status,
+        ActionStatus::Succeeded
+    );
+    scan(&mut h)?;
+    assert_eq!(fs::read(&input)?, b"keep");
+    fs::write(root.join("other.txt"), "auto")?;
+    scan(&mut h)?;
+    assert_eq!(fs::read(root.join("sorted.txt"))?, b"auto");
+    h.save_watches(vec![w], vec![])?;
+    drop(h);
+    assert!(Host::open(f.1.clone())?.config.folders.is_empty());
+    Ok(())
+}
+#[test]
+fn panels_protect_risk_rule_source_and_durable_uncertainty() -> Result {
+    let f = Fixture::new()?;
+    let mut h = Host::open(f.1.clone())?;
+    let a = f.0.join("a.pdf.exe");
+    let b = f.0.join("b.pdf.exe");
+    let c = f.0.join("c.pdf.exe");
+    for p in [&a, &b, &c] {
+        fs::write(p, "test")?;
+    }
+    h.request(f.request(&[&a, &b, &c]), &mut Notices::default());
+    let plan = h.inspect_review(1)?;
+    assert!(!plan.chains[0].selected_by_default);
+    assert!(h.approve_review(1, &plan.id, false).is_err());
+    let db = rusqlite::Connection::open(&f.1.history)?;
+    db.execute_batch(
+        "CREATE TRIGGER summary BEFORE UPDATE ON runs BEGIN SELECT RAISE(ABORT,'test'); END;",
+    )?;
+    assert!(h.approve_review(1, &plan.id, true)?.uncertain);
+    drop(h);
+    let mut h = Host::open(f.1.clone())?;
+    assert!(h.decision(1)?.uncertain);
+    assert!(h.inspect_review(1).is_err());
+    assert_eq!(fs::read(f.0.join("sorted.txt"))?, b"test");
+    let time = fs::metadata(&b)?.modified()?;
+    fs::write(&b, "edit")?;
+    fs::File::options()
+        .write(true)
+        .open(&b)?
+        .set_modified(time)?;
+    assert!(h.inspect_review(2).is_err());
+    h.reject_review(2)?;
+    assert_eq!(fs::read(&b)?, b"edit");
+    let old = h.inspect_review(3)?;
+    f.profile(json!({"type":"rename","template":"other.txt"}))?;
+    assert!(h.approve_review(3, &old.id, true).is_err());
+    drop(h);
+    let mut h = Host::open(f.1.clone())?;
+    assert!(h.inspect_review(3).is_err());
+    assert!(c.exists());
+    Ok(())
+}
+#[test]
+fn panels_history_filter_reverse_and_occupied_or_edited_refusal() -> Result {
+    let f = Fixture::new()?;
+    let a = f.0.join("a.txt");
+    let b = f.0.join("b.txt");
+    let c = f.0.join("sorted.txt");
+    let mut doc: serde_json::Value = serde_json::from_str(&fs::read_to_string(&f.1.profile)?)?;
+    doc["rules"][0]["actions"] = json!([{"type":"copy","destination":b.to_string_lossy().replace('\\',"/")},{"type":"rename","template":"sorted.txt"}]);
+    fs::write(&f.1.profile, doc.to_string())?;
+    for refuse in [false, true] {
+        let mut h = Host::open(f.1.clone())?;
+        fs::write(&a, "original")?;
+        let start = now_ms();
+        let run = if refuse { 2 } else { 1 };
+        assert_eq!(
+            h.apply("docs", std::slice::from_ref(&a), &mut Notices::default()),
+            vec![Outcome::Applied { run_id: run }]
+        );
+        let mut filter = operations::Filter {
+            filename: Some("a.tx".into()),
+            rule: Some("r1".into()),
+            from: Some(start),
+            to: Some(now_ms() + 1),
+            run: Some(run),
+            offset: 0,
+        };
+        let records = h.history(filter.clone())?;
+        assert_eq!(records.len(), 4);
+        filter.to = Some(start);
+        assert!(h.history(filter)?.is_empty());
+        if refuse {
+            fs::write(&a, "occupied")?;
+            fs::write(&b, "external")?;
+            assert_eq!(
+                h.undo_history(run, Some(records[0].id))?.results[0]
+                    .message
+                    .key,
+                "undo.source_occupied"
+            );
+            assert_eq!(
+                h.undo_history(run, Some(records[2].id))?.results[0]
+                    .message
+                    .key,
+                "undo.target_modified"
+            );
+            assert_eq!(fs::read(&b)?, b"external");
+            assert_eq!(fs::read(&a)?, b"occupied");
+            assert!(c.exists());
+        } else {
+            let result = h.undo_history(run, None)?;
+            assert_eq!(
+                result
+                    .results
+                    .iter()
+                    .map(|r| r.execution_record_id)
+                    .collect::<Vec<_>>(),
+                vec![records[0].id, records[2].id]
+            );
+            assert_eq!(fs::read(&a)?, b"original");
+            assert!(!b.exists() && !c.exists());
+        }
+    }
+    Ok(())
+}
+
+#[test]
+fn review_recovery_distinguishes_unclaimed_from_unknown_and_keeps_ids_independent() -> Result {
+    let f = Fixture::new()?;
+    let a = f.0.join("A.pdf.exe");
+    let b = f.0.join("B.pdf.exe");
+    let c = f.0.join("C.pdf.exe");
+    for p in [&a, &b, &c] {
+        fs::write(p, "keep")?;
+    }
+    let mut host = Host::open(f.1.clone())?;
+    host.request(f.request(&[&a, &b, &c]), &mut Notices::default());
+    let db = rusqlite::Connection::open(&f.1.history)?;
+    let plan = host.inspect_review(1)?;
+    db.execute_batch(
+        "CREATE TRIGGER fail_summary BEFORE UPDATE ON runs BEGIN SELECT RAISE(ABORT,'test'); END;",
+    )?;
+    assert!(host.approve_review(1, &plan.id, true)?.uncertain);
+    db.execute_batch("DROP TRIGGER fail_summary;")?;
+    drop(host);
+    let mut host = Host::open(f.1.clone())?;
+    assert!(host.decision(1)?.uncertain);
+    assert!(!host.decision(2)?.uncertain);
+    assert!(host.decision(999).is_err());
+    db.execute_batch("ALTER TABLE review_evidence RENAME TO temporarily_unavailable")?;
+    assert!(host.decision(1).is_err());
+    assert!(host.decision(2).is_err());
+    db.execute_batch("ALTER TABLE temporarily_unavailable RENAME TO review_evidence")?;
+    let plan = host.inspect_review(2)?;
+    db.execute_batch("CREATE TRIGGER deny_claim BEFORE UPDATE ON review_evidence BEGIN SELECT RAISE(ABORT,'test'); END;")?;
+    assert!(host.approve_review(2, &plan.id, true)?.uncertain);
+    assert!(!host.decision(2)?.uncertain);
+    assert!(host.decision(2)?.run_id.is_none());
+    db.execute_batch("DROP TRIGGER deny_claim;")?;
+    let plan = host.inspect_review(2)?;
+    let result = host.approve_review(2, &plan.id, true)?;
+    assert_eq!(result.chains[0].status, "succeeded");
+    let plan = host.inspect_review(3)?;
+    f.profile(json!({"type":"rename","template":"new.txt"}))?;
+    assert!(host.approve_review(3, &plan.id, true).is_err());
+    drop(host);
+    let mut host = Host::open(f.1.clone())?;
+    assert!(host.decision(1)?.uncertain);
+    assert_eq!(host.decision(2)?.run_id, result.run_id);
+    assert!(!host.decision(2)?.uncertain);
+    assert!(!host.decision(3)?.uncertain);
+    host.reject_review(3)?;
+    assert_eq!(fs::read(c)?, b"keep");
+    assert_eq!(host.ledger.pending_review_count()?, 0);
+    assert_eq!(
+        db.query_row("SELECT count(*) FROM runs", [], |row| row.get::<_, i64>(0))?,
+        5
+    );
+    Ok(())
+}
+
+#[test]
+fn legacy_pending_copy_and_skipped_collision_preserve_receipts() -> Result {
+    let f = Fixture::new()?;
+    f.watch()?;
+    let input = f.0.join("input.txt");
+    let output = f.0.join("inbox/copy.txt");
+    f.profile(json!({"type":"copy","destination":output.to_string_lossy().replace('\\',"/"),"conflict_policy":"skip"}))?;
+    let mut host = Host::open(f.1.clone())?;
+    fs::write(&input, "one")?;
+    host.apply(
+        "docs",
+        std::slice::from_ref(&input),
+        &mut Notices::default(),
+    );
+    assert_eq!(fs::read(&output)?, b"one");
+    let pending = host
+        .drop_paths(vec![input.clone()], true, &mut Notices::default())
+        .ok_or("pending")?;
+    let report =
+        host.approve_pending_drop(&pending.id, vec![0], vec![0], &mut Notices::default())?;
+    assert_eq!(report.chains[0].steps[0].status, "skipped");
+    drop(host);
+    let mut host = Host::open(f.1.clone())?;
+    scan(&mut host)?;
+    assert_eq!(host.ledger.pending_review_count()?, 0);
+    let path = f.0.join("inbox/legacy.txt");
+    fs::write(&path, "one")?;
+    scan(&mut host)?;
+    assert_eq!(host.ledger.pending_review_count()?, 1);
+    drop(host);
+    let db = rusqlite::Connection::open(&f.1.history)?;
+    db.execute_batch(
+        "DROP TABLE review_evidence; DROP TABLE watch_receipts; DROP TABLE watch_intents;",
+    )?;
+    let mut host = Host::open(f.1.clone())?;
+    scan(&mut host)?;
+    assert_eq!(host.ledger.pending_review_count()?, 1);
+    assert!(host.inspect_review(1).is_err());
+    host.reject_review(1)?;
+    assert_eq!(fs::read(path)?, b"one");
+    Ok(())
+}
+
+#[test]
+fn partial_copy_pending_never_replays_via_host_or_rescan() -> Result {
+    use hajimi_core::fs_ops::Checkpoint;
+    let f = Fixture::new()?;
+    let root = f.0.join("inbox");
+    let input = root.join("original.txt");
+    let first = root.join("copy.txt");
+    let occupied = f.0.join("conflict.txt");
+    let mut doc: serde_json::Value = serde_json::from_str(&fs::read_to_string(&f.1.profile)?)?;
+    doc["rules"][0]["actions"] = json!([&first, &occupied]
+        .map(|path| json!({"type":"copy","destination":path.to_string_lossy().replace('\\',"/")})));
+    fs::write(&f.1.profile, doc.to_string())?;
+    fs::write(&input, "before")?;
+    let mut host = Host::open(f.1.clone())?;
+    let folder = WatchFolder {
+        id: "one".into(),
+        path: root.clone(),
+        profile_id: "docs".into(),
+        mode: hajimi_core::MonitorMode::Auto,
+        recursive: false,
+    };
+    host.save_watches(vec![], vec![folder.clone()])?;
+    let now = Instant::now();
+    let c = &mut host.config;
+    for seconds in [1, 2, 3] {
+        c.scheduler.poll_and_schedule(
+            &mut c.engine,
+            now + Duration::from_secs(seconds),
+            now_ms(),
+            ScheduleContext {
+                profiles: &c.catalog.profiles,
+                platform: &WindowsFs::new(),
+                ledger: &mut host.ledger,
+                control: &mut |point, _: &Path, _: &Path| {
+                    if point == Checkpoint::BeforePublish && !occupied.exists() {
+                        fs::write(&occupied, "external")
+                            .map_err(|_| hajimi_core::fs_ops::FsErrorKind::Io)?;
+                    }
+                    Ok(())
+                },
+            },
+        )?;
+    }
+    drop(host);
+    let mut host = Host::open(f.1.clone())?;
+    scan(&mut host)?;
+    let pending = host.ledger.pending_reviews(10, 0)?;
+    assert_eq!(pending.len(), 1);
+    let review = &pending[0];
+    assert_eq!(review.data.reason.key, "watch.execution_conflict");
+    assert!(host.inspect_review(review.id).is_err());
+    assert!(host.approve_review(review.id, "", true).is_err());
+    let actions = host.history(operations::Filter {
+        run: Some(review.data.run_id),
+        ..Default::default()
+    })?;
+    assert_eq!(actions.len(), 4);
+    assert_eq!(json!(actions)[2]["status"], "succeeded");
+    assert_eq!(json!(actions)[0]["status"], "conflict");
+    assert_eq!(host.history(Default::default())?.len(), 4);
+    assert_eq!(fs::read(&input)?, b"before");
+    assert_eq!(fs::read(&first)?, b"before");
+    assert_eq!(fs::read(&occupied)?, b"external");
+    assert_eq!(fs::read_dir(&root)?.count(), 2);
+    host.reject_review(review.id)?;
+    let mut review_mode = folder.clone();
+    review_mode.mode = hajimi_core::MonitorMode::Review;
+    host.save_watches(vec![folder], vec![review_mode])?;
+    scan(&mut host)?;
+    assert_eq!(host.ledger.pending_review_count()?, 0);
+    fs::write(input, "after")?;
+    scan(&mut host)?;
+    drop(host);
+    let mut host = Host::open(f.1.clone())?;
+    scan(&mut host)?;
+    assert_eq!(host.ledger.pending_review_count()?, 1);
+    assert_eq!(fs::read_dir(&root)?.count(), 2);
+    Ok(())
+}

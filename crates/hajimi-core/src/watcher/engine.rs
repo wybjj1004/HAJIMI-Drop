@@ -119,9 +119,19 @@ impl WatchEngine {
         config: WatchConfig,
         lock_probe: impl LockProbe + 'static,
     ) -> std::io::Result<Self> {
+        Self::with_filters(router, config, lock_probe, |folder| {
+            IgnoreFilter::from_dir(&folder.path)
+        })
+    }
+    pub fn with_filters(
+        router: WatchRouter,
+        config: WatchConfig,
+        lock_probe: impl LockProbe + 'static,
+        mut load: impl FnMut(&WatchFolder) -> std::io::Result<IgnoreFilter>,
+    ) -> std::io::Result<Self> {
         let mut ignore_filters = HashMap::new();
         for folder in router.folders() {
-            let filter = IgnoreFilter::from_dir(&folder.path)?;
+            let filter = load(folder)?;
             ignore_filters.insert(folder.id.clone(), filter);
         }
 
@@ -335,7 +345,9 @@ impl WatchEngine {
                     mtime_nanos: sig.mtime_nanos,
                     sha256: compute_sha256(&entry.path),
                 };
-                if ledger.is_anti_retrigger_protected(&entry.path, &fingerprint)? {
+                if ledger.already_handled(&entry.path, &fingerprint)?
+                    || ledger.is_anti_retrigger_protected(&entry.path, &fingerprint)?
+                {
                     self.seen_emitted.insert(key, sig);
                     continue;
                 }

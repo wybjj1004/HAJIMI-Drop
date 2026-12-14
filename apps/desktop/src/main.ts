@@ -1,3 +1,5 @@
+import { loadWatches, renderWatches } from "./views/WatchesView";
+import { loadHistory, renderHistory } from "./views/HistoryView";
 import builtin from "../../../locales/zh-CN.json";
 import { listLocales, loadLocale, type Locale, type LocaleMeta, translator } from "./i18n";
 import { loadFloatingTarget, renderFloatingTarget } from "./views/FloatingTarget";
@@ -6,18 +8,17 @@ import { loadRules, renderRules } from "./views/RulesView";
 
 const language = document.querySelector<HTMLSelectElement>("#language")!;
 const refresh = document.querySelector<HTMLButtonElement>("#refresh-locales")!;
-const rules = document.querySelector<HTMLElement>("#rules")!;
-const preferences = document.querySelector<HTMLElement>("#preferences")!;
-const openRules = document.querySelector("#open-rules")!;
-const openSettings = document.querySelector("#open-settings")!;
-function showRules(active: boolean) {
-  rules.hidden = !active;
-  preferences.hidden = active;
-  openRules.setAttribute("aria-pressed", String(active));
-  openSettings.setAttribute("aria-pressed", String(!active));
+const tabs = [...document.querySelectorAll<HTMLButtonElement>(".sections button")];
+function show(page: string, run?: number) {
+  for (const tab of tabs) {
+    const id = tab.getAttribute("aria-controls")!;
+    document.getElementById(id)!.hidden = id !== page;
+    tab.setAttribute("aria-pressed", String(id === page));
+  }
+  if (page === "watches" || page === "review") loadWatches(page);
+  if (page === "history") loadHistory(run);
 }
-openRules.addEventListener("click", () => showRules(true));
-openSettings.addEventListener("click", () => showRules(false));
+for (const tab of tabs) tab.onclick = () => show(tab.getAttribute("aria-controls")!);
 // External files and URLs must never navigate the settings WebView away.
 function preventDropNavigation(event: DragEvent) {
   event.preventDefault();
@@ -34,8 +35,9 @@ function render(locale: Locale, choices: LocaleMeta[]) {
   document.title = t("settings.title", { app: t("app.name") });
   document.querySelector("h1")!.textContent = t("app.name");
   document.querySelector("#tagline")!.textContent = t("app.tagline");
-  openRules.textContent = t("nav.rules");
-  openSettings.textContent = t("nav.settings");
+  for (const tab of tabs) tab.textContent = t(`nav.${tab.id.slice(5)}`);
+  renderWatches(locale, run => show("history", run));
+  renderHistory(locale);
   document.querySelector("label[for=language]")!.textContent = t("settings.language");
   document.querySelector("#hint")!.textContent = t("settings.hint");
   refresh.textContent = t("settings.refresh");

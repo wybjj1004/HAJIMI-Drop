@@ -1,0 +1,304 @@
+//! Additive v2 evidence. Legacy queue rows and rows from running/partly executed
+//! chains remain readable and rejectable, but cannot authorize a fresh chain.
+use super::*;
+use crate::{
+    executor::{ExecutionEvent, ExecutionLedger},
+    planner::ExecutionPlan,
+    Profile,
+};
+
+pub(super) fn initialize(db: &mut Connection) -> Result<()> {
+    if !installed(db)? {
+        let tx = db.transaction_with_behavior(TransactionBehavior::Immediate)?;
+        if !installed(&tx)? {
+            tx.execute_batch("CREATE TABLE watch_receipts(path TEXT PRIMARY KEY, fingerprint TEXT NOT NULL);
+              CREATE TABLE watch_intents(record_id INTEGER PRIMARY KEY REFERENCES action_records(id),path TEXT NOT NULL);
+              CREATE INDEX watch_pending_path ON watch_intents(path);
+              CREATE TABLE review_evidence(
+                review_id INTEGER PRIMARY KEY REFERENCES review_queue(id),
+                proof TEXT NOT NULL, result_run INTEGER UNIQUE REFERENCES runs(id));")?;
+            // Upgrade only suppression data from durable v2 evidence. Never infer
+            // authority to approve a legacy row, or replay an incomplete intent.
+            let mut events=tx.prepare("SELECT a.id,a.payload,e.source_manifest FROM action_records a JOIN engine_events e ON a.id=e.record_id ORDER BY a.id")?;
+            let mut rows = events.query([])?;
+            while let Some(row) = rows.next()? {
+                let source = row
+                    .get::<_, Option<String>>(2)?
+                    .as_deref()
+                    .map(decode)
+                    .transpose()?;
+                record_receipts(
+                    &tx,
+                    row.get(0)?,
+                    &decode(&row.get::<_, String>(1)?)?,
+                    source.as_ref(),
+                )?;
+            }
+            let mut queue =
+                tx.prepare("SELECT payload FROM review_queue WHERE decision IS NULL ORDER BY id")?;
+            let mut rows = queue.query([])?;
+            while let Some(row) = rows.next()? {
+                let draft: ReviewDraft = decode(&row.get::<_, String>(0)?)?;
+                guard_review(&tx, &draft.source, None)?;
+            }
+        }
+        tx.commit()?;
+    }
+    db.prepare("SELECT path,fingerprint FROM watch_receipts LIMIT 0")?;
+    db.prepare("SELECT record_id,path FROM watch_intents LIMIT 0")?;
+    db.prepare("SELECT review_id,proof,result_run FROM review_evidence LIMIT 0")?;
+    Ok(())
+}
+fn installed(db: &Connection) -> Result<bool> {
+    Ok(db.query_row(
+        "SELECT EXISTS(SELECT 1 FROM sqlite_schema WHERE name='review_evidence')",
+        [],
+        |row| row.get(0),
+    )?)
+}
+fn guard_review(db: &Connection, s: &SourceSnapshot, tree: Option<&Manifest>) -> Result<()> {
+    if let Some(tree) = tree {
+        return guard_tree(db, &s.path, tree);
+    }
+    if !s.is_dir {
+        let fp = ContentFingerprint {
+            size: s.size,
+            mtime_nanos: s.mtime_nanos,
+            sha256: None,
+        };
+        db.execute(
+            "INSERT OR IGNORE INTO watch_receipts(path,fingerprint) VALUES(?1,?2)",
+            params![key(Path::new(&s.path))?, encode(&fp)?],
+        )?;
+    }
+    Ok(())
+}
+fn key(path: &Path) -> Result<String> {
+    encode(&crate::watcher::normalize_components(path))
+}
+fn guard(db: &Connection, path: &Path, fp: &ContentFingerprint) -> Result<()> {
+    db.execute("INSERT INTO watch_receipts(path,fingerprint) VALUES(?1,?2) ON CONFLICT(path) DO UPDATE SET fingerprint=excluded.fingerprint",params![key(path)?,encode(fp)?])?;
+    Ok(())
+}
+fn guard_tree(db: &Connection, path: &str, tree: &Manifest) -> Result<()> {
+    for (relative, entry) in &tree.entries {
+        if entry.metadata.kind == crate::fs_ops::NodeKind::File {
+            guard(
+                db,
+                &Path::new(path).join(relative),
+                &ContentFingerprint {
+                    size: entry.metadata.size,
+                    mtime_nanos: system_time_to_nanos(entry.metadata.modified),
+                    sha256: entry.sha256,
+                },
+            )?;
+        }
+    }
+    Ok(())
+}
+// Hold the destination during an unpaired intent, even if the process dies
+// between publication and the result append. Never guess its content.
+pub(super) fn record_receipts(
+    db: &Connection,
+    id: i64,
+    e: &ActionRecordDraft,
+    source: Option<&Manifest>,
+) -> Result<()> {
+    let destination = match e.phase {
+        RecordPhase::Undo
+            if matches!(
+                e.action,
+                ActionSpec::Move { .. } | ActionSpec::Rename { .. }
+            ) =>
+        {
+            Some(e.source.path.as_str())
+        }
+        RecordPhase::Undo => None,
+        RecordPhase::Execution => e.target.as_deref(),
+    };
+    if e.status == ActionStatus::Started && e.phase == RecordPhase::Execution {
+        if let Some(tree) = source {
+            guard_tree(db, &e.source.path, tree)?;
+        }
+    }
+    if let Some(path) = destination {
+        if e.status == ActionStatus::Started {
+            db.execute(
+                "INSERT INTO watch_intents(record_id,path) VALUES(?1,?2)",
+                params![id, key(Path::new(path))?],
+            )?;
+        } else if !e.committed
+            || e.verification.is_some()
+            || matches!(e.action, ActionSpec::Delete { .. })
+        {
+            if let Some(tree) = &e.verification {
+                guard_tree(db, path, tree)?;
+            }
+            db.execute(
+                "DELETE FROM watch_intents WHERE record_id=?1",
+                [e.related_record_id],
+            )?;
+        }
+    }
+    Ok(())
+}
+#[derive(Debug, PartialEq, Serialize, Deserialize)]
+pub struct ReviewAuthority {
+    item: ReviewDraft,
+    profile: Profile,
+    source: Manifest,
+    counter: Option<u64>,
+}
+impl ReviewAuthority {
+    pub fn profile(&self) -> &Profile {
+        &self.profile
+    }
+    pub fn draft(&self) -> &ReviewDraft {
+        &self.item
+    }
+    pub fn counter(&self) -> Option<u64> {
+        self.counter
+    }
+    pub fn matches(&self, plan: &ExecutionPlan) -> bool {
+        plan.frozen.as_ref().is_some_and(|seal| {
+            seal.profile_id == self.profile.id
+                && seal.chains == plan.chains
+                && seal.chains.len() == 1
+                && seal.chains[0].source == self.item.source
+                && seal.sources == std::slice::from_ref(&self.source)
+        })
+    }
+}
+impl Ledger {
+    pub(crate) fn already_handled(&self, path: &Path, fp: &ContentFingerprint) -> Result<bool> {
+        for ancestor in path.ancestors() {
+            if self.connection.query_row(
+                "SELECT EXISTS(SELECT 1 FROM watch_intents WHERE path=?1)",
+                [key(ancestor)?],
+                |row| row.get::<_, bool>(0),
+            )? {
+                return Ok(true);
+            }
+        }
+        let value: Option<String> = self
+            .connection
+            .query_row(
+                "SELECT fingerprint FROM watch_receipts WHERE path=?1",
+                [key(path)?],
+                |r| r.get(0),
+            )
+            .optional()?;
+        match value {
+            None => Ok(false),
+            Some(s) => {
+                let prior: ContentFingerprint = decode(&s)?;
+                Ok(prior.size == fp.size
+                    && prior.mtime_nanos == fp.mtime_nanos
+                    && (prior.sha256.is_none() || fp.sha256.is_none() || prior.sha256 == fp.sha256))
+            }
+        }
+    }
+    pub(crate) fn queue_observed(
+        &mut self,
+        item: &ReviewDraft,
+        profile: Option<&Profile>,
+        tree: Option<Manifest>,
+        counter: Option<u64>,
+    ) -> Result<i64> {
+        let tx = self
+            .connection
+            .transaction_with_behavior(TransactionBehavior::Immediate)?;
+        let id = insert_review(&tx, item)?;
+        guard_review(&tx, &item.source, tree.as_ref())?;
+        if let (Some(profile), Some(source)) = (profile, tree) {
+            let proof = ReviewAuthority {
+                item: item.clone(),
+                profile: profile.clone(),
+                source,
+                counter,
+            };
+            tx.execute(
+                "INSERT INTO review_evidence(review_id,proof) VALUES(?1,?2)",
+                params![id, encode(&proof)?],
+            )?;
+        }
+        tx.commit()?;
+        Ok(id)
+    }
+    pub fn review_authority(&self, id: i64) -> Result<ReviewAuthority> {
+        read_authority(&self.connection, id)
+    }
+    pub fn review_result(&self, id: i64) -> Result<(Option<ReviewDecision>, Option<i64>)> {
+        let (decision,run):(Option<String>,Option<i64>)=self.connection.query_row("SELECT q.decision,e.result_run FROM review_queue q LEFT JOIN review_evidence e ON q.id=e.review_id WHERE q.id=?1",[id],|r|Ok((r.get(0)?,r.get(1)?)))?;
+        Ok((decision.as_deref().map(decode).transpose()?, run))
+    }
+    pub fn review_writer<'a>(
+        &'a mut self,
+        id: i64,
+        proof: &'a ReviewAuthority,
+    ) -> impl ExecutionLedger + 'a {
+        ReviewWriter {
+            db: self,
+            id,
+            proof,
+        }
+    }
+}
+fn read_authority(db: &Connection, id: i64) -> Result<ReviewAuthority> {
+    let (proof,payload,profile,run,created):(String,String,String,i64,i64)=db.query_row("SELECT e.proof,q.payload,r.profile_id,q.run_id,q.created_at_ms FROM review_queue q JOIN runs r ON q.run_id=r.id JOIN review_evidence e ON e.review_id=q.id
+        WHERE q.id=?1 AND q.chain_index=0 AND q.decision IS NULL AND e.result_run IS NULL AND r.status=?2 AND r.message=?3
+        AND NOT EXISTS(SELECT 1 FROM action_records WHERE run_id=r.id)",params![id,encode(&RunStatus::Completed)?,encode(&LocalizedMessage::new("watch.review_queued"))?],|r|Ok((r.get(0)?,r.get(1)?,r.get(2)?,r.get(3)?,r.get(4)?))).optional()?.ok_or_else(||failure(LedgerErrorKind::NotFound))?;
+    let proof: ReviewAuthority = decode(&proof)?;
+    if proof.profile.id != profile
+        || proof.item.run_id != run
+        || proof.item.chain_index != 0
+        || proof.item.created_at_ms != created
+        || proof.item != decode(&payload)?
+    {
+        return Err(failure(LedgerErrorKind::InvalidData));
+    }
+    Ok(proof)
+}
+struct ReviewWriter<'a> {
+    db: &'a mut Ledger,
+    id: i64,
+    proof: &'a ReviewAuthority,
+}
+impl ExecutionLedger for ReviewWriter<'_> {
+    fn start(&mut self, profile: &str, time: i64) -> Result<i64> {
+        let tx = self
+            .db
+            .connection
+            .transaction_with_behavior(TransactionBehavior::Immediate)?;
+        if profile != self.proof.profile.id || read_authority(&tx, self.id)? != *self.proof {
+            return Err(failure(LedgerErrorKind::InvalidData));
+        }
+        require_changed(tx.execute(
+            "UPDATE review_queue SET decision=?2 WHERE id=?1 AND decision IS NULL",
+            params![self.id, encode(&ReviewDecision::Approved)?],
+        )?)?;
+        tx.execute(
+            "INSERT INTO runs(profile_id,started_at_ms,status) VALUES(?1,?2,?3)",
+            params![profile, time, encode(&RunStatus::Running)?],
+        )?;
+        let run = tx.last_insert_rowid();
+        require_changed(tx.execute(
+            "UPDATE review_evidence SET result_run=?2 WHERE review_id=?1 AND result_run IS NULL",
+            params![self.id, run],
+        )?)?;
+        tx.commit()?;
+        Ok(run)
+    }
+    fn append(&mut self, event: &ExecutionEvent) -> Result<i64> {
+        self.db.append(event)
+    }
+    fn finish(
+        &mut self,
+        id: i64,
+        time: i64,
+        status: RunStatus,
+        message: LocalizedMessage,
+    ) -> Result<()> {
+        self.db.finish_run(id, time, status, message)
+    }
+}

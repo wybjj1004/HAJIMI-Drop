@@ -93,8 +93,8 @@ impl FsPlatform for TestFs {
         File::open(path).map(Into::into)
     }
 
-    fn create_file(&self, _: &Path) -> io::Result<(BoundFile, NodeMetadata)> {
-        Err(io::ErrorKind::Unsupported.into())
+    fn create_file(&self, path: &Path) -> io::Result<(BoundFile, NodeMetadata)> {
+        Ok((File::create_new(path)?.into(), self.inspect(path)?))
     }
 
     fn create_dir(&self, _: &Path) -> io::Result<NodeMetadata> {
@@ -315,6 +315,8 @@ fn auto_queues_deceptive_executable_and_review_survives_restart(
     drop(ledger);
     let reopened = open_ledger(&dir)?;
     assert_eq!(reopened.pending_reviews(10, 0)?.len(), 1);
+    let proof = reopened.review_authority(review_id)?;
+    assert_eq!(proof.profile(), &profiles["profile-inbox"]);
     Ok(())
 }
 
@@ -1051,5 +1053,72 @@ fn uncertain_execution_survives_queue_and_summary_failure() -> Result<(), Box<dy
         "watch.execution_uncertain"
     );
     assert_eq!(run_and_action_counts(&dir)?, (1, 2));
+    Ok(())
+}
+
+#[test]
+fn copy_then_late_conflict_cannot_reenter_after_restart() -> Result<(), Box<dyn std::error::Error>>
+{
+    let dir = TempDir::new("copy-conflict")?;
+    let source = dir.path().join("source.txt");
+    let copied = dir.path().join("first.txt");
+    let conflict = dir.path().join("second.txt");
+    fs::write(&source, b"original")?;
+    let platform = TestFs {
+        inject_conflict_after_first_rename: Some(conflict.clone()),
+        ..Default::default()
+    };
+    let profiles = profile(
+        [&copied, &conflict]
+            .map(|p| ActionSpec::Copy {
+                destination: p.to_string_lossy().replace('\\', "/"),
+                conflict_policy: ConflictPolicy::RenameNew,
+                continue_with: ContinueWith::Original,
+                on_error: OnError::Stop,
+            })
+            .to_vec(),
+    );
+    let mut ledger = open_ledger(&dir)?;
+    scheduler(&dir, MonitorMode::Auto).schedule(
+        100,
+        &[ready(&source, MonitorMode::Auto)?],
+        ScheduleContext {
+            profiles: &profiles,
+            platform: &platform,
+            ledger: &mut ledger,
+            control: &mut NoCancellation,
+        },
+    )?;
+    drop(ledger);
+    let ledger = open_ledger(&dir)?;
+    let item = &ledger.pending_reviews(10, 0)?[0];
+    assert_eq!(item.data.reason.key, "watch.execution_conflict");
+    assert!(ledger.review_authority(item.id).is_err());
+    assert_eq!(fs::read(&copied)?, b"original");
+    assert_eq!(fs::read(&conflict)?, b"created after preview");
+    assert_eq!(fs::read(&source)?, b"original");
+    assert_eq!(run_and_action_counts(&dir)?, (1, 4));
+    let router = WatchRouter::new(vec![WatchFolder {
+        id: "inbox".into(),
+        path: dir.path().into(),
+        profile_id: "profile-inbox".into(),
+        mode: MonitorMode::Auto,
+        recursive: false,
+    }]);
+    let mut engine = WatchEngine::with_default_probe(
+        router,
+        WatchConfig {
+            debounce_window: std::time::Duration::ZERO,
+            stability_window: std::time::Duration::ZERO,
+            ..Default::default()
+        },
+    )?;
+    let now = std::time::Instant::now();
+    engine.push_event(&source, now);
+    engine.push_event(&copied, now);
+    assert!(engine.poll(now, Some(&ledger))?.is_empty());
+    fs::write(&source, b"changed input")?;
+    engine.push_event(&source, now);
+    assert_eq!(engine.poll(now, Some(&ledger))?.len(), 1);
     Ok(())
 }

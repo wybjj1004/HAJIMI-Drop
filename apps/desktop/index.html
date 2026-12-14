@@ -18,9 +18,15 @@
       </header>
       <nav class="sections">
         <button id="open-rules" aria-controls="rules" aria-pressed="true"></button>
+        <button id="open-watches" aria-controls="watches" aria-pressed="false"></button>
+        <button id="open-review" aria-controls="review" aria-pressed="false"></button>
+        <button id="open-history" aria-controls="history" aria-pressed="false"></button>
         <button id="open-settings" aria-controls="preferences" aria-pressed="false"></button>
       </nav>
       <section id="rules" aria-labelledby="open-rules"></section>
+      <section class="operations" id="watches" aria-labelledby="open-watches" hidden></section>
+      <section class="operations" id="review" aria-labelledby="open-review" hidden></section>
+      <section class="operations" id="history" aria-labelledby="open-history" hidden></section>
       <div id="preferences" hidden>
         <label for="language"></label>
         <div class="controls">

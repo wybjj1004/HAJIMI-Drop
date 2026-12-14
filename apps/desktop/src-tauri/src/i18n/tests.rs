@@ -376,3 +376,94 @@ fn profile_commands_import_confirm_export_switch_and_reopen() -> Result {
     );
     Ok(())
 }
+
+#[cfg(windows)]
+#[test]
+fn watch_review_history_commands_survive_settings_recreation() -> Result {
+    use crate::{
+        commands::{Host, Notices},
+        lifecycle::DesktopHost,
+    };
+    use std::sync::{Arc, Mutex};
+    let f = Fixture::new()?;
+    let sibling = f.0.with_extension("inbox");
+    fs::create_dir(&sibling)?;
+    let files = Fixture(sibling);
+    fs::write(
+        f.paths().profile,
+        r#"{"schema_version":1,"id":"docs","name":"Inbox","rules":[{"id":"sort","name":"Sort","actions":[{"type":"rename","template":"ok-{filename}"}]}]}"#,
+    )?;
+    let mut h = Host::open(f.paths())?;
+    let mut notes = Notices::default();
+    let paths = [files.0.join("a.pdf.exe"), files.0.join("b.pdf.exe")];
+    for path in &paths {
+        fs::write(path, "test")?;
+    }
+    h.request(
+        hajimi_ipc::Request::RunPaths {
+            config: hajimi_ipc::WirePath::from_path(&f.paths().profile),
+            profile_id: "docs".into(),
+            paths: paths
+                .iter()
+                .map(|p| hajimi_ipc::WirePath::from_path(p))
+                .collect(),
+        },
+        &mut notes,
+    );
+    let host = Arc::new(Mutex::new(h));
+    let window = f.window()?;
+    window.manage(DesktopHost::from_shared(&host));
+    assert_eq!(
+        invoke(&window, "get_watches", json!({}))?["folders"],
+        json!([])
+    );
+    let folder = json!({"path":files.0,"profile_id":"docs","id":"test","mode":"paused"});
+    let state = invoke(
+        &window,
+        "save_watches",
+        json!({"expected":[],"folders":[folder]}),
+    )?;
+    assert_eq!(state["folders"][0]["recursive"], false);
+    invoke(
+        &window,
+        "save_ignore",
+        json!({"folder":folder,"text":"*.bak","before":null}),
+    )?;
+    assert_eq!(
+        invoke(&window, "read_ignore", json!({"folder":folder}))?,
+        "*.bak"
+    );
+    let rows = invoke(&window, "get_reviews", json!({"offset":0}))?;
+    assert_eq!(rows[0]["inspectable"], true);
+    let plan = invoke(&window, "inspect_review", json!({"id":1}))?;
+    let args = json!({"id":1,"token":plan["id"],"highRisk":true});
+    invoke(&window, "approve_review", args.clone())?;
+    drop(window);
+    let window = f.window()?;
+    window.manage(DesktopHost::from_shared(&host));
+    assert!(invoke(&window, "approve_review", args).is_err());
+    let result = invoke(&window, "review_result", json!({"id":1}))?;
+    assert_eq!(result["decision"], "approved");
+    assert_eq!(
+        invoke(&window, "review_result", json!({"id":2}))?["uncertain"],
+        false
+    );
+    invoke(&window, "reject_review", json!({"id":2}))?;
+    let run = &result["run_id"];
+    let history = invoke(
+        &window,
+        "get_history",
+        json!({"filter":{"run":run,"offset":0}}),
+    )?;
+    assert_eq!(history[0]["status"], "succeeded");
+    let undo = invoke(
+        &window,
+        "undo_history",
+        json!({"run":run,"id":history[0]["id"]}),
+    )?;
+    assert_eq!(undo["results"][0]["status"], "succeeded");
+    for path in paths {
+        assert_eq!(fs::read(path)?, b"test");
+    }
+    Ok(())
+}

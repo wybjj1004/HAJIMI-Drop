@@ -53,7 +53,7 @@ function appendMessage(parent: HTMLElement, label: string, message: LocalizedMes
   parent.append(row);
 }
 
-function renderStep(step: DropPreviewStep, t: ReturnType<typeof translator>) {
+export function renderStep(step: DropPreviewStep, t: ReturnType<typeof translator>) {
   const block = text("li", "", step.conflict ? "preview-step risk" : "preview-step");
   block.append(text("strong", t(step.action)), text("span", ` · ${t(`status.${step.status}`)}`));
   block.append(text("p", step.to
@@ -123,7 +123,7 @@ function renderPlan(plan: DropPreview, snapshot: PreviewSnapshot, t: ReturnType<
   return card;
 }
 
-function renderResult(outcome: PreviewOutcome, t: ReturnType<typeof translator>) {
+export function renderResult(outcome: PreviewOutcome, t: ReturnType<typeof translator>, done?: () => void) {
   const card = text("article", "", "preview-card preview-result");
   if ("unknown" in outcome) {
     card.append(text("h3", t("settings.preview_outcome_unknown"), "risk"));
@@ -153,7 +153,7 @@ function renderResult(outcome: PreviewOutcome, t: ReturnType<typeof translator>)
     }
     card.append(section);
   }
-  card.append(button(t("settings.preview_done"), () => controller.dismissResult(result.id)));
+  card.append(button(t("settings.preview_done"), done ?? (() => controller.dismissResult(result.id))));
   return card;
 }
 

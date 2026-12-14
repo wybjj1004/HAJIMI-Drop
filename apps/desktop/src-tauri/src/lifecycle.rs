@@ -235,7 +235,7 @@ pub fn reject_drop_preview(host: tauri::State<'_, DesktopHost>, id: String) -> R
 }
 
 impl DesktopHost {
-    fn with_profiles<T>(
+    fn with_host<T>(
         &self,
         op: impl FnOnce(&mut Host) -> Result<T, CoreError>,
     ) -> Result<T, LocalizedMessage> {
@@ -252,7 +252,7 @@ impl DesktopHost {
 
 #[tauri::command(async)]
 pub fn get_profiles(host: tauri::State<'_, DesktopHost>) -> Result<ProfileState, LocalizedMessage> {
-    host.with_profiles(Host::editor_state)
+    host.with_host(Host::editor_state)
 }
 
 #[tauri::command(async)]
@@ -262,7 +262,7 @@ pub fn save_profile(
     create: bool,
     expected: Option<String>,
 ) -> Result<ProfileState, LocalizedMessage> {
-    host.with_profiles(|h| h.save_profile(&json, create, expected.as_deref()))
+    host.with_host(|h| h.save_profile(&json, create, expected.as_deref()))
 }
 
 #[tauri::command(async)]
@@ -271,7 +271,7 @@ pub fn select_profile(
     id: String,
     expected: Option<String>,
 ) -> Result<ProfileState, LocalizedMessage> {
-    host.with_profiles(|h| h.select_profile(&id, expected.as_deref()))
+    host.with_host(|h| h.select_profile(&id, expected.as_deref()))
 }
 
 #[tauri::command(async)]
@@ -279,7 +279,7 @@ pub fn export_profile(
     host: tauri::State<'_, DesktopHost>,
     expected: Option<String>,
 ) -> Result<std::path::PathBuf, LocalizedMessage> {
-    host.with_profiles(|h| h.export_profile(expected.as_deref()))
+    host.with_host(|h| h.export_profile(expected.as_deref()))
 }
 
 impl Services {
@@ -368,6 +368,12 @@ pub fn run(paths: DataPaths, pipe: Pipe) -> Result<(), Box<dyn std::error::Error
             ..
         } if label == "settings" => {
             crate::probe::record(handle, "destroyed");
+            if let Some(geometry) = crate::drop_window::probe_geometry() {
+                crate::probe::record(
+                    handle,
+                    &format!("settings_closed floating_visible={}", geometry.visible),
+                );
+            }
         }
         RunEvent::WindowEvent {
             label,
@@ -423,4 +429,84 @@ mod tests {
         assert!(!keep_running(Some(0)));
         assert!(!keep_running(Some(1)));
     }
+}
+
+use crate::commands::{operations::*, DropExecutionResult, DropPreview};
+use hajimi_core::watcher::WatchFolder;
+#[tauri::command(async)]
+pub fn get_watches(host: tauri::State<'_, DesktopHost>) -> Result<WatchState, LocalizedMessage> {
+    host.with_host(|h| h.watches())
+}
+#[tauri::command(async)]
+pub fn save_watches(
+    host: tauri::State<'_, DesktopHost>,
+    expected: Vec<WatchFolder>,
+    folders: Vec<WatchFolder>,
+) -> Result<WatchState, LocalizedMessage> {
+    host.with_host(|h| h.save_watches(expected, folders))
+}
+#[tauri::command(async)]
+pub fn read_ignore(
+    host: tauri::State<'_, DesktopHost>,
+    folder: WatchFolder,
+) -> Result<Option<String>, LocalizedMessage> {
+    host.with_host(|h| h.read_ignore(&folder))
+}
+#[tauri::command(async)]
+pub fn save_ignore(
+    host: tauri::State<'_, DesktopHost>,
+    folder: WatchFolder,
+    before: Option<String>,
+    text: String,
+) -> Result<WatchState, LocalizedMessage> {
+    host.with_host(|h| h.save_ignore(&folder, before.as_deref(), &text))
+}
+#[tauri::command(async)]
+pub fn get_reviews(
+    host: tauri::State<'_, DesktopHost>,
+    offset: u64,
+) -> Result<Vec<QueueRow>, LocalizedMessage> {
+    host.with_host(|h| h.reviews(offset))
+}
+#[tauri::command(async)]
+pub fn inspect_review(
+    host: tauri::State<'_, DesktopHost>,
+    id: i64,
+) -> Result<DropPreview, LocalizedMessage> {
+    host.with_host(|h| h.inspect_review(id))
+}
+#[tauri::command(async)]
+pub fn approve_review(
+    host: tauri::State<'_, DesktopHost>,
+    id: i64,
+    token: String,
+    high_risk: bool,
+) -> Result<DropExecutionResult, LocalizedMessage> {
+    host.with_host(|h| h.approve_review(id, &token, high_risk))
+}
+#[tauri::command(async)]
+pub fn reject_review(host: tauri::State<'_, DesktopHost>, id: i64) -> Result<(), LocalizedMessage> {
+    host.with_host(|h| h.reject_review(id))
+}
+#[tauri::command(async)]
+pub fn review_result(
+    host: tauri::State<'_, DesktopHost>,
+    id: i64,
+) -> Result<Decision, LocalizedMessage> {
+    host.with_host(|h| h.decision(id))
+}
+#[tauri::command(async)]
+pub fn get_history(
+    host: tauri::State<'_, DesktopHost>,
+    filter: Filter,
+) -> Result<Vec<Row>, LocalizedMessage> {
+    host.with_host(|h| h.history(filter))
+}
+#[tauri::command(async)]
+pub fn undo_history(
+    host: tauri::State<'_, DesktopHost>,
+    run: i64,
+    id: Option<i64>,
+) -> Result<UndoOutcome, LocalizedMessage> {
+    host.with_host(|h| h.undo_history(run, id))
 }

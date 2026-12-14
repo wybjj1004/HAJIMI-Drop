@@ -119,6 +119,7 @@ struct Submission<'a> {
     folder_id: &'a str,
     profile_id: &'a str,
     snapshot: SourceSnapshot,
+    counter: Option<u64>,
 }
 
 impl WatchScheduler {
@@ -136,6 +137,7 @@ impl WatchScheduler {
             folder_id: "",
             profile_id,
             snapshot: source.snapshot.clone(),
+            counter: source.counter,
         };
         let mut events = Vec::new();
         let result = self.process(
@@ -276,6 +278,7 @@ impl WatchScheduler {
         let item = Submission {
             folder_id: &ready.folder_id,
             profile_id: &ready.profile_id,
+            counter: None,
             snapshot: ready_snapshot(ready).map_err(|m| error(SchedulerErrorKind::Planning, m))?,
         };
         if ready.mode == MonitorMode::Review {
@@ -283,7 +286,7 @@ impl WatchScheduler {
                 return Err(reserved());
             }
             return queue_review(
-                context.ledger,
+                context,
                 events,
                 &item,
                 now_ms,
@@ -337,7 +340,7 @@ impl WatchScheduler {
             Ok(Some(plan)) => plan,
             Ok(None) => return Ok(()),
             Err(reason) if reason.key == "watch.reserved_path" => return Err(reserved()),
-            Err(reason) => return queue_review(context.ledger, events, item, now_ms, None, reason),
+            Err(reason) => return queue_review(context, events, item, now_ms, None, reason),
         };
 
         let selected_ids: Vec<usize> = plan
@@ -360,33 +363,9 @@ impl WatchScheduler {
             &mut *context.control,
         )
         .map_err(|e| error(SchedulerErrorKind::Execution, e.message))?;
-        let mut self_move_targets = Vec::new();
-        for record in &report.results {
-            if !record.committed || matches!(record.action, ActionSpec::Delete { .. }) {
-                continue;
-            }
-            let Some(target) = record.target.as_deref().map(Path::new) else {
-                continue;
-            };
-            // Use only the executor's publish receipt. A post-commit directory walk
-            // could accidentally suppress unrelated new arrivals.
-            if let Some(tree) = &record.verification {
-                for (relative, entry) in &tree.entries {
-                    if !relative.as_os_str().is_empty()
-                        && entry.metadata.kind == crate::fs_ops::NodeKind::File
-                    {
-                        self_move_targets.push(target.join(relative));
-                    }
-                }
-            }
-            self_move_targets.push(target.to_owned());
-        }
+        let self_move_targets = Self::outputs(&report.results);
         if let Some((engine, at)) = self_move_sink.as_mut() {
-            for target in &self_move_targets {
-                if self.router.route(target).is_some() {
-                    engine.record_self_move(target, *at);
-                }
-            }
+            self.suppress(engine, &self_move_targets, *at);
         }
         if !report.uncertain {
             let failed_count = report
@@ -425,7 +404,7 @@ impl WatchScheduler {
         {
             let reason = LocalizedMessage::new(reason_key);
             let queued = queue_review(
-                context.ledger,
+                context,
                 events,
                 item,
                 now_ms,
@@ -449,13 +428,14 @@ impl WatchScheduler {
 }
 
 fn queue_review(
-    ledger: &mut Ledger,
+    context: &mut ScheduleContext<'_>,
     events: &mut Vec<SchedulerEvent>,
     item: &Submission<'_>,
     now_ms: i64,
     existing_run: Option<(i64, u32, SourceSnapshot)>,
     reason: LocalizedMessage,
 ) -> Result<(), SchedulerError> {
+    let ledger = &mut *context.ledger;
     let owns_run = existing_run.is_none();
     let (run_id, chain_index, source) = if let Some(run) = existing_run {
         run
@@ -473,7 +453,16 @@ fn queue_review(
         reason,
         created_at_ms: now_ms,
     };
-    let review_id = match ledger.enqueue_review(&review) {
+    // Only a never-executed submission can acquire approval evidence. Preserve
+    // a diagnostic queue row even if collecting a trusted manifest failed.
+    let profile = context
+        .profiles
+        .get(item.profile_id)
+        .filter(|p| owns_run && p.id == item.profile_id);
+    let tree = profile.and_then(|_| {
+        crate::fs_ops::manifest(context.platform, Path::new(&review.source.path)).ok()
+    });
+    let review_id = match ledger.queue_observed(&review, profile, tree, item.counter) {
         Ok(id) => id,
         Err(queue_error) => {
             if owns_run {
@@ -748,4 +737,46 @@ fn utc_datetime(unix_millis: i64) -> Option<chrono::NaiveDateTime> {
     let nanos = unix_millis.rem_euclid(1_000) as u32 * 1_000_000;
     chrono::DateTime::<chrono::Utc>::from_timestamp(seconds, nanos)
         .map(|datetime| datetime.naive_utc())
+}
+
+impl WatchScheduler {
+    fn outputs(records: &[crate::ledger::ActionRecordDraft]) -> Vec<PathBuf> {
+        let mut self_move_targets = Vec::new();
+        for record in records {
+            if !record.committed || matches!(record.action, ActionSpec::Delete { .. }) {
+                continue;
+            }
+            let Some(target) = record.target.as_deref().map(Path::new) else {
+                continue;
+            };
+            // Use only the executor's publish receipt. A post-commit directory walk
+            // could accidentally suppress unrelated new arrivals.
+            if let Some(tree) = &record.verification {
+                for (relative, entry) in &tree.entries {
+                    if !relative.as_os_str().is_empty()
+                        && entry.metadata.kind == crate::fs_ops::NodeKind::File
+                    {
+                        self_move_targets.push(target.join(relative));
+                    }
+                }
+            }
+            self_move_targets.push(target.to_owned());
+        }
+        self_move_targets
+    }
+    fn suppress(&self, engine: &mut WatchEngine, targets: &[PathBuf], now: Instant) {
+        for target in targets {
+            if self.router.route(target).is_some() {
+                engine.record_self_move(target, now);
+            }
+        }
+    }
+    pub fn suppress_outputs(
+        &self,
+        engine: &mut WatchEngine,
+        records: &[crate::ledger::ActionRecordDraft],
+        now: Instant,
+    ) {
+        self.suppress(engine, &Self::outputs(records), now);
+    }
 }

@@ -3,6 +3,8 @@
 param([switch]$Quick)
 $ErrorActionPreference = 'Stop'
 $repo = (Resolve-Path (Join-Path $PSScriptRoot '../../..')).Path
+. "$PSScriptRoot/probe-common.ps1"
+$release = Get-ProbeRelease $repo $env:CARGO_TARGET_DIR
 $target = Join-Path $repo 'target'
 $name = 's403-' + [guid]::NewGuid().ToString('N')
 $dir = (New-Item -ItemType Directory -Path (Join-Path $target $name)).FullName
@@ -11,7 +13,7 @@ $inbox = (New-Item -ItemType Directory -Path "$dir/inbox").FullName
 $events = "$data/events.txt"
 $profileFile = "$data/profile.json"
 $exe = "$dir/hajimi-desktop.exe"
-$cli = "$target/release/hajimi-drop.exe"
+$cli = "$release/hajimi-drop.exe"
 Write-Host $dir
 Push-Location $repo
 try {
@@ -19,7 +21,7 @@ try {
     if ($LASTEXITCODE) { throw 'frontend build' }
     & cargo build --release --offline --locked -p hajimi-cli -p hajimi-desktop --features hajimi-desktop/lifecycle-probe
     if ($LASTEXITCODE) { throw 'probe build' }
-    Copy-Item -LiteralPath "$target/release/hajimi-desktop.exe" -Destination $exe
+    Copy-Item -LiteralPath "$release/hajimi-desktop.exe" -Destination $exe
     # Restore the ordinary release entry point before exercising the private copy.
     & cargo build --release --offline --locked -p hajimi-desktop --features custom-protocol
     if ($LASTEXITCODE) { throw 'release build' }
@@ -28,34 +30,6 @@ New-Item -ItemType File -Path "$dir/portable.flag" | Out-Null
 @{schema_version=1;id='docs';name='Docs';rules=@(@{id='r';name='Sort';actions=@(@{type='rename';template='sorted.txt'})})} | ConvertTo-Json -Depth 8 | Set-Content $profileFile
 @{schema_version=1;folders=@(@{id='inbox';profile_id='docs';mode='review';path=$inbox})} | ConvertTo-Json -Depth 5 | Set-Content "$data/watches.json"
 $known = @{}
-function Read-TreeSample([string]$State) {
-    $now = [datetimeoffset]::Now
-    $rows = @(Get-CimInstance Win32_Process -Property ProcessId,ParentProcessId,Name,CreationDate,PrivatePageCount,WorkingSetSize)
-    $web = @(Get-CimInstance Win32_Process -Filter "Name='msedgewebview2.exe' AND CommandLine LIKE '%$name%'" -Property ProcessId,CreationDate,CommandLine | Where-Object { $_.CommandLine -and $_.CommandLine.Contains("$data\webview",[StringComparison]::OrdinalIgnoreCase) })
-    $live = @{}
-    foreach ($row in $rows) { $live[$row.ProcessId] = $row.CreationDate.Ticks }
-    $members = @{}
-    do {
-        $before = $members.Count
-        foreach ($row in $rows) {
-            $id = $row.ProcessId
-            $created = $row.CreationDate.Ticks
-            $parent = $row.ParentProcessId
-            $child = $known.ContainsKey($parent) -and $known[$parent] -le $created -and (!$live.ContainsKey($parent) -or $live[$parent] -eq $known[$parent])
-            if (($id -eq $proc.Id -and !$proc.HasExited) -or $known[$id] -eq $created -or $child -or ($web | Where-Object { $_.ProcessId -eq $id -and $_.CreationDate.Ticks -eq $created })) {
-                $known[$id] = $created
-                $members[$id] = [ordered]@{pid=$id;ppid=$parent;created=$created;image=$row.Name;private=[long]$row.PrivatePageCount;ws=[long]$row.WorkingSetSize}
-            }
-        }
-    } while ($before -ne $members.Count)
-    $privateBytes = 0L
-    $ws = 0L
-    foreach ($member in $members.Values) { $privateBytes += $member.private; $ws += $member.ws }
-    $sample = [pscustomobject]@{state=$State;time=$now.ToString('o');processes=$members.Count;private=$privateBytes;ws=$ws;tree=@($members.Values)}
-    $sample | ConvertTo-Json -Depth 6 -Compress | Add-Content "$dir/samples.jsonl"
-    Write-Host "$State n=$($members.Count) Private=$privateBytes WS=$ws"
-    return $sample
-}
 function Wait-ProbeEvent([string]$Pattern,[int]$Count=1) {
     $deadline = [datetime]::UtcNow.AddSeconds(30)
     while ([datetime]::UtcNow -lt $deadline) {
@@ -87,6 +61,8 @@ $proc = $null
 $second = $null
 try {
     $proc = Start-Process -FilePath $exe -WorkingDirectory $dir -WindowStyle Hidden -PassThru -RedirectStandardError "$dir/stderr.txt"
+    $rootCreated=Get-ProbeStart $proc
+    [void](Read-TreeSample 'startup')
     Wait-ProbeEvent '^ready$'
     $second = Start-Process -FilePath $exe -WorkingDirectory $dir -WindowStyle Hidden -PassThru
     if (!$second.WaitForExit(8000) -or $second.ExitCode -ne 0) {throw 'second instance'}

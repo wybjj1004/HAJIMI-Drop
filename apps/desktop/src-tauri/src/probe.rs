@@ -25,9 +25,11 @@ pub fn endpoint() -> Result<(String, Pipe), Box<dyn std::error::Error>> {
     Ok((name.into(), Pipe::named(name)?))
 }
 pub fn record(app: &AppHandle, text: &str) {
+    static LOG: std::sync::Mutex<()> = std::sync::Mutex::new(());
+    let _guard = LOG.lock().unwrap_or_else(|e| e.into_inner());
     let file = app.state::<DataPaths>().root.join("events.txt");
     if let Ok(mut file) = fs::OpenOptions::new().create(true).append(true).open(file) {
-        let _ = writeln!(file, "{text}");
+        let _ = file.write_all(format!("{text}\n").as_bytes());
     }
 }
 fn wait_limit(exe_dir: &Path) -> Duration {

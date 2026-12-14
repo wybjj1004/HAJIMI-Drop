@@ -40,6 +40,22 @@ impl IgnoreFilter {
         Self { rules: Vec::new() }
     }
 
+    pub fn checked(content: &str) -> std::io::Result<Self> {
+        let content = content.trim_start_matches('\u{feff}');
+        let filter = Self::from_dropitignore_str(content);
+        if content.contains('\0')
+            || filter.rules.len()
+                != content
+                    .lines()
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty() && !s.starts_with('#'))
+                    .count()
+        {
+            return Err(std::io::ErrorKind::InvalidData.into());
+        }
+        Ok(filter)
+    }
+
     /// Parses `.dropitignore` content (glob syntax; blank lines and `#` comments ignored).
     pub fn from_dropitignore_str(content: &str) -> Self {
         let mut rules = Vec::new();

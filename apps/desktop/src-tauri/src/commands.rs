@@ -27,7 +27,7 @@ use windows_sys::Win32::Storage::FileSystem::FILE_ATTRIBUTE_HIDDEN;
 
 static NEXT_PREVIEW: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
 
-#[derive(serde::Deserialize)]
+#[derive(serde::Deserialize, serde::Serialize)]
 #[serde(deny_unknown_fields)]
 struct Watches {
     schema_version: u32,
@@ -61,6 +61,7 @@ fn read_config(path: &Path) -> io::Result<Option<String>> {
     Ok(Some(text.trim_start_matches('\u{feff}').to_owned()))
 }
 
+pub mod operations;
 pub mod profiles;
 use profiles::Catalog;
 
@@ -69,14 +70,26 @@ struct Config {
     engine: WatchEngine,
     scheduler: WatchScheduler,
     watching: bool,
+    folders: Vec<WatchFolder>,
+    watch_text: Option<String>,
 }
 impl Config {
     fn load(paths: &DataPaths, paused: bool) -> io::Result<Self> {
-        let exe = env::current_exe()?;
         let catalog = Catalog::load(paths)?;
-        let folders = match read_config(&paths.root.join("watches.json"))? {
+        let watch_text = operations::read_text(&paths.root.join("watches.json"))?;
+        Self::prepare(paths, paused, catalog, watch_text, None)
+    }
+    fn prepare(
+        paths: &DataPaths,
+        paused: bool,
+        catalog: Catalog,
+        watch_text: Option<String>,
+        edit: Option<(&WatchFolder, &str)>,
+    ) -> io::Result<Self> {
+        let exe = env::current_exe()?;
+        let folders = match watch_text.as_deref() {
             Some(text) => {
-                let watches: Watches = serde_json::from_str(&text)?;
+                let watches: Watches = serde_json::from_str(text.trim_start_matches('\u{feff}'))?;
                 if watches.schema_version != 1 {
                     return Err(invalid());
                 }
@@ -107,10 +120,21 @@ impl Config {
         }
         let watching = !folders.is_empty();
         let probe = WindowsPlatform::new("HAJIMI-Drop", &exe, &[]).map_err(io::Error::other)?;
-        let mut engine = WatchEngine::new(
-            WatchRouter::new(folders),
+        let mut engine = WatchEngine::with_filters(
+            WatchRouter::new(folders.clone()),
             WatchConfig::default(),
             move |p: &Path| probe.is_available(p).unwrap_or(false),
+            |folder| {
+                use hajimi_core::watcher::{IgnoreFilter, DROPITIGNORE_FILENAME};
+                if let Some((_, text)) = edit.filter(|(w, _)| *w == folder) {
+                    return IgnoreFilter::checked(text);
+                }
+                let text = operations::read_text(&folder.path.join(DROPITIGNORE_FILENAME))?
+                    .unwrap_or_default();
+                Ok(IgnoreFilter::from_dropitignore_str(
+                    text.trim_start_matches('\u{feff}'),
+                ))
+            },
         )?;
         if watching && !paused {
             engine.start().map_err(io::Error::other)?;
@@ -120,6 +144,8 @@ impl Config {
             engine,
             scheduler,
             watching,
+            folders,
+            watch_text,
         })
     }
 }
@@ -176,6 +202,7 @@ pub struct Host {
     config: Config,
     ledger: Ledger,
     paused: bool,
+    review: Option<operations::Inspected>,
     pending_drop: HashMap<String, PendingDrop>,
     pending_order: VecDeque<String>,
     completed_drop: HashMap<String, DropExecutionResult>,
@@ -259,6 +286,7 @@ impl Host {
             config,
             ledger,
             paused: false,
+            review: None,
             pending_drop: HashMap::new(),
             pending_order: VecDeque::new(),
             completed_drop: HashMap::new(),
@@ -476,167 +504,28 @@ impl Host {
             return Err("drop.profile_changed");
         }
         let pending = self.take_pending(id)?;
-        let sources = pending
-            .plan
-            .chains
-            .iter()
-            .map(|chain| chain.source.path.clone())
-            .collect::<Vec<_>>();
-        let step_paths = pending
-            .plan
-            .chains
-            .iter()
-            .map(|chain| {
-                chain
-                    .steps
-                    .iter()
-                    .map(|step| (step.from.clone(), step.to.clone()))
-                    .collect::<Vec<_>>()
-            })
-            .collect::<Vec<_>>();
         let selection = Selection {
             selected_ids,
             approved_high_risk_ids,
         };
-        match Executor::execute(
+        let execution = Executor::execute(
             &WindowsFs::new(),
             &mut self.ledger,
             &pending.plan,
             &selection,
             &mut NoCancellation,
-        ) {
-            Ok(report) => {
-                notes.failures += report
-                    .results
-                    .iter()
-                    .filter(|event| {
-                        !matches!(
-                            event.status,
-                            ActionStatus::Succeeded | ActionStatus::Skipped
-                        )
-                    })
-                    .count()
-                    + report.cleanup_failures.len()
-                    + usize::from(report.uncertain);
-                let chains = sources
-                    .iter()
-                    .enumerate()
-                    .map(|(chain_index, source)| {
-                        let selected = selected.contains(&chain_index);
-                        let records = report
-                            .results
-                            .iter()
-                            .filter(|record| record.chain_index as usize == chain_index)
-                            .collect::<Vec<_>>();
-                        let steps = step_paths[chain_index]
-                            .iter()
-                            .enumerate()
-                            .map(|(step_index, (from, to))| {
-                                let record = records
-                                    .iter()
-                                    .find(|record| record.step_index as usize == step_index);
-                                let (status, message) = match record {
-                                    Some(record) => (
-                                        action_status_key(record.status).to_owned(),
-                                        record.message.clone(),
-                                    ),
-                                    None if selected && report.uncertain => (
-                                        "uncertain".to_owned(),
-                                        LocalizedMessage::new("drop.outcome_uncertain"),
-                                    ),
-                                    None if selected => (
-                                        "not_run".to_owned(),
-                                        LocalizedMessage::new("drop.not_run"),
-                                    ),
-                                    None => (
-                                        "skipped".to_owned(),
-                                        LocalizedMessage::new("status.skipped"),
-                                    ),
-                                };
-                                DropExecutionStep {
-                                    from: from.clone(),
-                                    to: to.clone(),
-                                    status,
-                                    message,
-                                    committed: record.is_some_and(|r| r.committed),
-                                }
-                            })
-                            .collect::<Vec<_>>();
-                        let status = if !selected || steps.iter().all(|s| s.status == "skipped") {
-                            "skipped".to_owned()
-                        } else if report.uncertain && records.len() < step_paths[chain_index].len()
-                        {
-                            "uncertain".to_owned()
-                        } else {
-                            steps
-                                .iter()
-                                .find(|step| {
-                                    !matches!(step.status.as_str(), "succeeded" | "skipped")
-                                })
-                                .map_or_else(|| "succeeded".to_owned(), |step| step.status.clone())
-                        };
-                        DropExecutionChain {
-                            chain_index: chain_index as u32,
-                            source: source.clone(),
-                            selected,
-                            status,
-                            steps,
-                        }
-                    })
-                    .collect();
-                let result = DropExecutionResult {
-                    id: id.to_owned(),
-                    run_id: Some(report.run_id),
-                    uncertain: report.uncertain,
-                    cleanup_failures: report.cleanup_failures.len(),
-                    chains,
-                };
-                self.cache_drop_result(result.clone());
-                Ok(result)
-            }
-            Err(error) => {
-                notes.failures += 1;
-                let uncertain = DropExecutionResult {
-                    id: id.to_owned(),
-                    run_id: None,
-                    uncertain: true,
-                    cleanup_failures: 0,
-                    chains: sources
-                        .iter()
-                        .enumerate()
-                        .map(|(chain_index, source)| {
-                            let is_selected = selected.contains(&chain_index);
-                            DropExecutionChain {
-                                chain_index: chain_index as u32,
-                                source: source.clone(),
-                                selected: is_selected,
-                                status: if is_selected { "uncertain" } else { "skipped" }
-                                    .to_owned(),
-                                steps: step_paths[chain_index]
-                                    .iter()
-                                    .map(|(from, to)| DropExecutionStep {
-                                        from: from.clone(),
-                                        to: to.clone(),
-                                        status: if is_selected { "uncertain" } else { "skipped" }
-                                            .to_owned(),
-                                        message: if is_selected {
-                                            error.message.clone()
-                                        } else {
-                                            LocalizedMessage::new("status.skipped")
-                                        },
-                                        committed: false,
-                                    })
-                                    .collect(),
-                            }
-                        })
-                        .collect(),
-                };
-                self.cache_drop_result(uncertain.clone());
-                Ok(uncertain)
-            }
+        );
+        if let Ok(report) = &execution {
+            self.config.scheduler.suppress_outputs(
+                &mut self.config.engine,
+                &report.results,
+                Instant::now(),
+            );
         }
+        let result = execution_result(id, &pending, selected, execution, notes);
+        self.cache_drop_result(result.clone());
+        Ok(result)
     }
-
     pub fn reject_pending_drop(&mut self, id: &str) -> Result<(), &'static str> {
         self.take_pending(id).map(drop)
     }
@@ -663,6 +552,15 @@ impl Host {
     }
 
     fn plan_drop(&self, id: &str, inputs: &[PathBuf]) -> io::Result<ExecutionPlan> {
+        self.plan_at(id, inputs, now_ms(), None)
+    }
+    fn plan_at(
+        &self,
+        id: &str,
+        inputs: &[PathBuf],
+        time: i64,
+        counter: Option<u64>,
+    ) -> io::Result<ExecutionPlan> {
         if inputs.is_empty()
             || inputs.len() > 4096
             || inputs
@@ -691,7 +589,10 @@ impl Host {
                     .as_nanos() as i128,
                 is_dir: node.kind == NodeKind::Directory,
             };
-            let source = observe(snapshot, &profile, now_ms(), index).ok_or_else(invalid)?;
+            let mut source = observe(snapshot, &profile, time, index).ok_or_else(invalid)?;
+            if counter.is_some() {
+                source.counter = counter;
+            }
             sources.push(source);
         }
         let mut input = PlanInput {
@@ -876,19 +777,7 @@ fn preview_summary(id: &str, pending: &PendingDrop) -> DropPreview {
                         .iter()
                         .map(|step| DropPreviewStep {
                             rule_id: rules[step.rule_index].id.clone(),
-                            action: match step.action {
-                                ActionSpec::Move { .. } => "action.move",
-                                ActionSpec::Copy { .. } => "action.copy",
-                                ActionSpec::Rename { .. } => "action.rename",
-                                ActionSpec::Delete {
-                                    permanent: true, ..
-                                } => "action.delete_permanent",
-                                ActionSpec::Delete { .. } => "action.delete_trash",
-                                ActionSpec::Ignore { .. } => "action.ignore",
-                                ActionSpec::Compress { .. } => "action.compress",
-                                ActionSpec::Extract { .. } => "action.extract",
-                                ActionSpec::Unknown(_) => "action.unsupported",
-                            },
+                            action: action_key(&step.action),
                             from: step.from.clone(),
                             to: step.to.clone(),
                             status: match &step.status {
@@ -938,5 +827,174 @@ fn observe(
     source.counter = Some(index as u64 + 1);
     Some(source)
 }
+
+fn execution_result(
+    id: &str,
+    pending: &PendingDrop,
+    selected: HashSet<usize>,
+    execution: Result<
+        hajimi_core::executor::ExecutionReport,
+        hajimi_core::executor::ExecutionError,
+    >,
+    notes: &mut Notices,
+) -> DropExecutionResult {
+    let sources = pending
+        .plan
+        .chains
+        .iter()
+        .map(|chain| chain.source.path.clone())
+        .collect::<Vec<_>>();
+    let step_paths = pending
+        .plan
+        .chains
+        .iter()
+        .map(|chain| {
+            chain
+                .steps
+                .iter()
+                .map(|step| (step.from.clone(), step.to.clone()))
+                .collect::<Vec<_>>()
+        })
+        .collect::<Vec<_>>();
+    match execution {
+        Ok(report) => {
+            notes.failures += report
+                .results
+                .iter()
+                .filter(|event| {
+                    !matches!(
+                        event.status,
+                        ActionStatus::Succeeded | ActionStatus::Skipped
+                    )
+                })
+                .count()
+                + report.cleanup_failures.len()
+                + usize::from(report.uncertain);
+            let chains = sources
+                .iter()
+                .enumerate()
+                .map(|(chain_index, source)| {
+                    let selected = selected.contains(&chain_index);
+                    let records = report
+                        .results
+                        .iter()
+                        .filter(|record| record.chain_index as usize == chain_index)
+                        .collect::<Vec<_>>();
+                    let steps = step_paths[chain_index]
+                        .iter()
+                        .enumerate()
+                        .map(|(step_index, (from, to))| {
+                            let record = records
+                                .iter()
+                                .find(|record| record.step_index as usize == step_index);
+                            let (status, message) = match record {
+                                Some(record) => (
+                                    action_status_key(record.status).to_owned(),
+                                    record.message.clone(),
+                                ),
+                                None if selected && report.uncertain => (
+                                    "uncertain".to_owned(),
+                                    LocalizedMessage::new("drop.outcome_uncertain"),
+                                ),
+                                None if selected => {
+                                    ("not_run".to_owned(), LocalizedMessage::new("drop.not_run"))
+                                }
+                                None => (
+                                    "skipped".to_owned(),
+                                    LocalizedMessage::new("status.skipped"),
+                                ),
+                            };
+                            DropExecutionStep {
+                                from: from.clone(),
+                                to: to.clone(),
+                                status,
+                                message,
+                                committed: record.is_some_and(|r| r.committed),
+                            }
+                        })
+                        .collect::<Vec<_>>();
+                    let status = if !selected || steps.iter().all(|s| s.status == "skipped") {
+                        "skipped".to_owned()
+                    } else if report.uncertain && records.len() < step_paths[chain_index].len() {
+                        "uncertain".to_owned()
+                    } else {
+                        steps
+                            .iter()
+                            .find(|step| !matches!(step.status.as_str(), "succeeded" | "skipped"))
+                            .map_or_else(|| "succeeded".to_owned(), |step| step.status.clone())
+                    };
+                    DropExecutionChain {
+                        chain_index: chain_index as u32,
+                        source: source.clone(),
+                        selected,
+                        status,
+                        steps,
+                    }
+                })
+                .collect();
+            DropExecutionResult {
+                id: id.to_owned(),
+                run_id: Some(report.run_id),
+                uncertain: report.uncertain,
+                cleanup_failures: report.cleanup_failures.len(),
+                chains,
+            }
+        }
+        Err(error) => {
+            notes.failures += 1;
+            DropExecutionResult {
+                id: id.to_owned(),
+                run_id: None,
+                uncertain: true,
+                cleanup_failures: 0,
+                chains: sources
+                    .iter()
+                    .enumerate()
+                    .map(|(chain_index, source)| {
+                        let is_selected = selected.contains(&chain_index);
+                        DropExecutionChain {
+                            chain_index: chain_index as u32,
+                            source: source.clone(),
+                            selected: is_selected,
+                            status: if is_selected { "uncertain" } else { "skipped" }.to_owned(),
+                            steps: step_paths[chain_index]
+                                .iter()
+                                .map(|(from, to)| DropExecutionStep {
+                                    from: from.clone(),
+                                    to: to.clone(),
+                                    status: if is_selected { "uncertain" } else { "skipped" }
+                                        .to_owned(),
+                                    message: if is_selected {
+                                        error.message.clone()
+                                    } else {
+                                        LocalizedMessage::new("status.skipped")
+                                    },
+                                    committed: false,
+                                })
+                                .collect(),
+                        }
+                    })
+                    .collect(),
+            }
+        }
+    }
+}
+
+fn action_key(action: &ActionSpec) -> &'static str {
+    match action {
+        ActionSpec::Move { .. } => "action.move",
+        ActionSpec::Copy { .. } => "action.copy",
+        ActionSpec::Rename { .. } => "action.rename",
+        ActionSpec::Delete {
+            permanent: true, ..
+        } => "action.delete_permanent",
+        ActionSpec::Delete { .. } => "action.delete_trash",
+        ActionSpec::Ignore { .. } => "action.ignore",
+        ActionSpec::Compress { .. } => "action.compress",
+        ActionSpec::Extract { .. } => "action.extract",
+        ActionSpec::Unknown(_) => "action.unsupported",
+    }
+}
+
 #[cfg(test)]
 mod tests;

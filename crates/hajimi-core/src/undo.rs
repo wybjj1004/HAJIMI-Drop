@@ -1,7 +1,7 @@
 //! Conditional undo over trusted, durable engine observations. Incomplete intents are diagnostic only.
 use crate::{fs_ops::*, ledger::*, ActionSpec, LocalizedMessage};
 use std::{collections::BTreeSet, io, path::Path};
-#[derive(Debug)]
+#[derive(Debug, serde::Serialize)]
 pub struct UndoResult {
     pub execution_record_id: i64,
     pub status: ActionStatus,

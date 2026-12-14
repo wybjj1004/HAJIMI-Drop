@@ -43,6 +43,31 @@ impl WindowsFs {
             ..Self::default()
         }
     }
+    /// Compare and publish bounded UTF-8 config text under the same NTFS transaction.
+    /// Ancestors cannot be exchanged while the final no-follow handle is held.
+    pub fn publish_text(path: &Path, expected: Option<&str>, text: &str) -> io::Result<()> {
+        use std::io::{Seek, Write};
+        let _parents = ancestors(path)?;
+        let tx = Transaction::new()?;
+        let mut file = raw_open(path, READ | WRITE, 0, expected.is_none(), Some(tx.0))?;
+        let meta = metadata(&file)?;
+        if meta.kind != NodeKind::File || meta.size != expected.map_or(0, |s| s.len() as u64) {
+            return Err(changed());
+        }
+        streams(path, Some(tx.0))?;
+        if let Some(before) = expected {
+            let mut found = String::new();
+            file.read_to_string(&mut found)?;
+            if before != found {
+                return Err(changed());
+            }
+            file.rewind()?;
+            file.set_len(0)?;
+        }
+        file.write_all(text.as_bytes())?;
+        drop(file);
+        tx.commit()
+    }
     fn recycle(&self, path: &Path) -> io::Result<()> {
         let mut provider = self.trash.borrow_mut();
         if provider.is_none() {
