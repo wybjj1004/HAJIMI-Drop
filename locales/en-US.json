@@ -148,6 +148,7 @@
     "changed": "Could not save. Check the on-disk version and permissions, then reload.",
     "pattern": "Check the globs. Use UTF-8 up to 1 MiB with no NUL characters.",
     "saved": "Changes saved and applied.",
+    "empty": "No watched folders configured yet.",
     "previous": "Previous",
     "next": "Next",
     "refresh": "Refresh",
@@ -163,6 +164,7 @@
     "rejected": "Rejected. Files left as they were.",
     "empty": "No pending reviews.",
     "unknown": "Review #{id} is unconfirmed. Look up the result and check history. Do not replay it.",
+    "unknown_title": "Pending confirmation",
     "unclaimed": "No decision was committed. Review the pending plan again before approval."
   },
   "journal": {
@@ -183,7 +185,8 @@
     "confirm": "Verify and undo",
     "confirmOne": "Verify the target and remove the copy or restore the original path. Replaced contents cannot be restored.",
     "confirmRun": "Verify and undo eligible actions in run #{run} in reverse order, including filtered-out records. Replaced contents cannot be restored.",
-    "trash": "Restore from the system Recycle Bin. In-app undo is unavailable."
+    "trash": "Restore from the system Recycle Bin. In-app undo is unavailable.",
+    "undo_report": "Undo results"
   },
   "watch_mode": {
     "auto": "Auto",
@@ -461,6 +464,13 @@
     },
     "conditions": "Match conditions",
     "actions": "Actions in order",
+    "basic_info": "Basic info",
+    "continue_badge": "Continue",
+    "no_conditions": "No conditions",
+    "badge_all": "ALL",
+    "badge_any": "ANY",
+    "badge_none": "NONE",
+    "more_items": "+{count} more",
     "rule_name": "Rule name",
     "rule_id": "Rule ID",
     "rule_default": "Rule {n}",

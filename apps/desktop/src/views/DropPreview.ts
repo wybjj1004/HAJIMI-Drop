@@ -10,61 +10,88 @@ import {
   type PreviewOutcome,
   type PreviewSnapshot,
 } from "../api";
+import { badge, banner, icon, node, pathFlow, pathLabel } from "./panel";
+import { statusTone } from "./viewFormat";
 
 const controller = createPreviewController(undefined, renderSnapshot);
 let locale: Locale | undefined;
 let initialized = false;
 
-function text(tag: string, value: string, className?: string): HTMLElement {
-  const element = document.createElement(tag);
-  element.textContent = value;
-  if (className) element.className = className;
-  return element;
-}
-
 function translatedMessage(message: LocalizedMessage, t: ReturnType<typeof translator>) {
   return t(message.key, message.params);
 }
 
-function button(label: string, action: () => void | Promise<void>, disabled = false) {
-  const control = document.createElement("button");
+function actionButton(
+  label: string,
+  action: () => void | Promise<void>,
+  options: { disabled?: boolean; primary?: boolean; cls?: string } = {},
+) {
+  const base = options.primary ? "primary" : "secondary";
+  const control = node("button", label, options.cls ? `${base} ${options.cls}` : base);
   control.type = "button";
-  control.textContent = label;
-  control.disabled = disabled;
+  control.disabled = options.disabled ?? false;
   control.addEventListener("click", () => void action());
   return control;
 }
 
-function checkbox(label: string, checked: boolean, disabled: boolean, onChange: (value: boolean) => void) {
-  const wrapper = document.createElement("label");
-  wrapper.className = "check preview-check";
-  const input = document.createElement("input");
+function checkbox(
+  label: string | HTMLElement,
+  checked: boolean,
+  disabled: boolean,
+  onChange: (value: boolean) => void,
+) {
+  const wrapper = node("label", "", "check preview-check");
+  const input = node("input");
   input.type = "checkbox";
   input.checked = checked;
   input.disabled = disabled;
   input.addEventListener("change", () => onChange(input.checked));
-  wrapper.append(input, text("span", label));
+  wrapper.append(input, typeof label === "string" ? node("span", label) : label);
   return wrapper;
 }
 
-function appendMessage(parent: HTMLElement, label: string, message: LocalizedMessage, t: ReturnType<typeof translator>) {
-  const row = document.createElement("p");
-  row.append(text("strong", `${label}: `), document.createTextNode(translatedMessage(message, t)));
-  parent.append(row);
+function detailLine(label: string, message: LocalizedMessage, t: ReturnType<typeof translator>, tone?: "caution" | "error") {
+  const row = node("p", "", tone ? "preview-note preview-note-warn" : "preview-note");
+  if (tone) row.dataset.tone = tone;
+  row.append(node("strong", `${label}: `), document.createTextNode(translatedMessage(message, t)));
+  return row;
 }
 
 export function renderStep(step: DropPreviewStep, t: ReturnType<typeof translator>) {
-  const block = text("li", "", step.conflict ? "preview-step risk" : "preview-step");
-  block.append(text("strong", t(step.action)), text("span", ` · ${t(`status.${step.status}`)}`));
-  block.append(text("p", step.to
-    ? `${step.from} → ${t("settings.preview_destination")}: ${step.to}`
-    : `${step.from} → ${t("settings.preview_no_destination")}`));
+  const block = node("li", "", "preview-step");
+  if (step.conflict) block.dataset.conflict = "true";
+
+  const head = node("div", "", "preview-step-head");
+  head.append(
+    node("strong", t(step.action)),
+    badge(t(`status.${step.status}`), statusTone(step.status)),
+  );
   if (step.conflict) {
-    const conflict = step.conflict_policy ? t(`conflict_policy.${step.conflict_policy}`) : t("settings.preview_conflict");
-    block.append(text("p", `${t("settings.preview_conflict")}: ${conflict}${step.within_plan ? ` · ${t("settings.preview_conflict_within_plan")}` : ""}`, "risk"));
+    head.append(badge(t("settings.preview_conflict"), "error"));
   }
-  if (step.reason) appendMessage(block, t("settings.preview_reason"), step.reason, t);
-  step.warning_details.forEach((warning) => appendMessage(block, t("settings.preview_warning"), warning, t));
+  block.append(head);
+
+  block.append(
+    pathFlow(
+      step.from,
+      step.to,
+      t("settings.preview_no_destination"),
+    ),
+  );
+
+  if (step.conflict) {
+    const policy = step.conflict_policy
+      ? t(`conflict_policy.${step.conflict_policy}`)
+      : t("settings.preview_conflict");
+    const detail = `${t("settings.preview_conflict")}: ${policy}${step.within_plan ? ` · ${t("settings.preview_conflict_within_plan")}` : ""}`;
+    block.append(banner("warning", detail, step.within_plan ? "caution" : "error"));
+  }
+  if (step.reason) {
+    block.append(detailLine(t("settings.preview_reason"), step.reason, t));
+  }
+  for (const warning of step.warning_details) {
+    block.append(detailLine(t("settings.preview_warning"), warning, t, "caution"));
+  }
   return block;
 }
 
@@ -75,86 +102,207 @@ function renderChain(
   snapshot: PreviewSnapshot,
   t: ReturnType<typeof translator>,
 ) {
-  const host = document.createElement("section");
-  host.className = "preview-chain";
+  const host = node("section", "", "preview-chain");
   const chosen = controller.isSelected(plan.id, chain);
   const locked = snapshot.busyId === plan.id;
-  const list = document.createElement("ol");
-  for (const step of chain.steps) list.append(renderStep(step, t));
-  host.replaceChildren(
-    checkbox(`${t("settings.preview_select_chain")} · ${chain.source}`, chosen, locked || !chain.steps.length,
-      (value) => controller.setSelected(plan.id, chain, value)),
-    ...chain.matches.map((match) => {
-      const section = document.createElement("div");
-      section.className = "preview-detail";
-      section.append(text("strong", `${t("settings.preview_match")}: ${match.name} (${match.rule_id})`));
-      appendMessage(section, t("settings.preview_reason"), match.reason, t);
-      return section;
-    }),
-    ...(chain.steps.length ? [list] : [text("p", t("settings.preview_no_actions"))]),
-    ...chain.risks.map((risk) => text("p", translatedMessage(risk, t), "risk")),
-    ...(chain.requires_high_risk_approval ? [
-      text("p", t("settings.preview_high_risk"), "risk"),
-      checkbox(t("settings.preview_approve_risk"), controller.isRiskApproved(plan.id, chain), locked || !chosen,
-        (value) => controller.setRiskApproved(plan.id, chain, value)),
-    ] : []),
+  host.dataset.selected = String(chosen);
+  if (chain.requires_high_risk_approval) host.dataset.risk = "high";
+
+  const sourceWrap = node("span", "", "preview-chain-source");
+  sourceWrap.append(
+    node("span", t("settings.preview_select_chain"), "preview-chain-action-label"),
+    pathLabel(chain.source),
   );
-  const key = `${plan.id}:${index}`;
-  host.dataset.chain = key;
+
+  const chainHead = node("div", "", "preview-chain-head");
+  chainHead.append(
+    checkbox(
+      sourceWrap,
+      chosen,
+      locked || !chain.steps.length,
+      (value) => controller.setSelected(plan.id, chain, value),
+    ),
+  );
+  if (chain.requires_high_risk_approval) {
+    chainHead.append(badge(t("settings.preview_high_risk"), "error"));
+  }
+
+  const children: HTMLElement[] = [chainHead];
+
+  if (chain.matches.length) {
+    const matches = node("div", "", "preview-matches");
+    for (const match of chain.matches) {
+      const section = node("div", "", "preview-detail");
+      const matchHead = node("div", "", "preview-match-head");
+      matchHead.append(
+        badge(t("settings.preview_match"), "accent"),
+        node("strong", match.name),
+        badge(match.rule_id, "neutral", "mono-badge"),
+      );
+      section.append(matchHead, detailLine(t("settings.preview_reason"), match.reason, t));
+      matches.append(section);
+    }
+    children.push(matches);
+  }
+
+  if (chain.steps.length) {
+    const list = node("ol", "", "preview-steps");
+    for (const step of chain.steps) list.append(renderStep(step, t));
+    children.push(list);
+  } else {
+    children.push(node("p", t("settings.preview_no_actions"), "muted-text"));
+  }
+
+  if (chain.requires_high_risk_approval || chain.risks.length) {
+    const riskBox = node("div", "", "risk-confirm-box");
+    const riskHead = node("div", "", "risk-confirm-head");
+    riskHead.append(
+      icon("shield", "banner-icon"),
+      node("strong", t("settings.preview_high_risk")),
+    );
+    riskBox.append(riskHead);
+    for (const risk of chain.risks) {
+      riskBox.append(node("p", translatedMessage(risk, t), "risk-detail"));
+    }
+    if (chain.requires_high_risk_approval) {
+      riskBox.append(
+        checkbox(
+          t("settings.preview_approve_risk"),
+          controller.isRiskApproved(plan.id, chain),
+          locked || !chosen,
+          (value) => controller.setRiskApproved(plan.id, chain, value),
+        ),
+      );
+    }
+    children.push(riskBox);
+  }
+
+  host.replaceChildren(...children);
+  host.dataset.chain = `${plan.id}:${index}`;
   return host;
 }
 
 function renderPlan(plan: DropPreview, snapshot: PreviewSnapshot, t: ReturnType<typeof translator>) {
-  const card = text("article", "", "preview-card");
-  const heading = document.createElement("header");
-  heading.append(text("h3", t("settings.preview_plan")));
-  heading.append(button(t("settings.preview_refresh"), () => controller.refresh(plan.id), snapshot.busyId !== undefined));
-  heading.append(button(t("settings.preview_close"), () => controller.reject(plan.id), snapshot.busyId !== undefined));
-  card.append(heading, text("p", t("settings.preview_description")));
+  const card = node("article", "", "preview-card");
   const total = plan.chains.length;
   const chosen = plan.chains.filter((chain) => controller.isSelected(plan.id, chain)).length;
-  card.append(text("p", t("settings.preview_selected_count", { selected: chosen, total }), "preview-count"));
+
+  const heading = node("header", "", "preview-card-header");
+  const titleGroup = node("div", "", "preview-card-title");
+  titleGroup.append(
+    node("h3", t("settings.preview_plan")),
+    badge(
+      t("settings.preview_selected_count", { selected: chosen, total }),
+      chosen > 0 ? "accent" : "neutral",
+      "preview-count",
+    ),
+  );
+  const headActions = node("div", "", "preview-card-head-actions");
+  headActions.append(
+    actionButton(t("settings.preview_refresh"), () => controller.refresh(plan.id), {
+      disabled: snapshot.busyId !== undefined,
+    }),
+    actionButton(t("settings.preview_close"), () => controller.reject(plan.id), {
+      disabled: snapshot.busyId !== undefined,
+      cls: "danger",
+    }),
+  );
+  heading.append(titleGroup, headActions);
+
+  card.append(heading, node("p", t("settings.preview_description"), "preview-subtitle"));
   plan.chains.forEach((chain, index) => card.append(renderChain(plan, chain, index, snapshot, t)));
-  if (snapshot.error) card.append(text("p", t(snapshot.error), "risk"));
-  const actions = text("div", "", "preview-actions");
-  actions.append(button(t("settings.preview_select_all"), () => controller.selectSafe(plan.id), snapshot.busyId !== undefined));
-  actions.append(button(t("settings.preview_approve"), () => controller.approve(plan.id), snapshot.busyId !== undefined));
+  if (snapshot.error) card.append(banner("error", t(snapshot.error), "error"));
+
+  const actions = node("div", "", "preview-actions");
+  actions.append(
+    actionButton(t("settings.preview_select_all"), () => controller.selectSafe(plan.id), {
+      disabled: snapshot.busyId !== undefined,
+    }),
+    actionButton(t("settings.preview_approve"), () => controller.approve(plan.id), {
+      disabled: snapshot.busyId !== undefined,
+      primary: true,
+    }),
+  );
   card.append(actions);
   return card;
 }
 
 export function renderResult(outcome: PreviewOutcome, t: ReturnType<typeof translator>, done?: () => void) {
-  const card = text("article", "", "preview-card preview-result");
+  const card = node("article", "", "preview-card preview-result");
   if ("unknown" in outcome) {
-    card.append(text("h3", t("settings.preview_outcome_unknown"), "risk"));
-    const actions = text("div", "", "preview-actions");
-    actions.append(button(t("settings.preview_check_result"), () => controller.checkResult(outcome.id)));
-    actions.append(button(t("settings.preview_done"), () => controller.dismissResult(outcome.id)));
+    card.dataset.tone = "error";
+    card.append(
+      banner("warning", t("settings.preview_outcome_unknown"), "error"),
+    );
+    const actions = node("div", "", "preview-actions");
+    actions.append(
+      actionButton(t("settings.preview_check_result"), () => controller.checkResult(outcome.id), { primary: true }),
+      actionButton(t("settings.preview_done"), () => controller.dismissResult(outcome.id)),
+    );
     card.append(actions);
     return card;
   }
+
   const result: DropExecutionResult = outcome;
-  card.append(text("h3", result.run_id === null
-    ? t("settings.preview_result_unknown")
-    : t("settings.preview_result_title", { run_id: result.run_id })));
-  if (result.uncertain) card.append(text("p", t("settings.preview_result_uncertain"), "risk"));
-  if (result.cleanup_failures) card.append(text("p", t("settings.preview_cleanup_warning", { count: result.cleanup_failures }), "risk"));
+  const heading = node("header", "", "preview-card-header");
+  heading.append(
+    node(
+      "h3",
+      result.run_id === null
+        ? t("settings.preview_result_unknown")
+        : t("settings.preview_result_title", { run_id: result.run_id }),
+    ),
+  );
+  card.append(heading);
+
+  if (result.uncertain) {
+    card.append(banner("warning", t("settings.preview_result_uncertain"), "error"));
+  }
+  if (result.cleanup_failures) {
+    card.append(
+      banner("warning", t("settings.preview_cleanup_warning", { count: result.cleanup_failures }), "caution"),
+    );
+  }
+
   for (const chain of result.chains) {
-    const section = text("section", "", "preview-chain");
-    section.append(text("strong", `${chain.source} · ${t(`status.${chain.status}`)}`));
+    const section = node("section", "", "preview-chain preview-result-chain");
+    const chainHead = node("div", "", "preview-chain-head");
+    chainHead.append(
+      pathLabel(chain.source),
+      badge(t(`status.${chain.status}`), statusTone(chain.status)),
+    );
+    section.append(chainHead);
+
+    const stepList = node("div", "", "result-steps");
     for (const step of chain.steps) {
-      const line = text("p", `${step.from} → ${step.to ?? t(`status.${step.status}`)} · ${t(`status.${step.status}`)}`,
-        ["stale", "conflict", "failed", "uncertain"].includes(step.status) ? "risk" : undefined);
+      const row = node("div", "", "result-step-row");
+      const meta = node("div", "", "result-step-meta");
+      meta.append(badge(t(`status.${step.status}`), statusTone(step.status)));
+      if (step.committed) meta.append(badge(t("settings.preview_committed"), "ok"));
       if (step.message?.key && step.message.key !== `status.${step.status}`) {
-        line.append(text("span", ` · ${translatedMessage(step.message, t)}`));
+        meta.append(node("span", translatedMessage(step.message, t), "result-step-msg"));
       }
-      if (step.committed) line.append(text("span", ` · ${t("settings.preview_committed")}`));
-      section.append(line);
+      row.append(
+        pathFlow(step.from, step.to, t(`status.${step.status}`)),
+        meta,
+      );
+      stepList.append(row);
     }
+    section.append(stepList);
     card.append(section);
   }
-  card.append(button(t("settings.preview_done"), done ?? (() => controller.dismissResult(result.id))));
+
+  const footer = node("div", "", "preview-actions");
+  footer.append(
+    actionButton(t("settings.preview_done"), done ?? (() => controller.dismissResult(result.id)), { primary: true }),
+  );
+  card.append(footer);
   return card;
+}
+
+function updateHeading(t: ReturnType<typeof translator>) {
+  const heading = document.querySelector<HTMLElement>("#preview-heading")!;
+  heading.replaceChildren(icon("preview", "dialog-head-icon"), node("span", t("settings.preview_title")));
 }
 
 function renderSnapshot(snapshot: PreviewSnapshot) {
@@ -163,7 +311,7 @@ function renderSnapshot(snapshot: PreviewSnapshot) {
   const list = document.querySelector<HTMLElement>("#preview-items")!;
   const status = document.querySelector<HTMLElement>("#preview-status")!;
   const t = translator(locale);
-  document.querySelector("#preview-heading")!.textContent = t("settings.preview_title");
+  updateHeading(t);
   status.textContent = snapshot.error
     ? t(snapshot.error)
     : snapshot.pending.length
@@ -181,7 +329,7 @@ function renderSnapshot(snapshot: PreviewSnapshot) {
 export function renderDropPreviews(next: Locale) {
   locale = next;
   const t = translator(locale);
-  document.querySelector("#preview-heading")!.textContent = t("settings.preview_title");
+  updateHeading(t);
   document.querySelector("#preview-status")!.textContent = t("settings.preview_waiting_decision");
   document.querySelector<HTMLDialogElement>("#drop-preview")!.setAttribute("aria-label", t("settings.preview_title"));
   renderSnapshot(controller.snapshot());

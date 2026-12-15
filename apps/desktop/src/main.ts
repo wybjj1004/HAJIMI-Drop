@@ -140,7 +140,14 @@ function render(locale: Locale, choices: LocaleMeta[]) {
   }
   syncThemeControls(themeMode);
 
-  renderWatches(locale, (run) => show("history", run));
+  renderWatches(
+    locale,
+    (run) => show("history", run),
+    (count) => {
+      reviewCount = count;
+      renderReviewBadge(renderedLocale);
+    },
+  );
   renderHistory(locale);
   document.querySelector("label[for=language]")!.textContent = t("settings.language");
   document.querySelector("#hint")!.textContent = t("settings.hint");

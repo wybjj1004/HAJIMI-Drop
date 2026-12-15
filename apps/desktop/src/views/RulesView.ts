@@ -16,6 +16,8 @@ import {
   type Rule,
   stringify,
 } from "../api/profiles";
+import { badge, banner, icon } from "./panel";
+import { summarizeActions, summarizeConditions } from "./viewFormat";
 
 const root = document.querySelector<HTMLElement>("#rules")!;
 const draftKey = "hajimi.profile-draft.v1";
@@ -80,6 +82,22 @@ function check(label: string, checked: boolean, update: (value: boolean) => void
   wrapper.append(control, el("span", label));
   return wrapper;
 }
+function toggleSwitch(ariaLabel: string, checked: boolean, update: (value: boolean) => void) {
+  const wrapper = el("label", "", "switch rule-switch");
+  const control = el("input");
+  control.type = "checkbox";
+  control.checked = checked;
+  control.setAttribute("aria-label", ariaLabel);
+  control.title = ariaLabel;
+  control.onchange = () => {
+    update(control.checked);
+    changed();
+  };
+  const track = el("span", "", "switch-track");
+  track.setAttribute("aria-hidden", "true");
+  wrapper.append(control, track);
+  return wrapper;
+}
 
 const translate = (message: LocalizedMessage) => profileText(t).message(message);
 function note(key: string, params: Record<string, unknown> = {}) {
@@ -113,7 +131,7 @@ function updateStatus() {
   if (editor.conflict) status.append(el("span", r("draft_conflict"), "warning"));
   if (storageFailed) status.append(el("span", r("backup_failed"), "warning"));
   if (notice && !(editor.conflict && notice.key === "rules.changed")) status.append(el("span", translate(notice)));
-  else if (dirty && !editor.importing && !editor.conflict) status.append(r("dirty_warning"));
+  else if (dirty && !editor.importing && !editor.conflict) status.append(el("span", r("dirty_warning"), "warning"));
   footer.replaceChildren(status);
   if (dirty) {
     const cancel = button(r(editor.importing ? "import_cancel" : "discard"), () => {
@@ -180,42 +198,79 @@ function actionName(kind: string, permanent = false) {
   if (!actions.includes(kind)) return t("action.unsupported", { action_type: kind });
   return t(`action.${kind === "delete" ? permanent ? "delete_permanent" : "delete_trash" : kind}`);
 }
-function describe(rule: Rule) {
-  return rule.actions.map((a) => actionName(a.type, a.permanent === true)).join(" → ");
-}
+
 function importReview(e: ProfileEditor) {
   const preview = e.importing!;
   const group = el("section", "", "import-review");
   const rules = e.draft!.rules;
-  group.append(
+  const disabledCount = rules.filter((rule) => !rule.enabled).length;
+
+  const header = el("div", "", "section-head");
+  header.append(
     el("h3", r("import_result")),
-    el("p", r(preview.legacy ? "legacy_note" : "json_note"), "warning"),
-    el("p", r("summary", { total: rules.length, disabled: rules.filter((rule) => !rule.enabled).length })),
+    badge(r("summary", { total: rules.length, disabled: disabledCount }), disabledCount ? "caution" : "accent"),
   );
+  group.append(
+    header,
+    banner("warning", r(preview.legacy ? "legacy_note" : "json_note"), "caution"),
+  );
+
   if (preview.warnings.length) {
-    const warnings = el("ul");
-    for (const { entry_index, message } of preview.warnings) {
-      const prefix = entry_index === null ? "" : `${r("entry", { n: entry_index + 1 })} · `;
-      warnings.append(el("li", prefix + translate(message)));
-    }
-    group.append(el("h4", r("warnings")), warnings);
-  }
-  for (const rule of rules) {
-    const item = el("article", "", "rule-item");
-    item.append(
-      el("strong", `${rule.name} · ${r(rule.enabled ? "enabled" : "disabled")}`),
-      el("p", `${rule.id} · ${r(rule.target_kind)} · ${r(rule.filter_mode)}`),
+    const warnCard = el("div", "", "import-warnings");
+    const warnHead = el("div", "", "import-warnings-head");
+    warnHead.append(
+      icon("warning", "banner-icon"),
+      el("h4", r("warnings")),
+      badge(String(preview.warnings.length), "caution"),
     );
-    const text = profileText(t);
-    for (const c of rule.conditions) item.append(el("strong", r(`condition.${c.type}`)), el("p", text.fields(c)));
+    const warnings = el("ul", "", "warning-list");
+    for (const { entry_index, message } of preview.warnings) {
+      const li = el("li");
+      if (entry_index !== null) li.append(badge(r("entry", { n: entry_index + 1 }), "caution"), document.createTextNode(" "));
+      li.append(document.createTextNode(translate(message)));
+      warnings.append(li);
+    }
+    warnCard.append(warnHead, warnings);
+    group.append(warnCard);
+  }
+
+  const text = profileText(t);
+  for (const rule of rules) {
+    const item = el("article", "", "rule-item import-rule-card");
+    const itemHead = el("div", "", "import-rule-head");
+    itemHead.append(
+      el("strong", rule.name),
+      badge(r(rule.enabled ? "enabled" : "disabled"), rule.enabled ? "ok" : "neutral"),
+      badge(rule.id, "neutral", "mono-badge"),
+      badge(r(rule.target_kind), "neutral"),
+      badge(r(rule.filter_mode), "neutral"),
+    );
+    if (rule.continue_matching) itemHead.append(badge(r("continue_badge"), "accent"));
+    item.append(itemHead);
+
+    const grid = el("div", "", "import-rule-columns");
+    const condCol = el("div", "", "import-rule-col");
+    condCol.append(el("h4", r("conditions")));
+    if (!rule.conditions.length) condCol.append(el("p", r("no_conditions"), "muted-text"));
+    for (const c of rule.conditions) {
+      const entry = el("div", "", "import-entry");
+      entry.append(el("strong", r(`condition.${c.type}`)), el("p", text.fields(c)));
+      condCol.append(entry);
+    }
+
+    const actCol = el("div", "", "import-rule-col");
+    actCol.append(el("h4", r("actions")));
     for (const a of rule.actions) {
-      const supported = actions.includes(a.type) || a.type === "legacy_unapproved" && preview.legacy;
-      item.append(
+      const supported = actions.includes(a.type) || (a.type === "legacy_unapproved" && preview.legacy);
+      const entry = el("div", "", "import-entry");
+      entry.append(
         el("strong", actionName(a.type, a.permanent === true)),
         el("p", supported ? text.fields(a) : stringify(a)),
       );
+      actCol.append(entry);
     }
-    item.append(el("p", `${r("continue_matching")} · ${r(rule.continue_matching ? "enabled" : "disabled")}`));
+    grid.append(condCol, actCol);
+    item.append(grid);
     group.append(item);
   }
   return group;
@@ -234,7 +289,7 @@ function arrows<T>(items: T[], i: number, anchor: (n: number) => string) {
     const control = button(delta < 0 ? "↑" : "↓", () => {
       move(items, i, to);
       redraw(anchor(to));
-    });
+    }, "secondary icon-btn");
     control.setAttribute("aria-label", label);
     control.title = label;
     control.disabled = to < 0 || to >= items.length;
@@ -245,10 +300,13 @@ function arrows<T>(items: T[], i: number, anchor: (n: number) => string) {
 function templateField(item: Item, key: string) {
   const box = el("div", "", "template-field");
   const text = input(String(item[key]), (v) => item[key] = v);
-  const list = el("details");
+  text.classList.add("mono-input");
+  const list = el("details", "", "token-picker");
+  list.open = true;
   list.append(el("summary", r("placeholder_help")));
   const tokens = ["filename", "name", "ext", "parent", "counter", "hash", "date", "created", "modified"];
-  list.append(row(...tokens.map((name) => {
+  const chips = el("div", "", "token-chips");
+  for (const name of tokens) {
     const token = ["date", "created", "modified"].includes(name) ? `{${name}:YYYY-MM-DD}` : `{${name}}`;
     const control = button(token, () => {
       text.setRangeText(
@@ -260,13 +318,14 @@ function templateField(item: Item, key: string) {
       item[key] = text.value;
       text.focus();
       changed();
-    });
+    }, "secondary token-chip");
     control.title = r(name);
-    return control;
-  })));
+    chips.append(control);
+  }
+  list.append(chips);
   box.append(
     field(r(`action_fields.${key}`), text),
-    el("p", r(key === "template" ? "rename_hint" : "destination_hint")),
+    el("p", r(key === "template" ? "rename_hint" : "destination_hint"), "field-hint"),
     list,
   );
   return box;
@@ -281,8 +340,9 @@ function editFields(item: Item) {
     };
     if (key === "values") {
       const values = value as string[];
+      const extBox = el("div", "", "template-field");
       values.forEach((v, i) =>
-        fields.append(
+        extBox.append(
           row(
             field(
               r("extension_value", { n: i + 1 }),
@@ -295,10 +355,11 @@ function editFields(item: Item) {
           ),
         )
       );
-      fields.append(button(r("add_extension"), () => {
+      extBox.append(button(r("add_extension"), () => {
         values.push("");
         redraw();
       }));
+      fields.append(extBox);
     } else if (key === "destination" || key === "template") {
       fields.append(templateField(item, key));
     } else if (typeof value === "boolean") {
@@ -306,7 +367,7 @@ function editFields(item: Item) {
         update(v);
         if (key === "permanent") redraw();
       }));
-      if (key === "permanent" && value) fields.append(el("p", t("risk.permanent_delete"), "warning"));
+      if (key === "permanent" && value) fields.append(banner("warning", t("risk.permanent_delete"), "error"));
     } else if (choices[key]) {
       fields.append(field(
         label,
@@ -330,11 +391,18 @@ function itemList(rule: Rule, group: "conditions" | "actions") {
   const name = isAction
     ? (v: string) => v === "delete" ? r("delete") : actionName(v)
     : (v: string) => r(`condition.${v}`);
-  const section = el("section", "", "rule-group");
-  section.append(el("h4", r(group)));
+  const section = el("section", "", "rule-group editor-section");
+  const head = el("div", "", "editor-section-head");
+  const addBtn = button(r(isAction ? "action_add" : "condition_add"), () => {
+    items.push(make(kinds[0]));
+    redraw(anchor(items.length - 1));
+  });
+  head.append(el("h4", r(group)), badge(String(items.length), "neutral"), addBtn);
+  section.append(head);
+
   const anchor = (i: number) => `${group}-${i}`;
   if (!isAction && !items.length) {
-    section.append(el("p", r(rule.filter_mode === "any" ? "empty_any" : "empty_all"), "warning"));
+    section.append(banner("info", r(rule.filter_mode === "any" ? "empty_any" : "empty_all"), "caution"));
   }
   items.forEach((item, i) => {
     const block = el("div", "", "rule-item");
@@ -352,7 +420,7 @@ function itemList(rule: Rule, group: "conditions" | "actions") {
       redraw();
     }, "secondary danger");
     remove.disabled = isAction && items.length === 1;
-    block.append(row(el("strong", String(i + 1)), kind, ...arrows(items, i, anchor), remove));
+    block.append(row(badge(`#${i + 1}`, "neutral", "mono-badge"), kind, ...arrows(items, i, anchor), remove));
     if (supported) block.append(editFields(item));
     else {
       const raw = el("details");
@@ -361,15 +429,15 @@ function itemList(rule: Rule, group: "conditions" | "actions") {
     }
     section.append(block);
   });
-  section.append(button(r(isAction ? "action_add" : "condition_add"), () => {
-    items.push(make(kinds[0]));
-    redraw(anchor(items.length - 1));
-  }));
   return section;
 }
 
-function ruleForm(rule: Rule, title: HTMLElement) {
+function ruleForm(rule: Rule, title: HTMLElement, anchorId: string) {
   const section = el("div", "", "rule-editor");
+
+  const basic = el("section", "", "editor-section");
+  const basicHead = el("div", "", "editor-section-head");
+  basicHead.append(el("h4", r("basic_info")));
   const grid = el("div", "", "rule-grid");
   grid.append(
     field(
@@ -391,16 +459,26 @@ function ruleForm(rule: Rule, title: HTMLElement) {
       r("filter_mode"),
       select(rule.filter_mode, ["all", "any", "none"], (v) => {
         rule.filter_mode = v;
-        redraw();
+        redraw(anchorId);
       }),
     ),
   );
-  section.append(
+  basic.append(
+    basicHead,
     grid,
-    check(r("continue_matching"), rule.continue_matching, (v) => rule.continue_matching = v),
+    check(r("continue_matching"), rule.continue_matching, (v) => {
+      rule.continue_matching = v;
+      redraw(anchorId);
+    }),
+  );
+
+  section.append(
+    basic,
     itemList(rule, "conditions"),
     itemList(rule, "actions"),
   );
+
+  const footer = el("div", "", "editor-danger-row");
   const remove = button(r("rule_remove"), () => {
     const confirm = row(
       button(r("cancel"), () => confirm.replaceWith(remove)),
@@ -413,7 +491,8 @@ function ruleForm(rule: Rule, title: HTMLElement) {
     );
     remove.replaceWith(confirm);
   }, "secondary danger");
-  section.append(remove);
+  footer.append(remove);
+  section.append(footer);
   return section;
 }
 
@@ -429,30 +508,76 @@ function ruleList(e: ProfileEditor) {
     name?.focus();
     name?.select();
   }, "primary");
-  section.append(
-    row(el("h3", r("rule_count", { count: rules.length })), add),
-    el("p", r(rules.length ? "order" : "no_rules")),
-  );
+  add.prepend(icon("add"));
+
+  const listHead = el("div", "", "section-head");
+  listHead.append(el("h3", r("rule_count", { count: rules.length })), add);
+  section.append(listHead, el("p", r(rules.length ? "order" : "no_rules"), "section-hint"));
+
   const anchor = (i: number) => `rule-${i}`;
   rules.forEach((rule, i) => {
+    const expanded = active === rule;
     const card = el("article", "", "rule-card");
     card.id = anchor(i);
-    const title = el("strong", rule.name);
-    const handle = el("div", "", "drag-handle");
-    handle.append(el("span", `⠿ ${i + 1}`), title);
-    const edit = button(r(active === rule ? "rule_close" : "rule_edit"), () => {
-      active = active === rule ? undefined : rule;
+    card.dataset.enabled = String(rule.enabled);
+    card.dataset.expanded = String(expanded);
+
+    // Drag grip + priority badge
+    const grip = el("div", "", "drag-handle rule-grip");
+    grip.append(el("span", "⠿", "grip-dots"), el("span", `#${i + 1}`, "priority-badge"));
+
+    // Toggle switch sits outside .drag-handle so clicking never starts a drag
+    const enableToggle = toggleSwitch(r("enabled"), rule.enabled, (v) => {
+      rule.enabled = v;
+      card.dataset.enabled = String(v);
+    });
+
+    // Main summary block (also draggable via .drag-handle)
+    const main = el("div", "", "drag-handle rule-main");
+    const titleLine = el("div", "", "rule-title-line");
+    const title = el("strong", rule.name, "rule-title");
+    titleLine.append(title);
+    if (rule.continue_matching) titleLine.append(badge(r("continue_badge"), "accent"));
+
+    const condSummary = summarizeConditions(rule, t);
+    const actSummary = summarizeActions(rule, actionName);
+    const pills = el("div", "", "rule-summary-pills");
+    pills.append(
+      badge(condSummary.modeTag, "neutral", "mono-badge"),
+      el("span", condSummary.detail, "rule-cond-detail"),
+    );
+
+    const actionWrap = el("span", "", "rule-action-summary");
+    actionWrap.append(
+      badge(actSummary.label, actSummary.permanentDelete ? "error" : "accent"),
+    );
+    if (actSummary.destination) {
+      actionWrap.append(
+        el("span", "→", "rule-arrow"),
+        el("code", actSummary.destination, "rule-dest-chip"),
+      );
+    }
+    pills.append(actionWrap);
+    main.append(titleLine, pills);
+
+    // Compact reorder & expand controls on the right
+    const edit = button(r(expanded ? "rule_close" : "rule_edit"), () => {
+      active = expanded ? undefined : rule;
       render();
       root.querySelector(`#${anchor(i)} .drag-handle`)?.scrollIntoView({ block: "nearest" });
     });
-    edit.setAttribute("aria-expanded", String(active === rule));
-    card.append(
-      row(handle, ...arrows(rules, i, anchor), edit),
-      row(check(r("enabled"), rule.enabled, (v) => rule.enabled = v), el("p", describe(rule))),
-    );
-    if (active === rule) card.append(ruleForm(rule, title));
+    edit.setAttribute("aria-expanded", String(expanded));
+    const controls = el("div", "", "rule-row-actions");
+    controls.append(...arrows(rules, i, anchor), edit);
+
+    const summaryRow = el("div", "", "rule-summary-row");
+    summaryRow.append(grip, enableToggle, main, controls);
+    card.append(summaryRow);
+
+    if (expanded) card.append(ruleForm(rule, title, anchor(i)));
     section.append(card);
   });
+
   cancelDrag = bindRuleDrag(section, (from, to) => {
     move(rules, from, to);
     redraw(anchor(to));
@@ -467,10 +592,16 @@ function render() {
   root.replaceChildren();
   const e = editor;
   if (!e) {
-    root.append(el("p", notice ? translate(notice) : r("loading")));
-    if (notice) root.append(button(r("retry"), () => void loadRules()));
+    const empty = el("div", "", "fluent-card empty-card");
+    empty.append(el("p", notice ? translate(notice) : r("loading")));
+    if (notice) empty.append(button(r("retry"), () => void loadRules()));
+    root.append(empty);
     return;
   }
+
+  // Compact Fluent Profile Toolbar Card
+  const toolbar = el("section", "", "fluent-card profile-bar");
+  const topRow = el("div", "", "profile-bar-top");
   if (e.state.json) {
     const names = new Map(e.state.profiles);
     const current = JSON.parse(e.state.json).id;
@@ -483,13 +614,13 @@ function render() {
       });
     }, (id) => `${names.get(id)} · ${id}`);
     picker.className = "requires-clean";
-    root.append(
-      field(r("profile"), picker),
-      el("p", r("profile_hint")),
-      el("p", `${r("path")} · ${e.state.path}`, "profile-path"),
-    );
-  } else root.append(el("p", r("no_profiles")));
-  const tools = row(
+    topRow.append(field(r("profile"), picker));
+  } else {
+    topRow.append(el("p", r("no_profiles"), "muted-text"));
+  }
+
+  const toolButtons = el("div", "", "profile-tool-actions");
+  toolButtons.append(
     button(r("new_profile"), () => {
       e.create(r("new_profile"));
       active = undefined;
@@ -502,7 +633,7 @@ function render() {
     importButton(true),
   );
   if (e.state.json) {
-    tools.append(
+    toolButtons.append(
       button(
         r("export"),
         () => void run(async (ed) => note("exported", { path: await ed.export() })),
@@ -510,15 +641,38 @@ function render() {
       ),
     );
   }
-  root.append(tools);
+  topRow.append(toolButtons);
+  toolbar.append(topRow);
+
   const p = e.draft;
   if (p) {
     const name = input(p.name, (v) => p.name = v);
     name.id = "profile-name";
     const id = input(p.id, (v) => p.id = v);
     id.readOnly = !e.creating;
-    root.append(row(field(r("profile_name"), name), field(r("profile_id"), id)));
-    if (e.creating) root.append(el("p", r("id_hint")));
+    const identity = el("div", "", "profile-identity-row");
+    identity.append(field(r("profile_name"), name), field(r("profile_id"), id));
+    toolbar.append(identity);
+    if (e.creating) toolbar.append(el("p", r("id_hint"), "field-hint"));
+  }
+
+  if (e.state.json) {
+    const meta = el("div", "", "profile-meta-bar");
+    meta.append(el("span", r("profile_hint"), "profile-hint-text"));
+    if (e.state.path) {
+      const pathDetails = el("details", "", "path-disclosure");
+      pathDetails.append(
+        el("summary", r("path")),
+        el("code", e.state.path, "profile-path"),
+      );
+      meta.append(pathDetails);
+    }
+    toolbar.append(meta);
+  }
+  root.append(toolbar);
+
+  // Keep .rule-footer immediately after .rule-list so bindRuleDrag's list.nextElementSibling works!
+  if (p) {
     root.append(e.importing ? importReview(e) : ruleList(e));
   }
   root.append(el("div", "", "rule-footer"));
