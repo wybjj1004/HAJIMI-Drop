@@ -44,3 +44,11 @@
 - 创建参数遵循工具 schema：`projectId` 必须嵌套在 `target` 中（`target: { type: "project", projectId, environment: { type: "local" } }`），不能作为根参数；通过 `mcp__codex_app__list_projects` 获取并核对项目 ID。
 - 记录返回的 thread ID。使用当前可用的 `mcp__codex_app__wait_threads` 等待可观察的线程/轮次状态，再用 `mcp__codex_app__read_thread` 核验轮次详情、最终交接和工具输出；若该运行环境未暴露等待工具，则通过 `read_thread` 及支持的列表接口观察状态。超时或暂时没有新消息不代表完成、停止或交出写入权。必要时用 `mcp__codex_app__send_message_to_thread` 索取检查点。收到最终交接后仍需核验工作区 diff、准确交接单、测试退出码、后台命令退出，以及输出稳定性。
 - 若 API 或权限拒绝创建，保留真实错误并报告；不得伪造身份、改用未授权会话或 API、覆盖现有写入者、在他人运行时抢写工作区。维持当前步骤 blocker，继续其他独立工作。
+
+## 5. Antigravity 环境的三层会话映射
+
+在 Antigravity 宿主下运行时，同样严格执行 **项目主会话 → 阶段主会话 → 开发子会话** 的三层独立上下文与单一写入者纪律：
+
+- **项目主会话**：当前主对话。通过 `define_subagent`（启用 `EnableWriteTools: true` 与 `EnableSubagentTools: true`）和 `invoke_subagent`（`Workspace: "inherit"`）为每个阶段派发全新的**阶段主会话**；不直接编写业务代码，只维护路线图/阶段计划、独立验收阶段交付、合并 `main` 与打标签。
+- **阶段主会话**：每个阶段由独立子会话担任。按阶段计划逐一通过 `invoke_subagent`（`EnableWriteTools: true`、`EnableSubagentTools: false`、`Workspace: "inherit"`）派发全新的**开发子会话**；必须等当前开发子会话完成后，独立审查 `git diff`、重跑测试/clippy/build，通过后再于 `stage/*` 执行 `git commit`，随后派发下一步开发子会话。
+- **开发子会话**：每个原子步骤对应一个全新子会话，仅实现单步目标并本地 TDD 自测，写入 `docs/handoffs/<STEP-ID>.md`，**不执行 `git commit` / 合并 / 推送**。
