@@ -141,6 +141,46 @@ fn mixed_inputs_preserve_order_and_durable_conflicts() -> Result {
 }
 
 #[test]
+fn floating_rejects_the_whole_batch_without_replacing_unpaired_utf16() -> Result {
+    use std::{ffi::OsString, os::windows::ffi::OsStringExt};
+
+    let f = Fixture::new()?;
+    f.profile(json!({"type":"rename","template":"sorted-{name}"}))?;
+    let ordinary = f.0.join("ordinary.txt");
+    let mut name = OsString::from_wide(&[0xd800]);
+    name.push(".txt");
+    let unpaired = f.0.join(name);
+    let replacement = f.0.join("\u{fffd}.txt");
+    assert!(unpaired.to_str().is_none());
+    fs::write(&ordinary, "ordinary")?;
+    fs::write(&unpaired, "raw")?;
+    fs::write(&replacement, "different")?;
+    let mut host = Host::open(f.1.clone())?;
+    for always_preview in [false, true] {
+        let mut notes = Notices::default();
+        let paths = vec![ordinary.clone(), unpaired.clone()];
+        assert!(host.drop_paths(paths, always_preview, &mut notes).is_none());
+        assert_eq!((notes.failures, notes.reviews), (2, 0));
+        let detail = notes.detail.ok_or("missing drop failure reason")?;
+        assert_eq!(detail, "drop.path_unrepresentable");
+        assert!(crate::i18n::ZH.text(detail).contains("未更改任何项目"));
+        assert!(host.pending_previews().is_empty());
+        assert_eq!(host.ledger.pending_review_count()?, 0);
+        assert_eq!(fs::read(&ordinary)?, b"ordinary");
+        assert_eq!(fs::read(&unpaired)?, b"raw");
+        assert_eq!(fs::read(&replacement)?, b"different");
+        assert!(!f.0.join("sorted-ordinary").try_exists()?);
+        assert!(!f.0.join("sorted-\u{fffd}").try_exists()?);
+    }
+    let db = rusqlite::Connection::open(&f.1.history)?;
+    assert_eq!(
+        db.query_row("SELECT count(*) FROM runs", [], |row| row.get::<_, i64>(0))?,
+        0
+    );
+    Ok(())
+}
+
+#[test]
 fn floating_always_preview_keeps_the_frozen_plan_and_does_not_mutate_sources() -> Result {
     let f = Fixture::new()?;
     let mut host = Host::open(f.1.clone())?;

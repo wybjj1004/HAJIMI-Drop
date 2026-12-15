@@ -1,0 +1,166 @@
+cargo fmt --all -- --check
+exit=0
+cargo test --offline --locked -p hajimi-desktop
+    Finished `test` profile [unoptimized + debuginfo] target(s) in 0.57s
+     Running unittests src\main.rs (E:\hajimi-s4-stage04-target\debug\build\hajimi-desktop/2d30b8ec29cdb9f8\out\hajimi_desktop-2d30b8ec29cdb9f8.exe)
+
+running 63 tests
+test commands::tests::partial_scheduler_failure_keeps_notification_and_each_failure ... ok
+test commands::profiles::tests::publish_move_consumes_the_staged_name_in_one_operation ... ok
+test commands::profiles::tests::publish_new_keeps_existing_files_and_cleans_its_own_temps ... ok
+test commands::tests::nested_inputs_do_not_execute_twice ... ok
+test commands::tests::explicit_review_does_not_reenter_the_watcher ... ok
+test commands::tests::floating_rejects_the_whole_batch_without_replacing_unpaired_utf16 ... ok
+test commands::tests::floating_always_preview_keeps_the_frozen_plan_and_does_not_mutate_sources ... ok
+test commands::tests::preview_execution_error_is_cached_as_uncertain_and_cannot_be_replayed ... ok
+test commands::tests::preview_same_id_profile_reload_cannot_authorize_a_frozen_plan ... ok
+test commands::tests::preview_reject_and_failed_refresh_retire_the_id ... ok
+test commands::tests::profiles_reject_missing_selections_duplicate_ids_and_unlisted_files ... ok
+test commands::tests::profiles_first_save_preserves_opaque_data_and_external_edit_wins ... ok
+test commands::tests::floating_high_risk_requires_an_explicit_second_approval ... ok
+test commands::tests::floating_approval_executes_once_and_returns_each_step_result ... ok
+test commands::tests::preview_refuses_changed_source_and_new_target_without_replanning ... ok
+test drop_window::tests::floating_body_excludes_the_rim_and_rounded_corners ... ok
+test commands::tests::floating_low_risk_default_path_executes_via_the_shared_scheduler ... ok
+test commands::tests::preview_uncertain_run_preserves_step_evidence_and_cannot_be_replayed ... ok
+test drop_window::tests::logical_window_size_scales_with_target_monitor_dpi ... ok
+test drop_window::tests::floating_paints_a_solid_body_for_defaults_and_missing_images ... ok
+test drop_window::tests::persisted_opacity_is_clamped_to_the_visible_range ... ok
+test i18n::tests::all_builtin_keys_and_named_parameters_match ... ok
+test drop_window::tests::invalid_bmp_content_is_rejected_before_persisting_settings ... ok
+test i18n::tests::bad_packs_do_not_shadow_builtins_or_escape_the_directory ... ok
+test commands::tests::explicit_directory_publish_suppresses_its_watched_children ... ok
+test commands::tests::preview_refresh_uses_original_order_and_never_applies_the_new_plan ... ok
+test i18n::tests::missing_english_entry_uses_chinese_and_unknown_key_stays_visible ... ok
+test commands::tests::profiles_unindexed_exports_and_replaced_slots_cannot_apply ... ok
+test i18n::tests::commands_rescan_and_restore_the_selected_language ... ok
+test commands::tests::mixed_inputs_preserve_order_and_durable_conflicts ... ok
+test i18n::tests::profile_import_command_previews_warnings_and_disabled_conversion_without_writing ... ok
+test lifecycle::tests::close_last_settings_keeps_services_but_explicit_exit_stops_them ... ok
+test lifecycle::tests::single_instance_is_exclusive_until_release ... ok
+test i18n::tests::preference_failure_preserves_previous_language_and_files ... ok
+test commands::tests::profiles_removed_slot_loses_pipe_trust_before_reload ... ok
+test i18n::tests::metadata_drives_discovery_and_duplicates_are_deterministic ... ok
+test paths::tests::blocked_webview_directory_does_not_redirect_portable_state ... ok
+test paths::tests::existing_data_wins_and_probe_never_overwrites ... ok
+test paths::tests::explicit_portable_failure_never_falls_back ... ok
+test paths::tests::flag_creates_data_without_appdata ... ok
+test i18n::tests::locales_junction_is_ignored ... ok
+test paths::tests::preserves_unpaired_utf16 ... ok
+test paths::tests::marker_directory_and_data_file_do_not_enable_portable ... ok
+test tray::menu_reflects_real_availability_and_state ... ok
+test paths::tests::denied_create_only_allows_implicit_fallback ... ok
+test paths::tests::never_resolves_against_working_directory ... ok
+test paths::tests::writable_exe_directory_alone_does_not_select_portable ... ok
+test paths::tests::data_junction_cannot_redirect_portable_writes ... ok
+test commands::tests::panels_protect_risk_rule_source_and_durable_uncertainty ... ok
+test commands::tests::trust_is_bound_to_local_path_id_and_snapshot ... ok
+test commands::tests::uncertain_commit_is_not_reported_as_success_or_replayed ... ok
+test i18n::tests::profile_commands_import_confirm_export_switch_and_reopen ... ok
+test commands::tests::legacy_pending_copy_and_skipped_collision_preserve_receipts ... ok
+test commands::tests::partial_copy_pending_never_replays_via_host_or_rescan ... ok
+test commands::tests::profiles_create_edit_switch_restart_and_retire_approvals ... ok
+test i18n::tests::watch_review_history_commands_survive_settings_recreation ... ok
+test commands::tests::review_recovery_distinguishes_unclaimed_from_unknown_and_keeps_ids_independent ... ok
+test commands::tests::panels_history_filter_reverse_and_occupied_or_edited_refusal ... ok
+test commands::tests::panels_bind_pause_filter_restart_review_and_restore ... ok
+test drop_window::tests::concurrent_settings_updates_preserve_independent_fields ... ok
+test drop_window::tests::settings_round_trip_through_an_atomic_local_file ... ok
+test commands::tests::profiles_restart_routes_selected_drop_and_keeps_watch_and_pipe_bindings ... ok
+test commands::tests::watch_pause_lock_resume_and_shared_suppression ... ok
+
+test result: ok. 63 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 5.47s
+
+exit=0
+cargo test --offline --locked -p hajimi-desktop --features lifecycle-probe
+    Finished `test` profile [unoptimized + debuginfo] target(s) in 0.47s
+     Running unittests src\main.rs (E:\hajimi-s4-stage04-target\debug\build\hajimi-desktop/badb1d7a38435bca\out\hajimi_desktop-badb1d7a38435bca.exe)
+
+running 64 tests
+test commands::tests::partial_scheduler_failure_keeps_notification_and_each_failure ... ok
+test commands::profiles::tests::publish_move_consumes_the_staged_name_in_one_operation ... ok
+test commands::profiles::tests::publish_new_keeps_existing_files_and_cleans_its_own_temps ... ok
+test commands::tests::nested_inputs_do_not_execute_twice ... ok
+test commands::tests::floating_rejects_the_whole_batch_without_replacing_unpaired_utf16 ... ok
+test commands::tests::preview_execution_error_is_cached_as_uncertain_and_cannot_be_replayed ... ok
+test commands::tests::explicit_review_does_not_reenter_the_watcher ... ok
+test commands::tests::floating_always_preview_keeps_the_frozen_plan_and_does_not_mutate_sources ... ok
+test commands::tests::preview_same_id_profile_reload_cannot_authorize_a_frozen_plan ... ok
+test commands::tests::profiles_first_save_preserves_opaque_data_and_external_edit_wins ... ok
+test commands::tests::preview_reject_and_failed_refresh_retire_the_id ... ok
+test commands::tests::profiles_reject_missing_selections_duplicate_ids_and_unlisted_files ... ok
+test commands::tests::floating_high_risk_requires_an_explicit_second_approval ... ok
+test commands::tests::preview_refuses_changed_source_and_new_target_without_replanning ... ok
+test commands::tests::floating_low_risk_default_path_executes_via_the_shared_scheduler ... ok
+test drop_window::tests::floating_body_excludes_the_rim_and_rounded_corners ... ok
+test drop_window::tests::floating_paints_a_solid_body_for_defaults_and_missing_images ... ok
+test drop_window::tests::invalid_bmp_content_is_rejected_before_persisting_settings ... ok
+test drop_window::tests::logical_window_size_scales_with_target_monitor_dpi ... ok
+test drop_window::tests::persisted_opacity_is_clamped_to_the_visible_range ... ok
+test commands::tests::floating_approval_executes_once_and_returns_each_step_result ... ok
+test i18n::tests::all_builtin_keys_and_named_parameters_match ... ok
+test commands::tests::preview_uncertain_run_preserves_step_evidence_and_cannot_be_replayed ... ok
+test i18n::tests::bad_packs_do_not_shadow_builtins_or_escape_the_directory ... ok
+test commands::tests::explicit_directory_publish_suppresses_its_watched_children ... ok
+test i18n::tests::commands_rescan_and_restore_the_selected_language ... ok
+test i18n::tests::missing_english_entry_uses_chinese_and_unknown_key_stays_visible ... ok
+test i18n::tests::locales_junction_is_ignored ... ok
+test i18n::tests::preference_failure_preserves_previous_language_and_files ... ok
+test commands::tests::mixed_inputs_preserve_order_and_durable_conflicts ... ok
+test i18n::tests::metadata_drives_discovery_and_duplicates_are_deterministic ... ok
+test lifecycle::tests::close_last_settings_keeps_services_but_explicit_exit_stops_them ... ok
+test lifecycle::tests::single_instance_is_exclusive_until_release ... ok
+test commands::tests::profiles_unindexed_exports_and_replaced_slots_cannot_apply ... ok
+test i18n::tests::profile_import_command_previews_warnings_and_disabled_conversion_without_writing ... ok
+test paths::tests::blocked_webview_directory_does_not_redirect_portable_state ... ok
+test paths::tests::existing_data_wins_and_probe_never_overwrites ... ok
+test paths::tests::data_junction_cannot_redirect_portable_writes ... ok
+test commands::tests::preview_refresh_uses_original_order_and_never_applies_the_new_plan ... ok
+test paths::tests::denied_create_only_allows_implicit_fallback ... ok
+test paths::tests::explicit_portable_failure_never_falls_back ... ok
+test paths::tests::flag_creates_data_without_appdata ... ok
+test paths::tests::never_resolves_against_working_directory ... ok
+test probe::wait_limit_only_extends_for_the_manual_probe_directory ... ok
+test tray::menu_reflects_real_availability_and_state ... ok
+test paths::tests::marker_directory_and_data_file_do_not_enable_portable ... ok
+test paths::tests::preserves_unpaired_utf16 ... ok
+test paths::tests::writable_exe_directory_alone_does_not_select_portable ... ok
+test commands::tests::profiles_removed_slot_loses_pipe_trust_before_reload ... ok
+test commands::tests::trust_is_bound_to_local_path_id_and_snapshot ... ok
+test commands::tests::uncertain_commit_is_not_reported_as_success_or_replayed ... ok
+test commands::tests::panels_protect_risk_rule_source_and_durable_uncertainty ... ok
+test i18n::tests::profile_commands_import_confirm_export_switch_and_reopen ... ok
+test commands::tests::partial_copy_pending_never_replays_via_host_or_rescan ... ok
+test commands::tests::legacy_pending_copy_and_skipped_collision_preserve_receipts ... ok
+test drop_window::tests::settings_round_trip_through_an_atomic_local_file ... ok
+test commands::tests::profiles_create_edit_switch_restart_and_retire_approvals ... ok
+test commands::tests::review_recovery_distinguishes_unclaimed_from_unknown_and_keeps_ids_independent ... ok
+test i18n::tests::watch_review_history_commands_survive_settings_recreation ... ok
+test commands::tests::panels_history_filter_reverse_and_occupied_or_edited_refusal ... ok
+test commands::tests::panels_bind_pause_filter_restart_review_and_restore ... ok
+test drop_window::tests::concurrent_settings_updates_preserve_independent_fields ... ok
+test commands::tests::profiles_restart_routes_selected_drop_and_keeps_watch_and_pipe_bindings ... ok
+test commands::tests::watch_pause_lock_resume_and_shared_suppression ... ok
+
+test result: ok. 64 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 5.24s
+
+exit=0
+cargo clippy --offline --locked -p hajimi-desktop --all-targets --features lifecycle-probe -- -D warnings
+    Finished `dev` profile [unoptimized + debuginfo] target(s) in 0.64s
+exit=0
+cargo build --offline --locked -p hajimi-desktop --release --features lifecycle-probe
+   Compiling hajimi-desktop v0.1.0 (D:\Program_code\cloudflare_worker\HAJIMI-Drop\apps\desktop\src-tauri)
+    Finished `release` profile [optimized] target(s) in 23.39s
+exit=0
+lifecycle-probe 15493120 bytes 2026-12-15T11:47:29.7778324+08:00
+cargo clippy --offline --locked -p hajimi-desktop --all-targets --features custom-protocol -- -D warnings
+    Finished `dev` profile [unoptimized + debuginfo] target(s) in 0.68s
+exit=0
+cargo build --offline --locked -p hajimi-desktop --release --features custom-protocol
+   Compiling hajimi-desktop v0.1.0 (D:\Program_code\cloudflare_worker\HAJIMI-Drop\apps\desktop\src-tauri)
+    Finished `release` profile [optimized] target(s) in 20.71s
+exit=0
+custom-protocol 15413760 bytes 2026-12-15T11:47:51.6200784+08:00
+pwsh -NoProfile -File apps/desktop/scripts/test-probes.ps1
+Probe path, attribution, residuals, budgets and syntax passed.
+exit=0

@@ -158,10 +158,62 @@ pub fn start(app: &AppHandle) {
         }
     });
 }
+fn check_floating_saves(app: &AppHandle) -> Result<(), Box<dyn std::error::Error>> {
+    use crate::drop_window::{
+        get_floating_settings, probe_body, probe_geometry, set_floating_settings, FloatingTarget,
+    };
+    let before = probe_geometry().ok_or("missing hidden window")?;
+    let original = get_floating_settings(app.state())?;
+    if before.visible || original.position != Some((before.x, before.y)) {
+        return Err("expected a hidden target at its persisted position".into());
+    }
+    for (visible, opacity) in [(false, 54), (true, original.opacity)] {
+        let mut settings = original.clone();
+        settings.position = None; // Same input as the settings form.
+        settings.opacity = opacity;
+        set_floating_settings(app.clone(), settings.clone(), app.state())?;
+        settings.position = original.position;
+        if get_floating_settings(app.state())? != settings {
+            return Err("floating settings did not persist".into());
+        }
+        probe_body(app, opacity)?;
+        let saved = probe_geometry().ok_or("window lost during save")?;
+        if saved.hwnd != before.hwnd
+            || saved.visible != visible
+            || (saved.x, saved.y) != (before.x, before.y)
+        {
+            return Err("save changed placement or visibility".into());
+        }
+        record(
+            app,
+            &format!(
+                "floating_saved visible={visible} x={} y={} opacity={opacity}",
+                saved.x, saved.y
+            ),
+        );
+        FloatingTarget::toggle()?;
+        let toggled = probe_geometry().ok_or("window lost after toggle")?;
+        if toggled.visible == visible || (toggled.x, toggled.y) != (before.x, before.y) {
+            return Err("toggle failed to preserve placement".into());
+        }
+    }
+    Ok(())
+}
+
 fn step(app: &AppHandle, command: &str) -> Result<(), Box<dyn std::error::Error>> {
     match command {
         "floating_show" | "floating_hide" => {
             crate::drop_window::FloatingTarget::toggle()?;
+            // Only the automated fixture opts in. Manual UI runs keep their own settings.
+            if command == "floating_hide"
+                && app
+                    .state::<DataPaths>()
+                    .root
+                    .join("check-floating-saves")
+                    .is_file()
+            {
+                check_floating_saves(app)?;
+            }
             let geometry = crate::drop_window::probe_geometry()
                 .ok_or_else(|| io::Error::other("floating window missing"))?;
             record(app, &format!("{command} hwnd={} dpi={} width={} height={} x={} y={} visible={} gdi={} user={}", geometry.hwnd, geometry.dpi, geometry.width, geometry.height, geometry.x, geometry.y, geometry.visible, geometry.gdi, geometry.user));

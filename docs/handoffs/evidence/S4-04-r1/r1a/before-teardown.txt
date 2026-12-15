@@ -1,0 +1,9 @@
+floating_initially_hidden
+ready
+floating_show hwnd=3149272 dpi=120 width=140 height=140 x=1154 y=501 visible=true gdi=8 user=9
+native_drop paths=2 preview=true
+pending_previews count=1
+preview_window_open id=drop-28756-1 label=settings
+notice 1 0 true
+destroyed
+settings_closed floating_visible=true

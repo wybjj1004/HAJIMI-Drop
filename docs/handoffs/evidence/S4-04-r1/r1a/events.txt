@@ -1,0 +1,38 @@
+floating_initially_hidden
+ready
+floating_show hwnd=3149272 dpi=120 width=140 height=140 x=1154 y=501 visible=true gdi=8 user=9
+native_drop paths=2 preview=true
+pending_previews count=1
+preview_window_open id=drop-28756-1 label=settings
+notice 1 0 true
+destroyed
+settings_closed floating_visible=true
+floating_moved x=321 y=246
+floating_hide hwnd=3149272 dpi=120 width=140 height=140 x=321 y=246 visible=false gdi=13 user=34
+floating_destroyed gdi=13 user=33
+floating_rebuilt hwnd=3214808 dpi=120 width=140 height=140 x=321 y=246 visible=true gdi=13 user=35
+route_auto submitted paths=2 preview=false
+native_drop paths=2 preview=true
+pending_previews count=2
+preview_window_open id=drop-28756-2 label=settings
+notice 1 0 true
+route_preview submitted paths=1 preview=true
+route_risk submitted paths=1 preview=true
+native_drop paths=1 preview=true
+pending_previews count=3
+native_drop paths=1 preview=true
+pending_previews count=4
+preview_window_open id=drop-28756-3 label=settings
+notice 1 0 true
+preview_window_open id=drop-28756-4 label=settings
+notice 1 0 true
+open 43584488
+close 43584488
+destroyed
+settings_closed floating_visible=true
+open 3280388
+minimize 3280388
+destroyed
+settings_closed floating_visible=true
+floating_destroyed gdi=13 user=34
+shutdown true true

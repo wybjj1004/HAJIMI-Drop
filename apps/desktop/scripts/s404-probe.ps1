@@ -25,6 +25,7 @@ try {
     if ($LASTEXITCODE) { throw 'ordinary Release build' }
 } finally { Pop-Location }
 New-Item -ItemType File -Path "$dir/portable.flag" | Out-Null
+New-Item -ItemType File -Path "$data/check-floating-saves" | Out-Null
 @{schema_version=1;id='docs';name='Docs';rules=@(@{id='r';name='Sort';target_kind='both';actions=@(@{type='rename';template='sorted-{name}'})})} | ConvertTo-Json -Depth 8 | Set-Content $profileFile
 @{schema_version=1;folders=@(@{id='inbox';profile_id='docs';mode='review';path=$inbox})} | ConvertTo-Json -Depth 5 | Set-Content "$data/watches.json"
 'automatic' | Set-Content "$inbox/auto.txt"
@@ -90,6 +91,9 @@ try {
     } while ([datetime]::UtcNow -lt $positionDeadline)
     if (!$saved -or !$saved.position -or $saved.position[0] -ne 321 -or $saved.position[1] -ne 246) { throw 'floating position was not persisted' }
     Invoke-ProbeStep 2; Wait-ProbeEvent '^floating_hide hwnd=.* visible=false '
+    Wait-ProbeEvent '^floating_saved visible=false x=321 y=246 opacity=54$'
+    Wait-ProbeEvent '^floating_paint center=[0-9a-f]{6} beside=665d12 alpha=224$'
+    Wait-ProbeEvent '^floating_saved visible=true x=321 y=246 opacity=88$'
     Invoke-ProbeStep 3; Wait-ProbeEvent '^floating_destroyed gdi=\d+ user=\d+$'
     Measure-State 'floating_destroyed'
     Invoke-ProbeStep 4; Wait-ProbeEvent '^floating_rebuilt hwnd=\d+ dpi=\d+ width=\d+ height=\d+ x=321 y=246 visible=True gdi=\d+ user=\d+$'

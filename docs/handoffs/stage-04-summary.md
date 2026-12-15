@@ -1,6 +1,6 @@
 # Stage 4 桌面 MVP 交接
 
-`stage/s4-desktop-mvp` 的产品候选为 `95bc286`，起点 `8576018`。七步实现已在本地提交。完整 CI、Release 常驻内存和已执行的 WebView2 业务检查通过。**M1 尚未通过终验**。项目主需在补齐文末的系统交互与设备实测后决定合入和标签。
+`stage/s4-desktop-mvp` 从 `8576018` 起步，七步实现已提交至 `95bc286`。原版默认浮窗未接住 Explorer 混合拖放，S4-04 R1 返修已通过桌面包回归、完整 Release 探针（`s404`/`s403` 均退出 0，M0 内存达标）及默认无图浮窗的 Explorer 混合拖放实测（`r1a`），但有效 BMP、图片失效回退、透明外沿/圆角后窗输入、托盘菜单及多屏 DPI 矩阵仍待人工与设备补验。**M1 尚未通过终验**。项目主需在补齐文末的系统交互与设备实测后决定合入和标签。
 
 ## 候选包含的改动
 
@@ -16,7 +16,32 @@
 
 另有 `dfcee4a` 更新项目会话流程，`27541b7` 校正 S4-05 界面证据。
 
-## 最终候选的独立回归
+## S4-04 浮窗返修与独立检查
+
+Windows 11 单屏 125% 下，旧版 `s7d` 的无图浮窗左上为 (1154,501)，宽高均为 140 物理像素。专用 Explorer 窗口截图内预计中心为 (500,400)。无浮窗时已确认该点能清除选择。显示浮窗后，将 `中文 文件.txt` 和 `甲 目录` 一起拖向该点，未收到预览。点击该点仍清空后窗选择，从 (500,371) 起拖能框选后窗两项。两份原件内容保留，账本没有运行、待审或动作记录。[收尾前事件](evidence/S4-04-r1/s7d/before-teardown.txt)只有初始化和显示。[完整事件](evidence/S4-04-r1/s7d/events.txt)的三次投递均由后续自动步骤触发，宿主[退出 0](evidence/S4-04-r1/s7d/exit.txt)。工具未独立列出浮窗，坐标按缩放换算。实色 BMP 对照 `s7e` [显示后](evidence/S4-04-r1/s7e/events.txt)桌面锁屏，阶段主停止专用宿主，[退出 -1](evidence/S4-04-r1/s7e/exit.txt)，没有执行拖放。
+
+原作者用离屏测试复现了中心像素为透明色。[返修](S4-04.md#2026-12-15-浮窗返修交接)改用统一圆角区域和实体底色，去掉保存设置时的强制显示和重新定位。阶段主[独立检查](evidence/S4-04-r1/checks.txt)覆盖桌面包默认配置 63 项、探针配置 64 项，两轮均零失败、零过滤。真实未配对 UTF-16 路径与普通路径整批拒绝，原件与 `U+FFFD` 同名对照文件均完好。离屏测试覆盖四种 DPI 的几何区域和 120 DPI 的默认绘制、洋红色 BMP、图片失效回退。格式、两种特性的严格 Clippy、Release 构建和探针脚本检查通过。探针版 15,493,120 bytes，普通版 15,413,760 bytes。
+
+返修后的完整 Release 探针已串行通过，[s404](evidence/S4-04-r1/s404.exit)（PID 17188，120 DPI 实测 140×140）与 [s403](evidence/S4-04-r1/s403.exit)（PID 18072）均退出 0，stderr 为空，退出 5 秒后归属进程为零。[s404 事件](evidence/S4-04-r1/s404/events.txt)第 2 步命中 `floating_saved visible=false x=321 y=246 opacity=54`、`floating_paint center=665d12 beside=665d12 alpha=224` 与 `floating_saved visible=true x=321 y=246 opacity=88`；浮窗销毁重建 HWND 由 `986280` 变为 `1576104` 且恢复 `(321, 246)`。[s403 管道记录](evidence/S4-04-r1/s403/cli.txt)与[事件](evidence/S4-04-r1/s403/events.txt)显示二次启动、三项 CLI（0/1/1）及真实监控通知均正常。合计 60 点（41 + 19）整树样本已按 [s404 采样](evidence/S4-04-r1/s404/samples.jsonl) 与 [s403 采样](evidence/S4-04-r1/s403/samples.jsonl) 逐点复算，均满足 M0 Private Bytes 门槛（隐藏/销毁 `<20,000,000` bytes，可见 `<=60,000,000` bytes）：
+
+| 状态（R1 探针） | 进程 | Private bytes | MB | MiB | WS bytes | WS MB | WS MiB |
+|---|---:|---:|---:|---:|---:|---:|---:|
+| 托盘，浮窗隐藏 | 1 | 3,915,776 | 3.916 | 3.734 | 19,304,448 | 19.304 | 18.410 |
+| 浮窗显示 | 1 | 3,780,608 | 3.781 | 3.605 | 19,283,968 | 19.284 | 18.391 |
+| 浮窗销毁，重建前 | 1 | 3,727,360 | 3.727 | 3.555 | 19,484,672 | 19.485 | 18.582 |
+| 设置打开，单列开销 | 7 | 184,614,912 | 184.615 | 176.062 | 404,959,232 | 404.959 | 386.199 |
+| 设置关闭，浮窗可见 | 1 | 7,585,792 | 7.586 | 7.234 | 33,591,296 | 33.591 | 32.035 |
+
+R1 转换观测最大值为 206,917,632 / 417,284,096 bytes（7 进程，打开设置期间）；`s403` 的 `tray_initial`、`tray_after_close`、`tray_after_minimize` 稳定 Private 最大值分别为 3,809,280 / 7,237,632 / 7,643,136 bytes（WS 最大值 18,898,944 / 31,207,424 / 31,633,408 bytes）。
+
+隔离桌面手验使用同版 R1 探针（15,493,120 bytes）：
+- `r1a`（默认无图浮窗，120 DPI 140×140，`always_preview=true`）：[收尾前事件](evidence/S4-04-r1/r1a/before-teardown.txt)记录真实 Explorer 拖入 `R1 混合\中文 文件.txt` 与 `R1 混合\甲 目录` 触发 `native_drop paths=2 preview=true`、`pending_previews count=1`、`preview_window_open id=drop-28756-1 label=settings`，关闭设置后浮窗保持可见；[收尾前配置](evidence/S4-04-r1/r1a/before-teardown.json)记录拖动后位置由 `(1154, 501)` 持久化为 `[1616, 470]`；[账本摘录](evidence/S4-04-r1/r1a/ledger.txt)确认两原件完好且 `runs|action_records|review_queue` 为 `0|0|0`；[完整事件](evidence/S4-04-r1/r1a/events.txt)收尾[退出 0](evidence/S4-04-r1/r1a/exit.txt)。
+- `r1b`（有效 `solid.bmp` 实测）：显示浮窗（HWND 986902）后因用户按 Esc 暂停未执行交互，约 1,800 秒后超时收尾，[事件](evidence/S4-04-r1/r1b/events.txt)记录 `shutdown true true`，[退出 1](evidence/S4-04-r1/r1b/exit.txt)，[stderr](evidence/S4-04-r1/r1b/stderr.txt) 为 `tray.start_failed`。
+- `r1c`（保存后图片失效回退实测）：已备隔离目录，尚未启动。
+
+下文完整 CI 和内存数据对应 `95bc286`。
+
+## `95bc286` 的独立回归
 
 在仓库根目录、已缓存依赖的 PowerShell 7.4+ 下串行执行。CI 含本机 Windows 集成测试，使用隔离样本，回收站可能保留测试文件。探针在解锁桌面执行。构建取自外置 `release`，两个脚本分别复制 `lifecycle-probe` Release 到仓库 `target` 下的便携目录，并重建普通 `custom-protocol` Release。
 
@@ -31,7 +56,7 @@ pwsh -NoProfile -File apps/desktop/scripts/s403-probe.ps1
 - [s404](evidence/S4-07/s404.exit) 和 [s403](evidence/S4-07/s403.exit) 脚本各退出 0。主机分别为 PID 50512 和 18872，探针文件各 15,489,024 bytes。普通版 `release\hajimi-desktop.exe` 为 15,423,488 bytes。现场目录为 `target/s404-f87a81a1598646a1960390cd8732baf4` 和 `target/s403-eeb9ab696b7544dc883f8fd8c7667908`。手验探针另存于外置 `stage407-acceptance\probe.exe`。
 - [管道记录](evidence/S4-07/s403/cli.txt)显示二次启动正常返回。关设置后，中文文件改名成功，双扩展名转待审，配置路径不匹配被拒，三项 CLI 分别退出 0、1、1。真实监控新文件产生通知事件。
 
-## Release 常驻内存达标
+## `95bc286` 的 Release 常驻内存达标
 
 Windows 11 x64 `10.0.22631`，单屏 1920×1080，WebView2 `158.0.4370.61`。目标窗 120 DPI，112 逻辑像素对应实测 140×140 物理像素。[s404 逐进程数据](evidence/S4-07/s404/samples.jsonl)与[事件](evidence/S4-07/s404/events.txt)按时间对应。每态先等 30 秒再取 5 点，最短间隔 5.102 秒。下表为各列独立最大值。判定用整树 Private Bytes，隐藏或销毁须低于 20,000,000 bytes，可见须不超过 60,000,000 bytes。
 
@@ -56,6 +81,6 @@ Windows 11 x64 `10.0.22631`，单屏 1920×1080，WebView2 `158.0.4370.61`。目
 
 ## M1 退出前仍需补验
 
-1. **本机解锁后由阶段主续验。** `s7c` 显示浮窗后资源管理器无法激活，随后会话报告锁屏。未收到原生拖放，两个源样本原样保留。等待约 1,800 秒后探针[销毁浮窗并收尾](evidence/S4-07/s7c/events.txt)，[退出 1](evidence/S4-07/s7c/exit.txt)。[stderr](evidence/S4-07/s7c/stderr.txt) 的 `tray.start_failed` 来自生命周期对非零退出码的统一映射。复查无归属残留。需用新隔离目录在 Explorer 分别拖入文件、目录、中文空格混合多选，核对源、预览、结果与账本。已通过的合成 HDROP 仅覆盖原生消息入口和业务路由。
+1. **本机隔离桌面补验（R1 剩余交互项）。** R1 `r1a` 已验证默认无图浮窗的真实 Explorer 混合多选拖入（中文文件+目录、预览弹窗、源与账本未误动）及拖动位置持久化；仍需在解锁桌面补验有效 BMP 冷启动（`r1b`）、保存后图片失效回退（`r1c`）、隐藏浮窗后保存外观不弹窗且重显保位、以及混合拖放批准执行后的目标与账本闭环。历史 `s7c` 锁屏超时记录保留在 [s7c 证据](evidence/S4-07/s7c/events.txt)。
 2. **需要可直接观察的 Windows 桌面。** 先校验后方测试窗可接收输入，再从实体中心、透明外沿和各圆角分别点击和拖放，记录两窗收到的事件。托盘菜单和溢出区未出现在可选窗口清单。需实测右键菜单、监控暂停恢复、浮窗切换、重开设置、退出及图标消失，并核对资源释放。
 3. **项目主协调设备。** Windows 10 和 11 x64 分别补 100%、150%、200% 单屏和两两组合的双向跨屏。逐屏记录目标 DPI、像素边界、移动锚点、位置恢复及输入去向。当前单屏 125% 只验证了尺寸和探针移动重建。完整标准见 [M0 退出门槛](../specs/m0-spike-result.md#5-stage4-退出门槛全部需独立验收)。

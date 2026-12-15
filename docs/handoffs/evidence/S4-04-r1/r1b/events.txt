@@ -1,0 +1,5 @@
+floating_initially_hidden
+ready
+floating_show hwnd=986902 dpi=120 width=140 height=140 x=1154 y=501 visible=true gdi=8 user=10
+floating_destroyed gdi=7 user=7
+shutdown true true
