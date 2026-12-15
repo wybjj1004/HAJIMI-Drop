@@ -1,0 +1,665 @@
+Probe path, attribution, residuals, budgets and syntax passed.
+
+> hajimi-desktop@ test D:\Program_code\cloudflare_worker\HAJIMI-Drop\apps\desktop
+> node --test src/api/operations.test.ts src/i18n/i18n.test.ts src/api/dropPreview.test.ts src/api/profiles.test.ts src/views/ruleDrag.test.ts
+
+✔ a denied event subscription still restores pending plans and recent results (1.4093ms)
+✔ an older pending snapshot and duplicate events preserve new plans and explicit choices (0.3461ms)
+✔ a late pending list cannot restore a dismissed unknown approval (0.3078ms)
+✔ selecting safe chains revokes approval even after the risky chain is reselected (0.2678ms)
+✔ defaults low-risk only and serializes separate high-risk approval (0.3262ms)
+✔ refresh replaces the ID and clears every checkbox for fresh approval (0.299ms)
+✔ structured execution uncertainty is retained and never replayed (0.2358ms)
+✔ a lost approval response becomes a no-replay tombstone that can be queried (0.1994ms)
+✔ reopening the preview surface restores host-pending plans and recent structured results (0.1774ms)
+✔ reject removes the plan and refresh failures cannot keep a stale approval control (0.3464ms)
+✔ new watches default to review, never opt into recursion (3.0023ms)
+✔ history uses local half-open times and literal filename, exact rule and run (7.6909ms)
+✔ only reversible verified results allow undo and trash has separate guidance (0.2914ms)
+✔ risk requires a fresh choice and second approval, lost response permits lookup only (0.5256ms)
+✔ recover A and B independently after closing, no replay while lookup is unavailable (1.2128ms)
+✔ moving rules preserves filter, continuation, and action order across serialization (1.6539ms)
+✔ handwritten integer bounds, opaque actions, lists and line breaks survive editing (0.6872ms)
+✔ discard is explicit and a dirty draft blocks selection, replacement and late IPC (1.3256ms)
+✔ an empty catalog can create its first profile and export the saved snapshot (0.4146ms)
+✔ previewing or cancelling an INI cannot save it, confirmation creates a separate copy (0.4477ms)
+✔ file decoding supports UTF-16 BOM legacy files and rejects corrupt UTF-8 (0.5938ms)
+✔ stale autosave recovery forks the draft instead of replacing a newer profile (0.2148ms)
+✔ both languages label every rule control, condition, action and migration warning (3.1582ms)
+✔ conflict survives repeated WebView recreation until discard (1.2129ms)
+✔ conflict survives repeated WebView recreation until fork (0.5992ms)
+✔ save conflict refreshes the base without discarding draft until explicit fork (0.4781ms)
+✔ an edited import preview restores its warnings and still requires confirmation (0.4004ms)
+✔ preview fields and nested validation errors use the active locale (4.9049ms)
+✔ the title treats a translated app name as plain text (0.9169ms)
+✔ interpolates own parameters once and preserves missing tokens (0.2291ms)
+✔ uses the registered command names and reloads without resetting the choice (1.7449ms)
+✔ release from rule 2 at y=230 uses the final hit with no intermediate move (3.3232ms)
+✔ release from rule 1 at y=330 uses the final hit with no intermediate move (0.3924ms)
+✔ release from rule 3 at y=230 uses the final hit with no intermediate move (0.23ms)
+✔ last hover is not a drop and arrows never start capture (0.3458ms)
+✔ blank space, own card, cancellation, capture loss, rerender, blur and Escape leave no draft (1.2126ms)
+✔ a held pointer beyond either edge scrolls each frame and stops on release (0.4993ms)
+✔ sticky save controls reduce the scroll area and never accept a drop (0.2112ms)
+ℹ tests 38
+ℹ suites 0
+ℹ pass 38
+ℹ fail 0
+ℹ cancelled 0
+ℹ skipped 0
+ℹ todo 0
+ℹ duration_ms 324.9626
+
+> hajimi-desktop@ build D:\Program_code\cloudflare_worker\HAJIMI-Drop\apps\desktop
+> tsc --noEmit && vite build
+
+vite v8.4.2 building client environment for production...
+transforming...
+✓ 21 modules transformed.
+rendering chunks...
+computing gzip size...
+dist/assets/icon-CFoI-ykd.svg    0.42 kB │ gzip:  0.24 kB
+dist/index.html                  3.36 kB │ gzip:  1.13 kB
+dist/assets/index-A5XJHBDz.css   7.48 kB │ gzip:  2.27 kB
+dist/assets/index-cBlQKEng.js   62.77 kB │ gzip: 23.34 kB
+
+✓ built in 126ms
+   Compiling tauri v2.13.0
+   Compiling hajimi-cli v0.1.0 (D:\Program_code\cloudflare_worker\HAJIMI-Drop\crates\hajimi-cli)
+   Compiling hajimi-desktop v0.1.0 (D:\Program_code\cloudflare_worker\HAJIMI-Drop\apps\desktop\src-tauri)
+    Finished `dev` profile [unoptimized + debuginfo] target(s) in 23.64s
+    Finished `dev` profile [unoptimized + debuginfo] target(s) in 0.93s
+    Checking hajimi-desktop v0.1.0 (D:\Program_code\cloudflare_worker\HAJIMI-Drop\apps\desktop\src-tauri)
+    Finished `dev` profile [unoptimized + debuginfo] target(s) in 1.37s
+    Checking hajimi-desktop v0.1.0 (D:\Program_code\cloudflare_worker\HAJIMI-Drop\apps\desktop\src-tauri)
+    Finished `dev` profile [unoptimized + debuginfo] target(s) in 1.18s
+   Compiling hajimi-ipc v0.1.0 (D:\Program_code\cloudflare_worker\HAJIMI-Drop\crates\hajimi-ipc)
+   Compiling hajimi-cli v0.1.0 (D:\Program_code\cloudflare_worker\HAJIMI-Drop\crates\hajimi-cli)
+   Compiling hajimi-platform v0.1.0 (D:\Program_code\cloudflare_worker\HAJIMI-Drop\crates\hajimi-platform)
+   Compiling hajimi-core v0.1.0 (D:\Program_code\cloudflare_worker\HAJIMI-Drop\crates\hajimi-core)
+    Finished `test` profile [unoptimized + debuginfo] target(s) in 20.23s
+     Running unittests src\main.rs (E:\hajimi-s4-stage04-target\debug\build\hajimi-cli/d0ed92b5354ac497\out\hajimi_drop-d0ed92b5354ac497.exe)
+
+running 0 tests
+
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+     Running tests\cli_tests.rs (E:\hajimi-s4-stage04-target\debug\build\hajimi-cli/e91506faa4b31472\out\cli_tests-e91506faa4b31472.exe)
+
+running 20 tests
+test default_preview_includes_observations_match_steps_and_no_writes_or_ipc ... ok
+test missing_target_parent_still_explains_the_unexecutable_plan ... ok
+test mixed_inputs_are_planned_together_and_intra_batch_conflict_blocks_apply ... ok
+test online_delegation_preserves_native_units_and_reports_each_outcome ... ok
+test offline_non_unicode_path_cannot_hit_replacement_character_file ... ok
+test locked_source_reports_engine_failure_and_committed_state ... ok
+test partial_match_is_reported_and_directory_is_never_implicitly_expanded ... ok
+test new_conflict_after_freeze_stops_even_a_skip_chain ... ok
+test uncertain_ledger_summary_is_not_reported_as_success_or_replayed ... ok
+test undo_rejects_another_profiles_run_in_the_shared_directory ... ok
+test locale_extensions_fall_back_and_invalid_profile_errors_identify_the_file ... ok
+test migration_keeps_disabled_profile_separate_from_warnings_and_never_overwrites ... ok
+test directory_rules_have_real_verified_targets_and_can_be_undone ... ok
+test offline_apply_writes_wal_and_undo_survives_restart_but_refuses_edits ... ok
+test reserved_history_files_cannot_be_outputs_even_before_db_exists ... ok
+test localized_help_and_ambiguous_flags_never_apply ... ok
+test check_compiles_rules_and_templates_before_any_run ... ok
+test desktop_success_denial_busy_and_unknown_never_execute_locally_or_retry ... ok
+test dangerous_rejected_and_conflicting_chains_cannot_be_approved_by_apply ... ok
+test saturated_pipe_does_not_fall_back ... ok
+
+test result: ok. 20 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 5.39s
+
+     Running unittests src\lib.rs (E:\hajimi-s4-stage04-target\debug\build\hajimi-core/ad57d3b2cfb313c2\out\hajimi_core-ad57d3b2cfb313c2.exe)
+
+running 1 test
+test matcher::metadata::tests::growing_stream_consumes_only_limit_plus_one_probe ... ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+     Running tests\archive_tests.rs (E:\hajimi-s4-stage04-target\debug\build\hajimi-core/22c0beecb4bf40f7\out\archive_tests-22c0beecb4bf40f7.exe)
+
+running 26 tests
+test owned_publish_rejects_unowned_or_incomplete_manifests ... ok
+test owned_publish_cannot_adopt_unowned_identity ... ok
+test owned_publish_requires_hashes_and_retains_ownership_on_failure ... ok
+test tar_requires_both_end_markers_even_with_valid_gzip_crc ... ok
+test exact_duplicate_entries_are_not_silently_lost ... ok
+test injected_ancestor_link_and_source_special_objects_are_rejected ... ok
+test zip_preallocation_uses_both_eocd_counts_and_rejects_zip64 ... ok
+test source_changes_and_source_nested_destination_are_rejected ... ok
+test zip_reparse_attributes_and_dual_headers_fail_closed ... ok
+test links_and_special_entries_are_rejected ... ok
+test cleanup_failure_and_unsupported_authority_are_visible ... ok
+test compression_rejects_valid_archive_of_wrong_format ... ok
+test duplicate_case_and_file_directory_conflicts_are_rejected ... ok
+test compression_verifies_temp_contents_before_publishing ... ok
+test empty_file_and_empty_directory_are_real_archives ... ok
+test extraction_cancel_and_foreign_temp_content_are_reported_not_deleted ... ok
+test compression_checks_decoded_content_not_only_crc_and_names ... ok
+test occupied_nonempty_targets_and_publish_races_preserve_user_data ... ok
+test every_format_rejects_untrusted_paths_without_publication ... ok
+test all_formats_file_directory_empty_unicode_roundtrip ... ok
+test truncated_and_damaged_archives_never_publish ... ok
+test full_locale_key_and_placeholder_sets_remain_equal ... ok
+test extraction_readback_and_publish_manifest_detect_tampering ... ok
+test every_cancellation_point_also_stops_extraction ... ok
+test cancellation_and_io_interruptions_preserve_source_and_clean_only_owned ... ok
+test entry_count_and_declared_size_bombs_fail_before_publication ... ok
+
+test result: ok. 26 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 10.15s
+
+     Running tests\evaluator_tests.rs (E:\hajimi-s4-stage04-target\debug\build\hajimi-core/12512eacca86d427\out\evaluator_tests-12512eacca86d427.exe)
+
+running 14 tests
+test continuation_matches_new_current_path_not_a_precomputed_original_queue ... ok
+test source_order_first_hit_stops_and_new_session_restarts ... ok
+test explicit_continue_reaches_later_rules_until_next_stopping_hit ... ok
+test every_enabled_rule_is_validated_before_matching_with_redacted_indexed_errors ... ok
+test disabled_invalid_conditions_are_not_compiled_and_indices_remain_original ... ok
+test empty_profiles_disabled_profiles_empty_modes_and_targets_preserve_identities ... ok
+test unavailable_metadata_is_never_inverted_into_a_hit ... ok
+test reasons_distinguish_all_none_and_only_actual_any_witness ... ok
+test emitted_reason_and_error_keys_have_exact_bilingual_parameters ... ok
+test text_limit_and_bad_exif_still_fail_closed_in_pipeline ... ok
+test configuration_and_failed_observations_require_explicit_refresh ... ok
+test successful_content_hash_and_exif_reasons_never_include_sensitive_values ... ok
+test repeated_rules_share_context_cache_and_new_context_refreshes_content ... ok
+test stopped_disabled_and_short_circuited_conditions_do_not_read_content ... ok
+
+test result: ok. 14 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.01s
+
+     Running tests\executor_tests.rs (E:\hajimi-s4-stage04-target\debug\build\hajimi-core/4da6e84830279292\out\executor_tests-4da6e84830279292.exe)
+
+running 2 tests
+test ordinary_file_conversion_retains_standard_io ... ok
+test pure_preview_cannot_authorize_execution ... ok
+
+test result: ok. 2 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+     Running tests\fs_ops_tests.rs (E:\hajimi-s4-stage04-target\debug\build\hajimi-core/c3163c57825ace19\out\fs_ops_tests-c3163c57825ace19.exe)
+
+running 37 tests
+test errors_and_bilingual_keys_have_identical_parameters ... ok
+test owned_directory_with_foreign_content_is_not_recursively_cleaned ... ok
+test aliased_destination_ancestor_is_rejected_by_identity ... ok
+test owned_guard_drop_removes_only_created_files_and_empty_dirs ... ok
+test owned_guard_never_adopts_existing_paths ... ok
+test owned_guard_retains_replaced_objects ... ok
+test directory_mid_copy_failure_cleans_owned_entries ... ok
+test cancellation_with_foreign_temp_content_preserves_it ... ok
+test cleanup_failure_is_reported_not_silently_discarded ... ok
+test same_and_nested_destination_fail_before_mutation ... ok
+test copied_tree_must_not_publish_foreign_content ... ok
+test parent_components_and_relative_paths_are_rejected ... ok
+test directory_partial_delete_failure_retains_committed_complete_copy ... ok
+test corrupted_copy_must_not_delete_source ... ok
+test directory_new_file_during_delete_is_retained_without_recursive_delete ... ok
+test serialized_errors_contain_only_stable_parameters ... ok
+test occupied_file_target_bytes_are_preserved ... ok
+test replaced_temp_directory_must_not_have_its_mtime_modified ... ok
+test temp_collision_must_not_be_adopted_or_retried_destructively ... ok
+test occupied_targets_are_never_overwritten_or_cleaned ... ok
+test forced_copy_tree_verifies_each_file_and_empty_dirs ... ok
+test copy_interruption_and_cancellation_clean_only_owned ... ok
+test failure_after_one_source_file_removed_keeps_complete_target ... ok
+test permission_failure_at_publish_preserves_source ... ok
+test atomic_rename_file_and_tree ... ok
+test cancellation_after_commit_preserves_both_copies ... ok
+test windows_junctions_in_source_and_destination_ancestors_fail_closed ... ok
+test source_new_directory_content_is_never_recursively_removed ... ok
+test edited_source_with_restored_size_and_mtime_is_not_deleted ... ok
+test committed_delete_failure_keeps_verified_target ... ok
+test forced_copy_file_roundtrip_preserves_real_mtime ... ok
+test source_replaced_with_equal_bytes_and_mtime_is_preserved ... ok
+test target_appearing_at_publish_is_protected ... ok
+test unsupported_authority_is_structured_and_never_deletes_source ... ok
+test source_file_changed_immediately_before_unlink_is_preserved ... ok
+test source_mutations_at_boundaries_preserve_source ... ok
+test target_changed_after_publish_cannot_trigger_source_delete ... ok
+
+test result: ok. 37 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.30s
+
+     Running tests\ledger_tests.rs (E:\hajimi-s4-stage04-target\debug\build\hajimi-core/4f97d7cc9298f26b\out\ledger_tests-4f97d7cc9298f26b.exe)
+
+running 18 tests
+test all_locale_keys_and_placeholder_sets_match_including_ledger_errors ... ok
+test failed_guard_or_foreign_key_rolls_back_record_without_losing_history ... ok
+test invalid_inputs_and_terminal_run_updates_do_not_change_prior_state ... ok
+test event_links_must_refer_to_prior_records_not_the_new_event_itself ... ok
+test invalid_database_and_corrupt_payload_are_errors_not_empty_history ... ok
+test wal_reader_snapshot_does_not_block_committing_writer ... ok
+test all_m1_actions_and_structured_parameters_survive_reopen_without_coercion ... ok
+test failed_record_can_retain_committed_target_and_missing_evidence_is_not_invented ... ok
+test review_fifo_pages_duplicate_and_resolution_preserve_audit ... ok
+test history_filters_literal_basename_rule_half_open_time_and_stable_pages ... ok
+test uncommitted_schema_and_event_transactions_recover_on_reopen ... ok
+test incomplete_v1_is_rejected_without_rebuilding_and_missing_parent_fails ... ok
+test real_file_reopen_retains_typed_actions_runs_guards_and_reviews ... ok
+test schema_rejects_future_and_unversioned_content_without_mutating_it ... ok
+test busy_timeout_waits_for_writer_while_independent_reader_still_reads ... ok
+test independent_threads_open_migrate_and_write_without_lost_events ... ok
+test initialization_lock_failure_is_bounded_and_retry_migrates_once ... ok
+test held_writer_exhausts_busy_timeout_without_losing_prior_history ... ok
+
+test result: ok. 18 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 1.78s
+
+     Running tests\legacy_import_tests.rs (E:\hajimi-s4-stage04-target\debug\build\hajimi-core/c1f84b380d3ad279\out\legacy_import_tests-c1f84b380d3ad279.exe)
+
+running 6 tests
+test conversion_warning_keeps_original_unknown_action_and_duplicate_case_is_rejected ... ok
+test special_legacy_rules_are_disabled_not_reinterpreted_as_and_or_plain_globs ... ok
+test dangerous_missing_unknown_fields_never_default_to_authorized_actions ... ok
+test synthetic_ini_keeps_single_actions_or_patterns_and_directory_mode ... ok
+test observed_numeric_wire_actions_and_profile_metadata_are_not_fake_associations ... ok
+test malformed_duplicate_oversized_or_encrypted_inputs_are_structurally_rejected ... ok
+
+test result: ok. 6 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.01s
+
+     Running tests\legacy_template_tests.rs (E:\hajimi-s4-stage04-target\debug\build\hajimi-core/053fe7192141963c\out\legacy_template_tests-053fe7192141963c.exe)
+
+running 13 tests
+test migrated_name_parts_handle_extensionless_dotfiles_and_multiple_dots ... ok
+test common_file_tags_preserve_stem_extension_and_parent_leaf_semantics ... ok
+test diagnostics_keep_input_order_and_utf8_byte_positions ... ok
+test documented_numeric_dates_map_all_supported_current_created_modified_fields ... ok
+test migrated_destination_uses_existing_template_context_and_safety_gate ... ok
+test literal_braces_never_activate_new_placeholders_even_inside_unknown_tokens ... ok
+test safe_date_separator_replacements_compose_without_changing_numeric_tokens ... ok
+test tags_are_ascii_case_insensitive_but_literals_are_unchanged ... ok
+test unknown_or_semantically_incompatible_tags_are_not_guessed ... ok
+test unsupported_modifiers_preserve_the_entire_token_instead_of_dropping_semantics ... ok
+test percent_boundaries_are_preserved_and_diagnosed_without_inventing_escape_rules ... ok
+test generated_unicode_brace_percent_boundaries_always_parse_as_new_templates ... ok
+test all_new_warning_keys_have_matching_bilingual_parameters ... ok
+
+test result: ok. 13 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+     Running tests\matcher_basic_tests.rs (E:\hajimi-s4-stage04-target\debug\build\hajimi-core/4b2075b4e9198e9a\out\matcher_basic_tests-4b2075b4e9198e9a.exe)
+
+running 17 tests
+test attributes_use_only_supplied_values ... ok
+test directory_conditions_match_itself_and_matchers_reuse_fresh_snapshots ... ok
+test empty_condition_modes_have_explicit_identities ... ok
+test path_glob_is_lexical_and_component_bounded ... ok
+test malformed_patterns_return_stable_messages_without_raw_input ... ok
+test modes_combine_known_conditions ... ok
+test target_kind_only_selects_the_current_candidate ... ok
+test extensions_use_the_last_dot_and_one_optional_configured_dot ... ok
+test size_comparisons_preserve_full_u64_domain ... ok
+test unknown_metadata_is_not_inverted_and_known_results_still_decide ... ok
+test unicode_folding_and_glob_literals_have_documented_limits ... ok
+test compile_validates_every_condition_in_order_before_matching ... ok
+test date_fields_and_all_comparisons_preserve_i64_domain ... ok
+test name_glob_matches_whole_unicode_leaf_with_explicit_case ... ok
+test matcher_errors_have_bilingual_keys_and_identical_parameter_sets ... ok
+test serialized_default_case_insensitivity_reaches_all_string_conditions ... ok
+test regex_searches_leaf_and_respects_unicode_case_defaults ... ok
+
+test result: ok. 17 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.01s
+
+     Running tests\matcher_metadata_tests.rs (E:\hajimi-s4-stage04-target\debug\build\hajimi-core/4fb7bf87e249c209\out\matcher_metadata_tests-4fb7bf87e249c209.exe)
+
+running 14 tests
+test invalid_hash_and_exif_are_structured_before_matching ... ok
+test metadata_errors_have_bilingual_keys_and_matching_placeholders ... ok
+test all_any_none_combine_unknown_metadata_safely ... ok
+test text_substrings_use_documented_unicode_lowercase ... ok
+test directories_and_target_mismatch_do_not_read_content ... ok
+test text_limit_checks_growth_after_context_creation ... ok
+test missing_hash_composition_and_lazy_text ... ok
+test jpeg_and_tiff_primary_ascii_exif_match_and_cache ... ok
+test unavailable_results_are_cached_independently ... ok
+test exif_numeric_endianness_primary_ifd_and_container_boundaries ... ok
+test basic_and_short_circuited_rules_leave_hash_and_exif_unread ... ok
+test sha256_known_vectors_cache_and_template_consumption ... ok
+test damaged_or_oversized_exif_is_unknown_even_for_none ... ok
+test text_is_whole_bounded_strict_utf8_and_cached ... ok
+
+test result: ok. 14 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.02s
+
+     Running tests\model_tests.rs (E:\hajimi-s4-stage04-target\debug\build\hajimi-core/6f1e8cc1e24b4663\out\model_tests-6f1e8cc1e24b4663.exe)
+
+running 17 tests
+test localized_message_roundtrip_retains_typed_parameters ... ok
+test absent_rule_options_are_safe_and_serialized_explicitly ... ok
+test duplicate_profile_versions_are_rejected_at_both_boundaries ... ok
+test enum_values_roundtrip_and_unknown_values_fail_closed ... ok
+test absent_action_options_default_to_non_destructive_policies ... ok
+test duplicate_action_fields_cannot_override_safety_options ... ok
+test invalid_profile_and_rule_fields_are_not_silently_ignored ... ok
+test malformed_known_actions_never_fall_back_to_unknown ... ok
+test incompatible_schema_versions_are_rejected ... ok
+test json_boundary_errors_are_structured_without_raw_serde_messages ... ok
+test constructor_only_produces_current_schema ... ok
+test unknown_action_is_losslessly_preserved_but_rejected_for_execution ... ok
+test enabled_rule_validation_checks_templates_and_keeps_disabled_opaque_actions ... ok
+test profile_roundtrip_preserves_all_m1_actions_and_explicit_options ... ok
+test missing_schema_version_is_rejected ... ok
+test condition_contract_covers_future_matcher_inputs_without_evaluation ... ok
+test both_builtin_locales_cover_emitted_keys_and_parameters ... ok
+
+test result: ok. 17 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+     Running tests\planner_tests.rs (E:\hajimi-s4-stage04-target\debug\build\hajimi-core/53d77c3b862201ad\out\planner_tests-53d77c3b862201ad.exe)
+
+running 22 tests
+test stopped_rule_keeps_unreached_actions_visible_instead_of_dropping_them ... ok
+test generated_archive_does_not_fake_known_content_and_extract_is_explicitly_refused ... ok
+test continued_rules_rematch_current_name_and_original_content_observations ... ok
+test future_hidden_state_is_unknown_after_rename_and_copy_created ... ok
+test delete_ends_candidate_and_source_order_is_independent_of_enumeration ... ok
+test explicit_counter_date_and_missing_hash_no_implicit_fallback ... ok
+test on_error_skip_records_rejection_and_continues_without_updating_current ... ok
+test optional_prior_chain_cannot_hide_an_existing_target_from_later_chains ... ok
+test namespace_order_and_conservative_case_identity_do_not_change_collision_results ... ok
+test all_existing_conflict_policies_are_explicit_and_stable ... ok
+test risk_deselects_whole_chain_even_if_risky_step_would_be_omitted ... ok
+test unknown_action_preflight_is_not_ignore_even_when_unreachable ... ok
+test copy_original_vs_created_and_skipped_copy_have_distinct_paths ... ok
+test same_plan_collisions_never_discard_an_earlier_action ... ok
+test unsafe_paths_aliases_directories_and_ancestor_collisions_fail_closed ... ok
+test unknown_content_at_virtual_target_cannot_turn_none_into_a_match ... ok
+test rename_copy_move_updates_each_current_path ... ok
+test virtual_copy_metadata_is_not_inherited_as_observed_target_attributes ... ok
+test untrusted_observations_and_excessive_plan_work_are_rejected ... ok
+test renamed_new_target_cannot_reuse_non_directory_parent_or_invalid_length ... ok
+test planning_is_read_only_even_if_virtual_target_has_other_bytes ... ok
+test emitted_messages_have_exact_bilingual_parameter_contracts ... ok
+
+test result: ok. 22 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+     Running tests\template_tests.rs (E:\hajimi-s4-stage04-target\debug\build\hajimi-core/72a8e4b024e416c5\out\template_tests-72a8e4b024e416c5.exe)
+
+running 14 tests
+test braces_escape_without_consuming_windows_separators_or_expanding_values ... ok
+test destination_preserves_trusted_absolute_relative_unc_and_directory_paths ... ok
+test dot_empty_reserved_and_trailing_dot_values_cannot_be_special_components ... ok
+test dates_accept_only_documented_tokens_and_safe_literals ... ok
+test empty_extension_cannot_erase_a_destination_component_or_change_its_root ... ok
+test interpolated_values_cannot_supply_drive_prefixes_even_with_trusted_colons ... ok
+test rename_never_accepts_trusted_path_structure_and_checks_composed_components ... ok
+test rejects_trusted_traversal_device_paths_drive_relative_and_illegal_components ... ok
+test rejects_unknown_nested_unclosed_and_unmatched_placeholders_with_byte_offsets ... ok
+test sanitizes_each_untrusted_string_as_one_component_with_localized_warnings ... ok
+test filename_parts_cover_extensionless_multidot_and_dotfiles ... ok
+test missing_metadata_is_on_demand_not_an_implicit_fallback ... ok
+test expands_all_explicit_values_and_dates_deterministically ... ok
+test all_template_messages_have_bilingual_keys_and_exact_structured_params ... ok
+
+test result: ok. 14 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+     Running tests\undo_tests.rs (E:\hajimi-s4-stage04-target\debug\build\hajimi-core/634fa59bec9e9221\out\undo_tests-634fa59bec9e9221.exe)
+
+running 5 tests
+test undo_keys_exist_in_both_locales_with_exact_parameter_sets ... ok
+test missing_record_returns_structured_localized_reason ... ok
+test public_history_records_cannot_authorize_undo_even_with_linked_success ... ok
+test incomplete_legacy_schema_is_rejected_without_partial_provenance_migration ... ok
+test migration_keeps_legacy_history_untrusted_and_reopening_is_idempotent ... ok
+
+test result: ok. 5 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.06s
+
+     Running tests\watch_engine_tests.rs (E:\hajimi-s4-stage04-target\debug\build\hajimi-core/35012e12b210cc87\out\watch_engine_tests-35012e12b210cc87.exe)
+
+running 5 tests
+test growing_file_waits_until_size_stabilizes ... ok
+test periodic_rescan_catches_missed_events_without_notify ... ok
+test router_ignore_debounce_and_lock_probe_work_together ... ok
+test undone_file_is_suppressed_until_content_changes ... ok
+test recursive_self_move_does_not_trigger_infinite_loop ... ok
+
+test result: ok. 5 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.28s
+
+     Running tests\watch_router_tests.rs (E:\hajimi-s4-stage04-target\debug\build\hajimi-core/bc2902acb93750f0\out\watch_router_tests-bc2902acb93750f0.exe)
+
+running 9 tests
+test builtin_ignore_rules_filter_temp_downloads_and_os_artifacts ... ok
+test nested_watch_folders_prefer_most_specific_regardless_of_order ... ok
+test non_recursive_folder_matches_only_direct_children ... ok
+test dropitignore_globs_comments_and_directory_rules_work ... ok
+test normalizes_separators_dot_segments_verbatim_prefix_and_windows_case ... ok
+test sibling_prefix_folders_do_not_collide ... ok
+test strict_editor_rejects_bad_globs_and_nul ... ok
+test omitted_recursive_setting_defaults_to_false_and_explicit_true_is_preserved ... ok
+test ignore_filter_loads_from_dir_or_falls_back_to_builtin ... ok
+
+test result: ok. 9 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.01s
+
+     Running tests\watch_scheduler_tests.rs (E:\hajimi-s4-stage04-target\debug\build\hajimi-core/d1787fca9a87c410\out\watch_scheduler_tests-d1787fca9a87c410.exe)
+
+running 19 tests
+test auto_queues_deceptive_executable_and_review_survives_restart ... ok
+test auto_executes_a_low_risk_plan_through_the_verified_executor ... ok
+test mismatched_ready_file_is_rejected_before_any_ledger_write ... ok
+test auto_cannot_publish_into_application_data ... ok
+test review_mode_always_queues_and_paused_has_zero_ledger_side_effects ... ok
+test review_commit_still_emits_an_event_if_run_finalization_fails ... ok
+test auto_queues_an_observed_plan_conflict ... ok
+test missing_hidden_observation_cannot_fall_through_to_a_move ... ok
+test auto_queues_verified_snapshot_rejection_without_executing ... ok
+test auto_date_template_uses_the_scheduler_clock ... ok
+test poll_output_is_scheduled_and_self_moves_are_suppressed ... ok
+test explicit_submission_uses_own_profile_and_suppresses_output_in_watched_folder ... ok
+test permanent_delete_and_unknown_script_actions_fail_closed_to_review ... ok
+test uncertain_run_summary_does_not_hide_a_stale_review_or_retry_the_chain ... ok
+test uncertain_execution_survives_queue_and_summary_failure ... ok
+test new_execution_conflict_with_on_error_skip_blocks_later_side_effects ... ok
+test mixed_batch_reports_each_error_and_keeps_events_on_both_sides ... ok
+test copy_then_late_conflict_cannot_reenter_after_restart ... ok
+test stale_with_skip_stops_auto_but_manual_execution_can_continue ... ok
+
+test result: ok. 19 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.11s
+
+     Running unittests src\main.rs (E:\hajimi-s4-stage04-target\debug\build\hajimi-desktop/2d30b8ec29cdb9f8\out\hajimi_desktop-2d30b8ec29cdb9f8.exe)
+
+running 60 tests
+test commands::tests::partial_scheduler_failure_keeps_notification_and_each_failure ... ok
+test commands::profiles::tests::publish_move_consumes_the_staged_name_in_one_operation ... ok
+test commands::profiles::tests::publish_new_keeps_existing_files_and_cleans_its_own_temps ... ok
+test commands::tests::nested_inputs_do_not_execute_twice ... ok
+test commands::tests::explicit_review_does_not_reenter_the_watcher ... ok
+test commands::tests::floating_always_preview_keeps_the_frozen_plan_and_does_not_mutate_sources ... ok
+test commands::tests::profiles_first_save_preserves_opaque_data_and_external_edit_wins ... ok
+test commands::tests::preview_same_id_profile_reload_cannot_authorize_a_frozen_plan ... ok
+test commands::tests::preview_execution_error_is_cached_as_uncertain_and_cannot_be_replayed ... ok
+test commands::tests::profiles_reject_missing_selections_duplicate_ids_and_unlisted_files ... ok
+test commands::tests::preview_reject_and_failed_refresh_retire_the_id ... ok
+test commands::tests::preview_refuses_changed_source_and_new_target_without_replanning ... ok
+test commands::tests::preview_uncertain_run_preserves_step_evidence_and_cannot_be_replayed ... ok
+test commands::tests::floating_approval_executes_once_and_returns_each_step_result ... ok
+test commands::tests::floating_high_risk_requires_an_explicit_second_approval ... ok
+test drop_window::tests::logical_window_size_scales_with_target_monitor_dpi ... ok
+test drop_window::tests::persisted_opacity_is_clamped_to_the_visible_range ... ok
+test drop_window::tests::invalid_bmp_content_is_rejected_before_persisting_settings ... ok
+test i18n::tests::all_builtin_keys_and_named_parameters_match ... ok
+test commands::tests::floating_low_risk_default_path_executes_via_the_shared_scheduler ... ok
+test drop_window::tests::settings_round_trip_through_an_atomic_local_file ... ok
+test commands::tests::profiles_unindexed_exports_and_replaced_slots_cannot_apply ... ok
+test i18n::tests::bad_packs_do_not_shadow_builtins_or_escape_the_directory ... ok
+test i18n::tests::missing_english_entry_uses_chinese_and_unknown_key_stays_visible ... ok
+test i18n::tests::locales_junction_is_ignored ... ok
+test commands::tests::mixed_inputs_preserve_order_and_durable_conflicts ... ok
+test commands::tests::explicit_directory_publish_suppresses_its_watched_children ... ok
+test i18n::tests::metadata_drives_discovery_and_duplicates_are_deterministic ... ok
+test lifecycle::tests::close_last_settings_keeps_services_but_explicit_exit_stops_them ... ok
+test lifecycle::tests::single_instance_is_exclusive_until_release ... ok
+test i18n::tests::profile_import_command_previews_warnings_and_disabled_conversion_without_writing ... ok
+test i18n::tests::preference_failure_preserves_previous_language_and_files ... ok
+test i18n::tests::commands_rescan_and_restore_the_selected_language ... ok
+test paths::tests::blocked_webview_directory_does_not_redirect_portable_state ... ok
+test paths::tests::explicit_portable_failure_never_falls_back ... ok
+test paths::tests::existing_data_wins_and_probe_never_overwrites ... ok
+test paths::tests::flag_creates_data_without_appdata ... ok
+test paths::tests::never_resolves_against_working_directory ... ok
+test paths::tests::denied_create_only_allows_implicit_fallback ... ok
+test paths::tests::data_junction_cannot_redirect_portable_writes ... ok
+test tray::menu_reflects_real_availability_and_state ... ok
+test paths::tests::marker_directory_and_data_file_do_not_enable_portable ... ok
+test commands::tests::preview_refresh_uses_original_order_and_never_applies_the_new_plan ... ok
+test paths::tests::writable_exe_directory_alone_does_not_select_portable ... ok
+test paths::tests::preserves_unpaired_utf16 ... ok
+test commands::tests::profiles_removed_slot_loses_pipe_trust_before_reload ... ok
+test commands::tests::trust_is_bound_to_local_path_id_and_snapshot ... ok
+test commands::tests::uncertain_commit_is_not_reported_as_success_or_replayed ... ok
+test commands::tests::panels_protect_risk_rule_source_and_durable_uncertainty ... ok
+test i18n::tests::profile_commands_import_confirm_export_switch_and_reopen ... ok
+test commands::tests::partial_copy_pending_never_replays_via_host_or_rescan ... ok
+test commands::tests::legacy_pending_copy_and_skipped_collision_preserve_receipts ... ok
+test commands::tests::profiles_create_edit_switch_restart_and_retire_approvals ... ok
+test commands::tests::review_recovery_distinguishes_unclaimed_from_unknown_and_keeps_ids_independent ... ok
+test i18n::tests::watch_review_history_commands_survive_settings_recreation ... ok
+test commands::tests::panels_history_filter_reverse_and_occupied_or_edited_refusal ... ok
+test commands::tests::panels_bind_pause_filter_restart_review_and_restore ... ok
+test drop_window::tests::concurrent_settings_updates_preserve_independent_fields ... ok
+test commands::tests::profiles_restart_routes_selected_drop_and_keeps_watch_and_pipe_bindings ... ok
+test commands::tests::watch_pause_lock_resume_and_shared_suppression ... ok
+
+test result: ok. 60 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 5.28s
+
+     Running unittests src\lib.rs (E:\hajimi-s4-stage04-target\debug\build\hajimi-ipc/9264e96b1a3b1eb4\out\hajimi_ipc-9264e96b1a3b1eb4.exe)
+
+running 1 test
+test windows_pipe::tests::live_pipe_grants_only_its_current_user_owner ... ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+     Running tests\ipc_tests.rs (E:\hajimi-s4-stage04-target\debug\build\hajimi-ipc/3c9d142b53ac883f\out\ipc_tests-3c9d142b53ac883f.exe)
+
+running 12 tests
+test both_directions_check_size_before_body_and_reject_truncation_and_garbage ... ok
+test little_endian_length_counts_utf8_bytes_and_consumes_one_frame ... ok
+test apply_requires_selection_and_absolute_inputs_and_never_accepts_client_authority ... ok
+test windows::missing_is_fast_and_only_local_names_are_valid ... ok
+test uncertain_item_is_distinct_from_failure ... ok
+test windows::simultaneous_clients_and_non_unicode_apply_reach_the_handler_intact ... ok
+test every_ipc_error_and_rejection_is_translated ... ok
+test windows::larger_than_pipe_buffers_round_trips_and_drop_releases_endpoint ... ok
+test exact_cap_is_accepted_and_oversize_is_never_sent ... ok
+test windows::busy_and_stalled_connections_cannot_trigger_fallback_or_block_shutdown ... ok
+test windows::malformed_and_idle_clients_do_not_dispatch_or_exhaust_instances ... ok
+test windows::timed_out_or_mismatched_apply_is_uncertain_and_sent_once ... ok
+
+test result: ok. 12 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.45s
+
+     Running unittests src\lib.rs (E:\hajimi-s4-stage04-target\debug\build\hajimi-platform/c156d6782f563f35\out\hajimi_platform-c156d6782f563f35.exe)
+
+running 2 tests
+test windows::tests::recycle_completion_requires_success_and_no_aborted_operations ... ok
+test windows::tests::windows_errors_are_classified_without_raw_diagnostics ... ok
+
+test result: ok. 2 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+     Running tests\executor_windows_tests.rs (E:\hajimi-s4-stage04-target\debug\build\hajimi-platform/d2c311caaa09fc73\out\executor_windows_tests-d2c311caaa09fc73.exe)
+
+running 19 tests
+test preview_ancestor_replaced_even_same_source_identity_is_stale ... ok
+test selection_stale_conflict_and_mutable_risk_cannot_authorize ... ok
+test cross_volume_move_uses_verified_copy_explicitly_not_arbitrary_rename_fallback ... ok
+test permanent_delete_requires_entire_chain_approval ... ok
+test planner_executor_native_move_ledger_pair ... ok
+test executor_regressions::executor_retains_cleanup_failure_paths ... ok
+test ledger_failure_before_and_after_os_stops_without_replay ... ok
+test executor_regressions::replacement_failed_cleanup_reports_owned_stage_without_touching_originals ... ok
+test verified_planner_accepts_directory_and_extract_not_handmade_plans ... ok
+test executor_regressions::replacement_rechecks_frozen_target_inside_publish_transaction ... ok
+test executor_regressions::replacement_rollback_refuses_foreign_target_and_reports_original_backup ... ok
+test executor_regressions::trash_failure_restores_default_delete_and_existing_target ... ok
+test executor_regressions::replacement_publish_failure_preserves_source_target_and_reports_cleanup ... ok
+test executor_regressions::delete_and_replacement_source_removal_faults_keep_source ... ok
+test middle_failure_on_error_preserves_success_and_copy_original_flow ... ok
+test executor_regressions::default_delete_recycles_complete_directory_not_a_local_quarantine ... ok
+test previewed_conflict_policies_execute_without_replanning ... ok
+test seven_actions_copy_path_flow_and_safe_delete_isolation ... ok
+test executor_regressions::replacement_supports_move_rename_compress_extract_and_directory ... ok
+
+test result: ok. 19 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 1.24s
+
+     Running tests\platform_tests.rs (E:\hajimi-s4-stage04-target\debug\build\hajimi-platform/ebba0bfe0bd8d029\out\platform_tests-ebba0bfe0bd8d029.exe)
+
+running 12 tests
+test autostart_defaults_to_disabled_and_sets_idempotently ... ok
+test trash_records_exact_paths_without_requiring_a_real_file ... ok
+test invalid_inputs_fail_structurally_without_mutation ... ok
+test services_are_object_safe_and_usable_by_an_executor ... ok
+test credential_failures_preserve_state_and_do_not_expose_values ... ok
+test credentials_roundtrip_binary_overwrite_and_delete_idempotently ... ok
+test lock_state_is_per_path_and_probe_failures_are_distinct ... ok
+test mock_instances_do_not_share_state_or_faults ... ok
+test autostart_failures_preserve_previous_state ... ok
+test trash_failure_is_persistent_and_recoverable_without_recording_success ... ok
+test all_errors_have_stable_keys_and_only_code_parameters ... ok
+test full_locale_catalogs_have_identical_keys_and_parameters ... ok
+
+test result: ok. 12 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.01s
+
+     Running tests\undo_windows_tests.rs (E:\hajimi-s4-stage04-target\debug\build\hajimi-platform/d504df19a5ff202d\out\undo_windows_tests-d504df19a5ff202d.exe)
+
+running 16 tests
+test forged_linked_outcome_and_status_only_records_do_not_authorize_mutation ... ok
+test forged_undo_completion_cannot_hide_incomplete_durable_claim ... ok
+test failed_undo_cleanup_reports_structured_retained_owned_path ... ok
+test execution_started_without_result_before_and_after_os_is_diagnostic_only ... ok
+test durable_undo_intent_failure_never_touches_os_and_can_be_safely_requested_later ... ok
+test extract_is_not_application_undoable_and_missing_complete_evidence_refuses ... ok
+test copy_undo_ignores_original_edits_and_rejects_race_at_delete ... ok
+test copy_move_undo_preserves_identity_lineage_for_reverse_chain ... ok
+test complete_directory_undo_restores_or_removes_only_verified_tree ... ok
+test occupied_source_and_edited_or_missing_target_never_mutate ... ok
+test move_rename_copy_survive_restart_and_undo_is_idempotent ... ok
+test replacement_undo_does_not_restore_disposed_old_target_or_overwrite_foreign_source ... ok
+test run_undo_reverses_chain_and_refuses_modified_directory_membership ... ok
+test undo_copy_delete_and_move_source_remove_failures_are_retained_after_reopen ... ok
+test undo_failure_is_durable_and_never_promises_application_restore_for_unsupported_actions ... ok
+test undo_os_success_but_result_or_suppression_failure_never_replays_after_restart ... ok
+
+test result: ok. 16 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 1.18s
+
+     Running tests\windows_fs_tests.rs (E:\hajimi-s4-stage04-target\debug\build\hajimi-platform/3af942bab170205e\out\windows_fs_tests-3af942bab170205e.exe)
+
+running 9 tests
+test leaf_short_alias_is_rejected ... ok
+test alias_stream_hardlink_and_bound_ancestor_rejections ... ok
+test junction_is_rejected_without_following_target ... ok
+test read_create_and_publish_reject_reparse_and_replaced_identity ... ok
+test native_identity_and_verified_directory_publish ... ok
+test publish_conflict_manifest_tamper_and_cleanup_keep_foreign_entries ... ok
+test native_copy_verified_then_conditional_source_removal ... ok
+test native_faults_never_delete_source_or_foreign_owned_objects ... ok
+test real_archive_three_formats_and_directory_copy ... ok
+
+test result: ok. 9 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.43s
+
+     Running tests\windows_platform_tests.rs (E:\hajimi-s4-stage04-target\debug\build\hajimi-platform/4e8f842b533e9c4b\out\windows_platform_tests-4e8f842b533e9c4b.exe)
+
+running 10 tests
+test autostart_configuration_rejects_invalid_and_overlong_commands ... ok
+test probe_errors_are_structured_and_missing_paths_are_not_created ... ok
+test credential_validation_errors_do_not_disclose_reference_or_payload ... ok
+test exclusive_probe_observes_contention_and_releases_without_mutation ... ok
+test autostart_is_exact_owned_command_and_cleans_on_unwind ... ok
+test autostart_refuses_foreign_values_without_overwriting_or_deleting ... ok
+test credentials_roundtrip_binary_empty_and_cleanup_even_on_unwind ... ok
+test recycle_works_from_mta_caller_without_changing_its_apartment ... ok
+test recycle_own_unicode_file_and_nonempty_directory ... ok
+test recycle_failure_preserves_locked_source_and_reports_missing_input ... ok
+
+test result: ok. 10 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 1.17s
+
+   Doc-tests hajimi_core
+
+running 0 tests
+
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+   Doc-tests hajimi_ipc
+
+running 0 tests
+
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+   Doc-tests hajimi_platform
+
+running 0 tests
+
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s

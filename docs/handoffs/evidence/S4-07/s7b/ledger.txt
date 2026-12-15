@@ -1,0 +1,23 @@
+E:\hajimi-s4-stage04-target\target\s404-ui05-s7b
+(1, 'zzz', '"completed"') (2, 'zzz', '"completed"') (3, 'docs', '"completed"') (4, 'docs', '"completed"') (5, 'docs', '"completed"') (6, 'docs', '"completed"') (7, 'zzz', '"completed"') (8, 'zzz', '"completed"') (9, 'zzz', '"completed"') (10, 'zzz', '"completed"') (11, 'docs', '"completed"') (12, 'docs', '"failed"')
+1 3 "approved" {'path': 'E:/hajimi-s4-stage04-target/target/s404-ui05-s7a/审阅 样本/A 甲.txt', 'size': 5, 'mtime_nanos': 1797266821872760000, 'is_
+2 4 "approved" {'path': 'E:/hajimi-s4-stage04-target/target/s404-ui05-s7a/审阅 样本/B 乙.txt', 'size': 6, 'mtime_nanos': 1797266821879811300, 'is_
+3 5 None {'path': 'E:/hajimi-s4-stage04-target/target/s404-ui05-s7a/审阅 样本/C.pdf.exe', 'size': 13, 'mtime_nanos': 1797266821880811200, '
+4 9 None {'path': 'E:/hajimi-s4-stage04-target/target/s404-ui05-s7b/自动 样本/alert.pdf.exe', 'size': 7, 'mtime_nanos': 1797274651715875400
+5 11 None {'path': 'E:/hajimi-s4-stage04-target/target/s404-ui05-s7a/审阅 样本/B 乙.txt', 'size': 14, 'mtime_nanos': 1797274951032333800, 'is
+1 1 execution started E:/hajimi-s4-stage04-target/target/s404-ui05-s7a/inbox/zzz-auto.txt
+2 1 execution succeeded E:/hajimi-s4-stage04-target/target/s404-ui05-s7a/inbox/zzz-auto.txt
+3 2 execution started E:/hajimi-s4-stage04-target/target/s404-ui05-s7a/inbox/zzz-folder
+4 2 execution succeeded E:/hajimi-s4-stage04-target/target/s404-ui05-s7a/inbox/zzz-folder
+5 6 execution started E:/hajimi-s4-stage04-target/target/s404-ui05-s7a/审阅 样本/docs-A 甲.txt
+6 6 execution succeeded E:/hajimi-s4-stage04-target/target/s404-ui05-s7a/审阅 样本/docs-A 甲.txt
+7 6 undo started E:/hajimi-s4-stage04-target/target/s404-ui05-s7a/审阅 样本/docs-A 甲.txt
+8 6 undo succeeded E:/hajimi-s4-stage04-target/target/s404-ui05-s7a/审阅 样本/docs-A 甲.txt
+9 7 execution started E:/hajimi-s4-stage04-target/target/s404-ui05-s7b/inbox/zzz-auto.txt
+10 7 execution succeeded E:/hajimi-s4-stage04-target/target/s404-ui05-s7b/inbox/zzz-auto.txt
+11 8 execution started E:/hajimi-s4-stage04-target/target/s404-ui05-s7b/inbox/zzz-folder
+12 8 execution succeeded E:/hajimi-s4-stage04-target/target/s404-ui05-s7b/inbox/zzz-folder
+13 10 execution started E:/hajimi-s4-stage04-target/target/s404-ui05-s7b/自动 样本/下级/zzz-alpha.txt
+14 10 execution succeeded E:/hajimi-s4-stage04-target/target/s404-ui05-s7b/自动 样本/下级/zzz-alpha.txt
+15 12 execution started E:/hajimi-s4-stage04-target/target/s404-ui05-s7a/审阅 样本/docs-B 乙.txt
+16 12 execution stale E:/hajimi-s4-stage04-target/target/s404-ui05-s7a/审阅 样本/docs-B 乙.txt

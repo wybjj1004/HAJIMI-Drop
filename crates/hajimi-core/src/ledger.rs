@@ -4,6 +4,8 @@ use rusqlite::{params, Connection, OpenFlags, OptionalExtension, TransactionBeha
 use serde::{de::DeserializeOwned, Deserialize, Serialize};
 use std::{path::Path, time::Duration};
 
+mod review;
+pub use review::ReviewAuthority;
 pub const LEDGER_SCHEMA_VERSION: i64 = 2;
 /// Per connection; callers receive Busy instead of unbounded retries.
 pub const BUSY_TIMEOUT: Duration = Duration::from_millis(1500);
@@ -128,7 +130,7 @@ pub struct AntiRetriggerDraft {
     pub expires_at_ms: i64,
 }
 /// Observed file fingerprint used to check whether an undone file's content has changed.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ContentFingerprint {
     pub size: u64,
     pub mtime_nanos: i128,
@@ -227,6 +229,7 @@ impl Ledger {
         // Fail closed on incomplete schema; do not silently CREATE IF NOT EXISTS.
         connection.prepare(SCHEMA_PREFLIGHT_V1)?;
         connection.prepare("SELECT e.record_id,e.source_manifest,c.execution_id,c.intent_id FROM engine_events e,undo_claims c LIMIT 0")?;
+        review::initialize(&mut connection)?;
         Ok(Self { connection })
     }
     pub fn start_run(&mut self, profile_id: &str, started_at_ms: i64) -> Result<i64> {
@@ -317,6 +320,7 @@ impl Ledger {
             params![record.run_id, filename, record.rule_id, record.recorded_at_ms, record.related_record_id, payload])?;
         let id = transaction.last_insert_rowid();
         if let Some(source) = engine_source {
+            review::record_receipts(&transaction, id, record, source)?;
             transaction.execute(
                 "INSERT INTO engine_events(record_id,source_manifest) VALUES(?1,?2)",
                 params![id, source.map(encode).transpose()?],
@@ -347,6 +351,9 @@ impl Ledger {
             )
             .optional()?;
         row.map(|s| s.map(|v| decode(&v)).transpose()).transpose()
+    }
+    pub fn undo_requested(&self, id: i64) -> Result<bool> {
+        Ok(self.undo_claim(id)?.is_some())
     }
     pub(crate) fn undo_claim(&self, id: i64) -> Result<Option<i64>> {
         Ok(self
@@ -479,11 +486,14 @@ impl Ledger {
         Ok(false)
     }
     pub fn enqueue_review(&mut self, item: &ReviewDraft) -> Result<i64> {
-        nonempty(&item.source.path)?;
-        nonempty(&item.reason.key)?;
-        self.connection.execute("INSERT INTO review_queue(run_id,chain_index,created_at_ms,payload) VALUES(?1,?2,?3,?4)",
-            params![item.run_id, item.chain_index, item.created_at_ms, encode(item)?])?;
-        Ok(self.connection.last_insert_rowid())
+        insert_review(&self.connection, item)
+    }
+    pub fn pending_review_count(&self) -> Result<u64> {
+        Ok(self.connection.query_row(
+            "SELECT count(*) FROM review_queue WHERE decision IS NULL",
+            [],
+            |row| row.get::<_, i64>(0).map(|n| n as u64),
+        )?)
     }
     /// FIFO pending queue, bounded just like history. Decisions retain rows for audit.
     pub fn pending_reviews(&self, limit: u32, offset: u64) -> Result<Vec<ReviewItem>> {
@@ -643,3 +653,18 @@ CREATE TABLE undo_claims (
  intent_id INTEGER NOT NULL UNIQUE REFERENCES action_records(id)
 );
 ";
+
+fn insert_review(db: &Connection, item: &ReviewDraft) -> Result<i64> {
+    nonempty(&item.source.path)?;
+    nonempty(&item.reason.key)?;
+    db.execute(
+        "INSERT INTO review_queue(run_id,chain_index,created_at_ms,payload) VALUES(?1,?2,?3,?4)",
+        params![
+            item.run_id,
+            item.chain_index,
+            item.created_at_ms,
+            encode(item)?
+        ],
+    )?;
+    Ok(db.last_insert_rowid())
+}

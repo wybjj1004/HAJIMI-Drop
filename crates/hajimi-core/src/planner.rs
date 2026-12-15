@@ -90,6 +90,57 @@ pub(crate) struct VerifiedPlan {
 }
 pub struct Planner;
 impl Planner {
+    /// Shared preflight for profile editors and CLI checks, without candidate IO.
+    pub fn validate_profile(profile: &Profile) -> Result<(), CoreError> {
+        use crate::{Template, TemplateContext, TemplateMode};
+        use std::path::Path;
+        // The planner validates enabled conditions, action support and profile-wide limits
+        // even without a candidate. Disabled imports stay inert until explicitly enabled.
+        let input = PlanInput {
+            profile: profile.clone(),
+            sources: vec![],
+            existing: vec![],
+        };
+        Self::build_plan(&input)?;
+        for rule in input.profile.rules.iter().filter(|r| r.enabled) {
+            for action in &rule.actions {
+                let (text, mode) = match action {
+                    ActionSpec::Rename { template, .. } => (template, TemplateMode::Rename),
+                    ActionSpec::Move { destination, .. }
+                    | ActionSpec::Copy { destination, .. }
+                    | ActionSpec::Compress { destination, .. }
+                    | ActionSpec::Extract { destination, .. } => {
+                        (destination, TemplateMode::Destination)
+                    }
+                    _ => continue,
+                };
+                // Validate static path structure even for rules that no input will match.
+                let sample = TemplateContext {
+                    filename: "sample.txt",
+                    parent: Some("folder"),
+                    date: Some(Default::default()),
+                    created: Some(Default::default()),
+                    modified: Some(Default::default()),
+                    counter: Some(1),
+                    hash: Some("abcdef"),
+                };
+                let path = Template::parse(text)?.expand(&sample, mode)?.value;
+                if mode == TemplateMode::Destination
+                    && (!Path::new(&path).is_absolute()
+                        || path.replace('\\', "/").contains("//")
+                        || path.ends_with(['/', '\\']))
+                {
+                    let mut message = LocalizedMessage::new("template.path_invalid");
+                    message
+                        .params
+                        .insert("reason".into(), "absolute_leaf_required".into());
+                    return Err(message.into());
+                }
+            }
+        }
+        Ok(())
+    }
+
     /// Discover destination leaves using the same directory/extraction semantics as
     /// build_verified. This intermediate plan has no seal and cannot authorize execution.
     pub fn discover_targets(input: &PlanInput) -> Result<ExecutionPlan, CoreError> {

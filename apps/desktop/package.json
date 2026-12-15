@@ -1,0 +1,21 @@
+{
+  "name": "hajimi-desktop",
+  "private": true,
+  "type": "module",
+  "packageManager": "pnpm@10.26.2",
+  "scripts": {
+    "dev": "vite",
+    "test": "node --test src/api/operations.test.ts src/i18n/i18n.test.ts src/api/dropPreview.test.ts src/api/profiles.test.ts src/views/ruleDrag.test.ts src/views/viewFormat.test.ts src/theme.test.ts",
+    "build": "tsc --noEmit && vite build",
+    "tauri": "tauri"
+  },
+  "dependencies": {
+    "@tauri-apps/api": "2.13.0"
+  },
+  "devDependencies": {
+    "@tauri-apps/cli": "2.13.1",
+    "@types/node": "24.12.0",
+    "typescript": "7.0.2",
+    "vite": "8.4.2"
+  }
+}

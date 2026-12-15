@@ -361,3 +361,23 @@ fn duplicate_action_fields_cannot_override_safety_options() {
         assert!(Profile::from_json(&input).is_err());
     }
 }
+
+#[test]
+fn enabled_rule_validation_checks_templates_and_keeps_disabled_opaque_actions() -> TestResult {
+    use hajimi_core::planner::Planner;
+    let mut input = profile_json();
+    input["rules"][0]["actions"] = json!([{"type":"rename","template":"{oops}"}]);
+    let profile = Profile::from_json(&input.to_string())?;
+    assert_eq!(
+        Planner::validate_profile(&profile)
+            .err()
+            .map(|e| e.message.key),
+        Some("template.placeholder_unknown".into())
+    );
+    input["rules"][0]["actions"] = json!([{"type":"move","destination":"relative"}]);
+    assert!(Planner::validate_profile(&Profile::from_json(&input.to_string())?).is_err());
+    input["rules"][0]["enabled"] = json!(false);
+    input["rules"][0]["actions"] = json!([{"type":"future","raw":[1,2]}]);
+    Planner::validate_profile(&Profile::from_json(&input.to_string())?)?;
+    Ok(())
+}

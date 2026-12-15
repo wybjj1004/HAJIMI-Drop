@@ -203,3 +203,12 @@ fn ignore_filter_loads_from_dir_or_falls_back_to_builtin() -> Result<(), Box<dyn
     fs::remove_dir_all(&dir)?;
     Ok(())
 }
+
+#[test]
+fn strict_editor_rejects_bad_globs_and_nul() {
+    for text in ["[", "abc\0def", "///"] {
+        assert!(IgnoreFilter::checked(text).is_err());
+    }
+    assert!(IgnoreFilter::checked("\u{feff}*.bak\n# comment")
+        .is_ok_and(|f| f.is_ignored(Path::new("x.bak"))));
+}

@@ -17,6 +17,13 @@ fn frame(body: &[u8]) -> Vec<u8> {
 }
 
 #[test]
+fn uncertain_item_is_distinct_from_failure() -> Result<(), Error> {
+    let bytes = frame(br#"{"type":"RunPaths","outcomes":["Failed","Uncertain"]}"#);
+    assert_eq!(Response::read_from(&bytes[..])?.encode()?, bytes);
+    Ok(())
+}
+
+#[test]
 fn little_endian_length_counts_utf8_bytes_and_consumes_one_frame() -> Result<(), Error> {
     let mut stream = Vec::new();
     let requests = [

@@ -1,0 +1,33 @@
+[package]
+name = "hajimi-desktop"
+version.workspace = true
+edition.workspace = true
+rust-version = "1.93"
+authors.workspace = true
+description.workspace = true
+publish = false
+
+[features]
+custom-protocol = ["tauri/custom-protocol"]
+lifecycle-probe = ["custom-protocol"]
+
+[build-dependencies]
+tauri-build = { version = "=2.8.0", features = [] }
+
+[dependencies]
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+tauri = { version = "=2.13.0", default-features = false, features = ["wry", "compression", "common-controls-v6"] }
+
+[dev-dependencies]
+rusqlite = { version = "=0.44.0", default-features = false, features = ["bundled"] }
+tauri = { version = "=2.13.0", default-features = false, features = ["test"] }
+
+[target.'cfg(windows)'.dependencies]
+hajimi-core = { path = "../../../crates/hajimi-core" }
+hajimi-platform = { path = "../../../crates/hajimi-platform" }
+hajimi-ipc = { path = "../../../crates/hajimi-ipc" }
+windows-sys = { version = "=0.61.2", features = ["Win32_Storage_FileSystem", "Win32_UI_WindowsAndMessaging", "Win32_UI_Shell", "Win32_Graphics_Gdi", "Win32_System_LibraryLoader", "Win32_System_Threading", "Win32_System_Memory", "Win32_Security", "Win32_UI_HiDpi"] }
+
+[lints]
+workspace = true

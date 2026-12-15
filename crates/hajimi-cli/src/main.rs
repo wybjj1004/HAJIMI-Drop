@@ -5,11 +5,7 @@ mod output;
 mod run;
 
 use args::Command;
-use hajimi_core::{
-    import_legacy_dropit_ini,
-    planner::{PlanInput, Planner},
-    ActionSpec, LocalizedMessage, Profile, Template, TemplateContext, TemplateMode,
-};
+use hajimi_core::{import_legacy_dropit_ini, planner::Planner, LocalizedMessage, Profile};
 use output::Catalog;
 use serde_json::json;
 use std::{
@@ -133,49 +129,6 @@ fn load_profile(config: &Path) -> Result<Profile> {
             return Err(Failure::invalid("cli.invalid_rule"));
         }
     }
-    // The planner validates enabled conditions, action support and profile-wide limits
-    // even without a candidate. Disabled imports stay inert until explicitly enabled.
-    let input = PlanInput {
-        profile,
-        sources: vec![],
-        existing: vec![],
-    };
-    Planner::build_plan(&input)?;
-    for rule in input.profile.rules.iter().filter(|r| r.enabled) {
-        for action in &rule.actions {
-            let (text, mode) = match action {
-                ActionSpec::Rename { template, .. } => (template, TemplateMode::Rename),
-                ActionSpec::Move { destination, .. }
-                | ActionSpec::Copy { destination, .. }
-                | ActionSpec::Compress { destination, .. }
-                | ActionSpec::Extract { destination, .. } => {
-                    (destination, TemplateMode::Destination)
-                }
-                _ => continue,
-            };
-            // Validate static path structure even for rules that no input will match.
-            let sample = TemplateContext {
-                filename: "sample.txt",
-                parent: Some("folder"),
-                date: Some(Default::default()),
-                created: Some(Default::default()),
-                modified: Some(Default::default()),
-                counter: Some(1),
-                hash: Some("abcdef"),
-            };
-            let path = Template::parse(text)?.expand(&sample, mode)?.value;
-            if mode == TemplateMode::Destination
-                && (!Path::new(&path).is_absolute()
-                    || path.replace('\\', "/").contains("//")
-                    || path.ends_with(['/', '\\']))
-            {
-                let mut message = LocalizedMessage::new("template.path_invalid");
-                message
-                    .params
-                    .insert("reason".into(), "absolute_leaf_required".into());
-                return Err(Failure(2, message));
-            }
-        }
-    }
-    Ok(input.profile)
+    Planner::validate_profile(&profile)?;
+    Ok(profile)
 }

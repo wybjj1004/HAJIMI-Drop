@@ -1,0 +1,638 @@
+use crate::{
+    commands::{
+        profiles::{ProfileMenuSnapshot, ProfileState},
+        Host, Notices,
+    },
+    i18n::Language,
+    paths::DataPaths,
+    tray,
+};
+use hajimi_core::{CoreError, LocalizedMessage};
+use hajimi_ipc::{
+    windows_pipe::{Pipe, Server},
+    Rejection, Request, Response,
+};
+use std::{
+    io,
+    os::windows::io::{FromRawHandle, OwnedHandle},
+    sync::{
+        atomic::{AtomicBool, Ordering},
+        Arc, Mutex, Weak,
+    },
+    thread,
+    time::Duration,
+};
+use tauri::{AppHandle, Emitter, Manager, RunEvent, WebviewUrl, WebviewWindowBuilder, WindowEvent};
+
+#[allow(unsafe_code)]
+pub fn instance(name: &str) -> io::Result<Option<OwnedHandle>> {
+    use windows_sys::Win32::{
+        Foundation::{GetLastError, ERROR_ALREADY_EXISTS},
+        System::Threading::CreateMutexW,
+    };
+    let name: Vec<_> = format!("Local\\{name}").encode_utf16().chain([0]).collect();
+    // SAFETY: the name is terminated and live. Every successful open transfers one handle.
+    unsafe {
+        let handle = CreateMutexW(std::ptr::null(), 0, name.as_ptr());
+        if handle.is_null() {
+            return Err(io::Error::last_os_error());
+        }
+        let exists = GetLastError() == ERROR_ALREADY_EXISTS;
+        let handle = OwnedHandle::from_raw_handle(handle);
+        Ok((!exists).then_some(handle))
+    }
+}
+
+pub fn open_settings(app: &AppHandle) -> tauri::Result<()> {
+    if let Some(window) = app.get_webview_window("settings") {
+        return window.set_focus();
+    }
+    let webview = app.state::<DataPaths>().webview.clone();
+    if crate::paths::entry(&webview)?.is_some_and(|m| !m.is_dir()) {
+        return Err(io::Error::from(io::ErrorKind::NotADirectory).into());
+    }
+    WebviewWindowBuilder::new(app, "settings", WebviewUrl::default())
+        .title(app.state::<Language>().current().title())
+        .inner_size(980.0, 680.0)
+        .min_inner_size(720.0, 520.0)
+        .center()
+        .data_directory(webview)
+        .disable_drag_drop_handler()
+        .build()?;
+    Ok(())
+}
+
+pub(crate) fn parse_window_theme(theme: &str) -> Option<tauri::Theme> {
+    match theme {
+        "dark" => Some(tauri::Theme::Dark),
+        "light" => Some(tauri::Theme::Light),
+        _ => None,
+    }
+}
+
+#[tauri::command]
+pub fn set_window_theme<R: tauri::Runtime>(
+    window: tauri::WebviewWindow<R>,
+    theme: String,
+) -> Result<(), String> {
+    window
+        .set_theme(parse_window_theme(&theme))
+        .map_err(|err| err.to_string())
+}
+
+fn keep_running(code: Option<i32>) -> bool {
+    code.is_none()
+}
+
+#[derive(Default)]
+pub struct Watches {
+    pub paused: AtomicBool,
+    pub toggle: AtomicBool,
+}
+
+struct Services {
+    server: Server,
+    stop: Arc<AtomicBool>,
+    worker: thread::JoinHandle<()>,
+}
+
+/// Rust callers share one scheduler. The weak reference cannot keep watches or SQLite
+/// alive after shutdown. Never expose Request as a webview command.
+pub struct DesktopHost(Weak<Mutex<Host>>);
+impl DesktopHost {
+    pub fn from_shared(host: &Arc<Mutex<Host>>) -> Self {
+        Self(Arc::downgrade(host))
+    }
+
+    pub fn drop_paths(&self, app: &AppHandle, paths: Vec<std::path::PathBuf>) -> bool {
+        #[cfg(feature = "lifecycle-probe")]
+        let path_count = paths.len();
+        let Some(shared) = self.0.upgrade() else {
+            return false;
+        };
+        let Ok(mut host) = shared.try_lock() else {
+            notify(
+                app,
+                Notices {
+                    failures: 1,
+                    ..Default::default()
+                },
+            );
+            return false;
+        };
+        let mut notes = Notices::default();
+        let settings =
+            crate::drop_window::load_settings(&app.state::<DataPaths>().root.join("floating.json"));
+        let preview = match settings {
+            Ok(settings) => host.drop_paths(paths, settings.always_preview, &mut notes),
+            Err(_) => {
+                notes.failures += 1;
+                None
+            }
+        };
+        let is_preview = preview.is_some();
+        #[cfg(feature = "lifecycle-probe")]
+        let pending_count = host.pending_previews().len();
+        drop(host);
+        if let Some(preview) = preview {
+            let handle = app.clone();
+            let _ = app.run_on_main_thread(move || {
+                if open_settings(&handle).is_err() {
+                    notify(
+                        &handle,
+                        Notices {
+                            failures: 1,
+                            ..Default::default()
+                        },
+                    );
+                    return;
+                }
+                #[cfg(feature = "lifecycle-probe")]
+                crate::probe::record(
+                    &handle,
+                    &format!("preview_window_open id={} label=settings", preview.id),
+                );
+                // The persistent pending query is authoritative if this event beats the
+                // newly created WebView's listener. The frontend also subscribes before querying.
+                let _ = handle.emit("drop-preview", preview);
+            });
+        }
+        #[cfg(feature = "lifecycle-probe")]
+        crate::probe::record(
+            app,
+            &format!("native_drop paths={path_count} preview={is_preview}"),
+        );
+        #[cfg(feature = "lifecycle-probe")]
+        crate::probe::record(app, &format!("pending_previews count={pending_count}"));
+        notify(app, notes);
+        is_preview
+    }
+
+    pub fn dispatch(&self, app: &AppHandle, request: Request) -> Response {
+        let Some(shared) = self.0.upgrade() else {
+            return Response::Rejected {
+                reason: Rejection::Denied,
+            };
+        };
+        // Never leave a timed-out caller queued behind another filesystem operation.
+        let Ok(mut host) = shared.try_lock() else {
+            return Response::Rejected {
+                reason: Rejection::Busy,
+            };
+        };
+        let mut notes = Notices::default();
+        let response = host.request(request, &mut notes);
+        drop(host);
+        #[cfg(feature = "lifecycle-probe")]
+        crate::probe::record(app, &format!("reply {response:?}"));
+        notify(app, notes);
+        response
+    }
+}
+
+#[tauri::command]
+pub fn get_pending_drop_previews(
+    host: tauri::State<'_, DesktopHost>,
+) -> Vec<crate::commands::DropPreview> {
+    let Some(shared) = host.0.upgrade() else {
+        return Vec::new();
+    };
+    // A read on WebView startup must not lose pending plans to a concurrent watch tick.
+    let Ok(host) = shared.lock() else {
+        return Vec::new();
+    };
+    host.pending_previews()
+}
+
+#[tauri::command]
+pub fn refresh_drop_preview(
+    host: tauri::State<'_, DesktopHost>,
+    id: String,
+) -> Result<crate::commands::DropPreview, String> {
+    let shared = host.0.upgrade().ok_or("drop.preview_unavailable")?;
+    let mut host = shared.try_lock().map_err(|_| "ipc.busy")?;
+    host.refresh_pending_drop(&id).map_err(str::to_owned)
+}
+
+#[tauri::command]
+pub fn get_drop_execution_result(
+    host: tauri::State<'_, DesktopHost>,
+    id: String,
+) -> Option<crate::commands::DropExecutionResult> {
+    let shared = host.0.upgrade()?;
+    let host = shared.lock().ok()?;
+    host.drop_execution_result(&id)
+}
+
+#[tauri::command]
+pub fn get_recent_drop_execution_results(
+    host: tauri::State<'_, DesktopHost>,
+) -> Vec<crate::commands::DropExecutionResult> {
+    let Some(shared) = host.0.upgrade() else {
+        return Vec::new();
+    };
+    let Ok(host) = shared.lock() else {
+        return Vec::new();
+    };
+    host.recent_drop_results()
+}
+
+#[tauri::command]
+pub fn approve_drop_preview(
+    host: tauri::State<'_, DesktopHost>,
+    id: String,
+    selected_ids: Vec<usize>,
+    approved_high_risk_ids: Vec<usize>,
+) -> Result<crate::commands::DropExecutionResult, String> {
+    let shared = host.0.upgrade().ok_or("drop.preview_unavailable")?;
+    let mut host = shared.try_lock().map_err(|_| "ipc.busy")?;
+    let mut notes = Notices::default();
+    host.approve_pending_drop(&id, selected_ids, approved_high_risk_ids, &mut notes)
+        .map_err(str::to_owned)
+}
+
+#[tauri::command]
+pub fn reject_drop_preview(host: tauri::State<'_, DesktopHost>, id: String) -> Result<(), String> {
+    let shared = host.0.upgrade().ok_or("drop.preview_unavailable")?;
+    let mut host = shared.try_lock().map_err(|_| "ipc.busy")?;
+    host.reject_pending_drop(&id).map_err(str::to_owned)
+}
+
+impl DesktopHost {
+    pub fn profile_menu_snapshot(&self) -> Option<ProfileMenuSnapshot> {
+        let shared = self.0.upgrade()?;
+        // Never block the Win32 window procedure behind disk IO or watch ticks.
+        let host = shared.try_lock().ok()?;
+        Some(host.profile_menu_snapshot())
+    }
+
+    pub fn switch_profile(&self, id: &str) -> Result<ProfileState, LocalizedMessage> {
+        self.with_host(|h| h.switch_profile(id))
+    }
+
+    fn with_host<T>(
+        &self,
+        op: impl FnOnce(&mut Host) -> Result<T, CoreError>,
+    ) -> Result<T, LocalizedMessage> {
+        let shared = self
+            .0
+            .upgrade()
+            .ok_or_else(|| LocalizedMessage::new("ipc.server_unavailable"))?;
+        let mut host = shared
+            .lock()
+            .map_err(|_| LocalizedMessage::new("ipc.busy"))?;
+        op(&mut host).map_err(|e| e.message)
+    }
+}
+
+#[tauri::command(async)]
+pub fn get_profiles(host: tauri::State<'_, DesktopHost>) -> Result<ProfileState, LocalizedMessage> {
+    host.with_host(Host::editor_state)
+}
+
+#[tauri::command(async)]
+pub fn save_profile(
+    host: tauri::State<'_, DesktopHost>,
+    json: String,
+    create: bool,
+    expected: Option<String>,
+) -> Result<ProfileState, LocalizedMessage> {
+    host.with_host(|h| h.save_profile(&json, create, expected.as_deref()))
+}
+
+#[tauri::command(async)]
+pub fn select_profile(
+    host: tauri::State<'_, DesktopHost>,
+    id: String,
+    expected: Option<String>,
+) -> Result<ProfileState, LocalizedMessage> {
+    host.with_host(|h| h.select_profile(&id, expected.as_deref()))
+}
+
+#[tauri::command(async)]
+pub fn export_profile(
+    host: tauri::State<'_, DesktopHost>,
+    expected: Option<String>,
+) -> Result<std::path::PathBuf, LocalizedMessage> {
+    host.with_host(|h| h.export_profile(expected.as_deref()))
+}
+
+impl Services {
+    fn start(app: &AppHandle, pipe: Pipe) -> Result<Self, Box<dyn std::error::Error>> {
+        let host = Arc::new(Mutex::new(Host::open(
+            app.state::<DataPaths>().inner().clone(),
+        )?));
+        app.manage(DesktopHost::from_shared(&host));
+        let handle = app.clone();
+        let server = pipe.serve(Duration::from_secs(5), move |request| {
+            handle.state::<DesktopHost>().dispatch(&handle, request)
+        })?;
+        let stop = Arc::new(AtomicBool::new(false));
+        let done = stop.clone();
+        let handle = app.clone();
+        let worker = thread::Builder::new().name("watch".into()).spawn(move || {
+            let watches = handle.state::<Watches>();
+            while !done.load(Ordering::Acquire) {
+                let mut notes = Notices::default();
+                if let Ok(mut host) = host.try_lock() {
+                    let paused = watches.paused.load(Ordering::Acquire)
+                        ^ watches.toggle.swap(false, Ordering::AcqRel);
+                    host.tick(paused, &mut notes);
+                    watches.paused.store(host.paused(), Ordering::Release);
+                }
+                notify(&handle, notes);
+                thread::park_timeout(Duration::from_millis(150));
+            }
+        })?;
+        Ok(Self {
+            server,
+            stop,
+            worker,
+        })
+    }
+    fn shutdown(self) -> bool {
+        self.stop.store(true, Ordering::Release);
+        self.worker.thread().unpark();
+        let server = self.server.shutdown();
+        self.worker.join().is_ok() && server.is_ok()
+    }
+}
+fn notify(app: &AppHandle, notes: Notices) {
+    if notes.reviews == 0 && notes.failures == 0 {
+        return;
+    }
+    let handle = app.clone();
+    let _ = app.run_on_main_thread(move || tray::notify(&handle, notes));
+}
+
+pub fn run(paths: DataPaths, pipe: Pipe) -> Result<(), Box<dyn std::error::Error>> {
+    let app = crate::register(tauri::Builder::default(), paths)
+        .manage(Watches::default())
+        .build(tauri::generate_context!())?;
+    let mut services = Some(Services::start(app.handle(), pipe)?);
+    let mut tray = None;
+    let mut floating_installed = false;
+    let result = app.run_return(move |handle, event| match event {
+        RunEvent::Ready => {
+            if let Err(err) = crate::drop_window::install(handle) {
+                eprintln!("{err}");
+                handle.exit(1);
+                return;
+            }
+            floating_installed = true;
+            handle.manage(tray::FloatingTarget {
+                visible: crate::drop_window::FloatingTarget::visible,
+                toggle: crate::drop_window::FloatingTarget::toggle,
+            });
+            match tray::Tray::install(handle) {
+                Ok(icon) => {
+                    tray = Some(icon);
+                    #[cfg(feature = "lifecycle-probe")]
+                    crate::probe::start(handle);
+                }
+                Err(err) => {
+                    eprintln!("{err}");
+                    handle.exit(1);
+                }
+            }
+        }
+        #[cfg(feature = "lifecycle-probe")]
+        RunEvent::WindowEvent {
+            label,
+            event: WindowEvent::Destroyed,
+            ..
+        } if label == "settings" => {
+            crate::probe::record(handle, "destroyed");
+            if let Some(geometry) = crate::drop_window::probe_geometry() {
+                crate::probe::record(
+                    handle,
+                    &format!("settings_closed floating_visible={}", geometry.visible),
+                );
+            }
+        }
+        RunEvent::WindowEvent {
+            label,
+            event: WindowEvent::Resized(size),
+            ..
+        } if label == "settings" => {
+            // X uses Tauri's default destruction. Minimize must release the browser too.
+            if let Some(window) = handle.get_webview_window(&label) {
+                if (size.width == 0 && size.height == 0) || window.is_minimized().unwrap_or(false) {
+                    if let Err(err) = window.destroy() {
+                        eprintln!("{err}");
+                    }
+                }
+            }
+        }
+        RunEvent::ExitRequested { code, api, .. } if keep_running(code) => api.prevent_exit(),
+        RunEvent::Exit => {
+            let stopped = services.take().is_none_or(Services::shutdown);
+            let removed = tray.take().is_none_or(tray::Tray::remove);
+            if floating_installed {
+                crate::drop_window::shutdown();
+                floating_installed = false;
+            }
+            #[cfg(feature = "lifecycle-probe")]
+            crate::probe::record(handle, &format!("shutdown {stopped} {removed}"));
+            if !stopped || !removed {
+                eprintln!("tray.shutdown_failed");
+            }
+        }
+        _ => {}
+    });
+    if result != 0 {
+        return Err(io::Error::other("tray.start_failed").into());
+    }
+    Ok(())
+}
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn single_instance_is_exclusive_until_release() -> std::io::Result<()> {
+        let name = format!("s403-{}", std::process::id());
+        let guard = instance(&name)?;
+        assert!(guard.is_some());
+        assert!(instance(&name)?.is_none());
+        drop(guard);
+        assert!(instance(&name)?.is_some());
+        Ok(())
+    }
+    #[test]
+    fn close_last_settings_keeps_services_but_explicit_exit_stops_them() {
+        assert!(keep_running(None));
+        assert!(!keep_running(Some(0)));
+        assert!(!keep_running(Some(1)));
+    }
+    #[test]
+    fn parse_window_theme_maps_known_modes_and_falls_back_to_system() {
+        assert_eq!(parse_window_theme("dark"), Some(tauri::Theme::Dark));
+        assert_eq!(parse_window_theme("light"), Some(tauri::Theme::Light));
+        assert_eq!(parse_window_theme("system"), None);
+        assert_eq!(parse_window_theme(""), None);
+        assert_eq!(parse_window_theme("invalid"), None);
+        assert_eq!(parse_window_theme("DARK"), None);
+    }
+    #[test]
+    fn desktop_host_snapshots_and_switches_profiles_persisting_selection(
+    ) -> Result<(), Box<dyn std::error::Error>> {
+        use crate::paths::Mode;
+        use std::fs;
+        let root = std::env::current_exe()?.with_file_name(format!(
+            "s410-switch-{}-{:?}",
+            std::process::id(),
+            std::thread::current().id()
+        ));
+        fs::create_dir(&root)?;
+        let result = (|| -> Result<(), Box<dyn std::error::Error>> {
+            let paths = DataPaths {
+                mode: Mode::Portable,
+                locales: root.join("locales"),
+                history: root.join("history.sqlite"),
+                profile: root.join("profile.json"),
+                webview: root.join("webview"),
+                root: root.clone(),
+            };
+            let shared = Arc::new(Mutex::new(Host::open(paths.clone())?));
+            let desktop = DesktopHost::from_shared(&shared);
+            assert_eq!(desktop.profile_menu_snapshot(), Some((vec![], None)));
+            let first = shared
+                .lock()
+                .map_err(|_| io::Error::other("host lock poisoned"))?
+                .save_profile(
+                    r#"{"schema_version":1,"id":"docs","name":"Documents"}"#,
+                    true,
+                    None,
+                )?;
+            let first_json = serde_json::to_value(&first)?["json"]
+                .as_str()
+                .ok_or("first json")?
+                .to_owned();
+            let _ = shared
+                .lock()
+                .map_err(|_| io::Error::other("host lock poisoned"))?
+                .save_profile(
+                    r#"{"schema_version":1,"id":"photos","name":"Photos"}"#,
+                    true,
+                    Some(&first_json),
+                )?;
+            assert_eq!(
+                desktop.profile_menu_snapshot(),
+                Some((
+                    vec![
+                        ("docs".into(), "Documents".into()),
+                        ("photos".into(), "Photos".into()),
+                    ],
+                    Some("photos".into()),
+                ))
+            );
+            {
+                let _busy = shared
+                    .lock()
+                    .map_err(|_| io::Error::other("host lock poisoned"))?;
+                assert_eq!(desktop.profile_menu_snapshot(), None);
+            }
+            desktop
+                .switch_profile("docs")
+                .map_err(|m| io::Error::other(m.key))?;
+            assert_eq!(
+                desktop.profile_menu_snapshot(),
+                Some((
+                    vec![
+                        ("docs".into(), "Documents".into()),
+                        ("photos".into(), "Photos".into()),
+                    ],
+                    Some("docs".into()),
+                ))
+            );
+            assert!(desktop.switch_profile("missing").is_err());
+            drop(shared);
+            assert_eq!(desktop.profile_menu_snapshot(), None);
+            let reopened = Host::open(paths)?;
+            assert_eq!(reopened.profile_menu_snapshot().1.as_deref(), Some("docs"));
+            Ok(())
+        })();
+        let _ = fs::remove_dir_all(&root);
+        result
+    }
+}
+
+use crate::commands::{operations::*, DropExecutionResult, DropPreview};
+use hajimi_core::watcher::WatchFolder;
+#[tauri::command(async)]
+pub fn get_watches(host: tauri::State<'_, DesktopHost>) -> Result<WatchState, LocalizedMessage> {
+    host.with_host(|h| h.watches())
+}
+#[tauri::command(async)]
+pub fn save_watches(
+    host: tauri::State<'_, DesktopHost>,
+    expected: Vec<WatchFolder>,
+    folders: Vec<WatchFolder>,
+) -> Result<WatchState, LocalizedMessage> {
+    host.with_host(|h| h.save_watches(expected, folders))
+}
+#[tauri::command(async)]
+pub fn read_ignore(
+    host: tauri::State<'_, DesktopHost>,
+    folder: WatchFolder,
+) -> Result<Option<String>, LocalizedMessage> {
+    host.with_host(|h| h.read_ignore(&folder))
+}
+#[tauri::command(async)]
+pub fn save_ignore(
+    host: tauri::State<'_, DesktopHost>,
+    folder: WatchFolder,
+    before: Option<String>,
+    text: String,
+) -> Result<WatchState, LocalizedMessage> {
+    host.with_host(|h| h.save_ignore(&folder, before.as_deref(), &text))
+}
+#[tauri::command(async)]
+pub fn get_reviews(
+    host: tauri::State<'_, DesktopHost>,
+    offset: u64,
+) -> Result<Vec<QueueRow>, LocalizedMessage> {
+    host.with_host(|h| h.reviews(offset))
+}
+#[tauri::command(async)]
+pub fn inspect_review(
+    host: tauri::State<'_, DesktopHost>,
+    id: i64,
+) -> Result<DropPreview, LocalizedMessage> {
+    host.with_host(|h| h.inspect_review(id))
+}
+#[tauri::command(async)]
+pub fn approve_review(
+    host: tauri::State<'_, DesktopHost>,
+    id: i64,
+    token: String,
+    high_risk: bool,
+) -> Result<DropExecutionResult, LocalizedMessage> {
+    host.with_host(|h| h.approve_review(id, &token, high_risk))
+}
+#[tauri::command(async)]
+pub fn reject_review(host: tauri::State<'_, DesktopHost>, id: i64) -> Result<(), LocalizedMessage> {
+    host.with_host(|h| h.reject_review(id))
+}
+#[tauri::command(async)]
+pub fn review_result(
+    host: tauri::State<'_, DesktopHost>,
+    id: i64,
+) -> Result<Decision, LocalizedMessage> {
+    host.with_host(|h| h.decision(id))
+}
+#[tauri::command(async)]
+pub fn get_history(
+    host: tauri::State<'_, DesktopHost>,
+    filter: Filter,
+) -> Result<Vec<Row>, LocalizedMessage> {
+    host.with_host(|h| h.history(filter))
+}
+#[tauri::command(async)]
+pub fn undo_history(
+    host: tauri::State<'_, DesktopHost>,
+    run: i64,
+    id: Option<i64>,
+) -> Result<UndoOutcome, LocalizedMessage> {
+    host.with_host(|h| h.undo_history(run, id))
+}

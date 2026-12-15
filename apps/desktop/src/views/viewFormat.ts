@@ -1,0 +1,137 @@
+import type { Item, Rule } from "../api/profiles";
+
+export type Tone = "neutral" | "accent" | "ok" | "error" | "caution";
+export type TranslateFn = (key: string, params?: Record<string, unknown>) => string;
+
+const COMPARISON_OPS: Record<string, string> = {
+  equal: "=",
+  not_equal: "≠",
+  less: "<",
+  less_or_equal: "≤",
+  greater: ">",
+  greater_or_equal: "≥",
+};
+
+export function statusTone(status: string): Tone {
+  switch (status) {
+    case "succeeded":
+    case "success":
+      return "ok";
+    case "stale":
+    case "conflict":
+    case "failed":
+    case "rejected":
+      return "error";
+    case "uncertain":
+    case "started":
+      return "caution";
+    case "planned":
+      return "accent";
+    default:
+      return "neutral";
+  }
+}
+
+export function watchModeTone(mode: "auto" | "review" | "paused"): Tone {
+  if (mode === "auto") return "ok";
+  if (mode === "review") return "accent";
+  return "caution";
+}
+
+export function splitPath(fullPath: string): { name: string; dir: string } {
+  const trimmed = fullPath.replace(/[\\/]+$/, "");
+  if (!trimmed) return { name: fullPath, dir: "" };
+  const slash = Math.max(trimmed.lastIndexOf("\\"), trimmed.lastIndexOf("/"));
+  if (slash < 0) return { name: trimmed, dir: "" };
+  return {
+    name: trimmed.slice(slash + 1) || trimmed,
+    dir: trimmed.slice(0, slash + 1),
+  };
+}
+
+function compactText(raw: string, max = 28): string {
+  const single = raw.replace(/\s+/g, " ").trim();
+  return single.length > max ? `${single.slice(0, max - 1)}…` : single;
+}
+
+export function summarizeCondition(item: Item, t: TranslateFn): string {
+  const label = t(`rules.condition.${item.type}`);
+  switch (item.type) {
+    case "name_glob":
+    case "path_glob":
+    case "name_regex": {
+      const pattern = typeof item.pattern === "string" ? compactText(item.pattern) : "";
+      return pattern || label;
+    }
+    case "extension": {
+      const values = Array.isArray(item.values)
+        ? item.values.map((v) => String(v).trim()).filter(Boolean)
+        : [];
+      if (!values.length) return label;
+      const shown = values.slice(0, 3).map((v) => (v.startsWith(".") ? v : `.${v}`));
+      const more = values.length > 3 ? ` ${t("rules.more_items", { count: values.length - 3 })}` : "";
+      return shown.join(", ") + more;
+    }
+    case "size": {
+      const op = COMPARISON_OPS[String(item.comparison)] ?? String(item.comparison ?? "");
+      return `${label} ${op} ${String(item.bytes ?? 0)}`;
+    }
+    case "date": {
+      const field = t(`rules.enum.${String(item.field ?? "modified")}`);
+      const op = COMPARISON_OPS[String(item.comparison)] ?? String(item.comparison ?? "");
+      return `${field} ${op} ${String(item.unix_seconds ?? 0)}`;
+    }
+    case "attribute": {
+      const attr = t(`rules.enum.${String(item.attribute ?? "read_only")}`);
+      const state = t(`rules.${item.value ? "enabled" : "disabled"}`);
+      return `${attr}: ${state}`;
+    }
+    case "text_contains": {
+      const val = typeof item.value === "string" ? compactText(item.value, 20) : "";
+      return val ? `${label}: ${val}` : label;
+    }
+    case "hash_sha256": {
+      const val = typeof item.value === "string" ? item.value.trim() : "";
+      return val ? `${label}: ${val.slice(0, 8)}…` : label;
+    }
+    case "exif": {
+      const tag = typeof item.tag === "string" ? item.tag.trim() : "";
+      const val = typeof item.value === "string" ? compactText(item.value, 18) : "";
+      return tag ? (val ? `${tag}: ${val}` : tag) : label;
+    }
+    default:
+      return label;
+  }
+}
+
+export function summarizeConditions(rule: Rule, t: TranslateFn): { modeTag: string; detail: string } {
+  const modeKey = rule.filter_mode === "any" || rule.filter_mode === "none" ? rule.filter_mode : "all";
+  const count = rule.conditions.length;
+  const modeTag = `${t(`rules.badge_${modeKey}`)} · ${count}`;
+  if (!count) return { modeTag, detail: t("rules.no_conditions") };
+  const parts = rule.conditions.slice(0, 2).map((item) => summarizeCondition(item, t));
+  if (count > 2) parts.push(t("rules.more_items", { count: count - 2 }));
+  return { modeTag, detail: parts.join(" · ") };
+}
+
+export function summarizeActions(
+  rule: Rule,
+  actionName: (kind: string, permanent?: boolean) => string,
+): { label: string; destination?: string; permanentDelete: boolean } {
+  const label = rule.actions.map((a) => actionName(a.type, a.permanent === true)).join(" → ");
+  let destination: string | undefined;
+  for (let i = rule.actions.length - 1; i >= 0; i--) {
+    const a = rule.actions[i];
+    const target = typeof a.destination === "string"
+      ? a.destination.trim()
+      : typeof a.template === "string"
+      ? a.template.trim()
+      : "";
+    if (target) {
+      destination = target;
+      break;
+    }
+  }
+  const permanentDelete = rule.actions.some((a) => a.type === "delete" && a.permanent === true);
+  return { label, destination, permanentDelete };
+}

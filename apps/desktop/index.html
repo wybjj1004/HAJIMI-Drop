@@ -1,0 +1,189 @@
+<!doctype html>
+<html data-theme="system">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <link rel="icon" href="/src/icon.svg" />
+    <link rel="stylesheet" href="/src/style.css" />
+    <script type="module" src="/src/main.ts"></script>
+  </head>
+  <body>
+    <div class="shell">
+      <aside class="sidebar">
+        <header class="brand">
+          <img src="/src/icon.svg" width="32" height="32" alt="" />
+          <div class="brand-text">
+            <h1></h1>
+            <p id="tagline"></p>
+          </div>
+        </header>
+        <nav class="sections" id="main-nav">
+          <button type="button" id="open-rules" class="nav-item" aria-controls="rules" aria-pressed="true">
+            <span class="nav-icon icon" data-glyph="rules" aria-hidden="true"></span>
+            <span class="nav-label"></span>
+          </button>
+          <button type="button" id="open-watches" class="nav-item" aria-controls="watches" aria-pressed="false">
+            <span class="nav-icon icon" data-glyph="watches" aria-hidden="true"></span>
+            <span class="nav-label"></span>
+          </button>
+          <button type="button" id="open-review" class="nav-item" aria-controls="review" aria-pressed="false">
+            <span class="nav-icon icon" data-glyph="review" aria-hidden="true"></span>
+            <span class="nav-label"></span>
+            <span id="review-badge" class="nav-badge" hidden></span>
+          </button>
+          <button type="button" id="open-history" class="nav-item" aria-controls="history" aria-pressed="false">
+            <span class="nav-icon icon" data-glyph="history" aria-hidden="true"></span>
+            <span class="nav-label"></span>
+          </button>
+          <button type="button" id="open-settings" class="nav-item" aria-controls="preferences" aria-pressed="false">
+            <span class="nav-icon icon" data-glyph="settings" aria-hidden="true"></span>
+            <span class="nav-label"></span>
+          </button>
+        </nav>
+        <footer class="sidebar-footer">
+          <div class="theme-switcher" id="sidebar-theme" role="group">
+            <button type="button" class="theme-btn" data-theme-option="system" aria-pressed="true">
+              <span class="icon" data-glyph="theme-system" aria-hidden="true"></span>
+              <span class="theme-btn-label"></span>
+            </button>
+            <button type="button" class="theme-btn" data-theme-option="light" aria-pressed="false">
+              <span class="icon" data-glyph="theme-light" aria-hidden="true"></span>
+              <span class="theme-btn-label"></span>
+            </button>
+            <button type="button" class="theme-btn" data-theme-option="dark" aria-pressed="false">
+              <span class="icon" data-glyph="theme-dark" aria-hidden="true"></span>
+              <span class="theme-btn-label"></span>
+            </button>
+          </div>
+        </footer>
+      </aside>
+
+      <main class="content">
+        <div class="content-inner">
+          <header class="page-header">
+            <h2 id="page-title" class="page-title"></h2>
+            <p id="preview-status" class="preview-notice" role="status" aria-live="polite"></p>
+          </header>
+
+          <section id="rules" aria-labelledby="open-rules"></section>
+          <section class="operations" id="watches" aria-labelledby="open-watches" hidden></section>
+          <section class="operations" id="review" aria-labelledby="open-review" hidden></section>
+          <section class="operations" id="history" aria-labelledby="open-history" hidden></section>
+
+          <div id="preferences" hidden>
+            <section class="settings-group" aria-labelledby="general-heading">
+              <h3 id="general-heading" class="group-heading"></h3>
+
+              <div class="settings-card">
+                <span class="card-icon icon" data-glyph="theme" aria-hidden="true"></span>
+                <div class="card-body">
+                  <label class="card-title" for="theme-mode"></label>
+                  <p id="theme-hint" class="card-desc"></p>
+                </div>
+                <div class="card-control">
+                  <select id="theme-mode" aria-describedby="theme-hint"></select>
+                </div>
+              </div>
+
+              <div class="settings-card">
+                <span class="card-icon icon" data-glyph="language" aria-hidden="true"></span>
+                <div class="card-body">
+                  <label class="card-title" for="language"></label>
+                  <p id="hint" class="card-desc"></p>
+                </div>
+                <div class="card-control controls">
+                  <select id="language" aria-describedby="hint" disabled></select>
+                  <button type="button" id="refresh-locales" class="secondary" disabled></button>
+                </div>
+              </div>
+
+              <p id="status" class="section-status" role="status"></p>
+            </section>
+
+            <section class="settings-group floating-settings" aria-labelledby="floating-heading">
+              <h3 id="floating-heading" class="group-heading"></h3>
+              <form id="floating-settings" class="settings-stack">
+                <div class="settings-card">
+                  <span class="card-icon icon" data-glyph="theme" aria-hidden="true"></span>
+                  <div class="card-body">
+                    <label class="card-title" for="floating-style"></label>
+                    <p id="floating-style-hint" class="card-desc"></p>
+                  </div>
+                  <div class="card-control">
+                    <select id="floating-style" aria-describedby="floating-style-hint"></select>
+                  </div>
+                </div>
+
+                <div class="settings-card settings-card-wide">
+                  <span class="card-icon icon" data-glyph="image" aria-hidden="true"></span>
+                  <div class="card-body">
+                    <label class="card-title" for="floating-image"></label>
+                    <p id="floating-image-hint" class="card-desc"></p>
+                  </div>
+                  <div class="card-control card-control-wide">
+                    <input
+                      id="floating-image"
+                      type="text"
+                      autocomplete="off"
+                      spellcheck="false"
+                      aria-describedby="floating-image-hint"
+                    />
+                  </div>
+                </div>
+
+                <div class="settings-card">
+                  <span class="card-icon icon" data-glyph="opacity" aria-hidden="true"></span>
+                  <div class="card-body">
+                    <label class="card-title" for="floating-opacity"></label>
+                    <p id="floating-opacity-hint" class="card-desc"></p>
+                  </div>
+                  <div class="card-control slider-control">
+                    <input
+                      id="floating-opacity"
+                      type="range"
+                      min="20"
+                      max="100"
+                      value="88"
+                      aria-describedby="floating-opacity-hint"
+                    />
+                    <output id="floating-opacity-value" class="slider-value" for="floating-opacity"></output>
+                  </div>
+                </div>
+
+                <div class="settings-card">
+                  <span class="card-icon icon" data-glyph="preview" aria-hidden="true"></span>
+                  <div class="card-body">
+                    <label class="card-title" for="always-preview"></label>
+                    <p id="always-preview-hint" class="card-desc"></p>
+                  </div>
+                  <div class="card-control">
+                    <label class="switch">
+                      <input id="always-preview" type="checkbox" aria-describedby="always-preview-hint" />
+                      <span class="switch-track" aria-hidden="true"></span>
+                    </label>
+                  </div>
+                </div>
+
+                <div class="settings-card settings-card-action">
+                  <span class="card-icon icon" data-glyph="floating" aria-hidden="true"></span>
+                  <div class="card-body">
+                    <p id="floating-save-hint" class="card-desc"></p>
+                    <p id="floating-status" class="card-status" role="status"></p>
+                  </div>
+                  <div class="card-control">
+                    <button type="submit" id="save-floating" class="primary"></button>
+                  </div>
+                </div>
+              </form>
+            </section>
+          </div>
+        </div>
+      </main>
+
+      <dialog id="drop-preview" class="preview" aria-labelledby="preview-heading">
+        <h2 id="preview-heading"></h2>
+        <div id="preview-items"></div>
+      </dialog>
+    </div>
+  </body>
+</html>

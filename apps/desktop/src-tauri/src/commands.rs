@@ -1,0 +1,1000 @@
+//! The pipe only selects an already trusted profile. All authority stays on the host.
+use crate::paths::{entry, DataPaths};
+use hajimi_core::{
+    executor::{Executor, Selection},
+    fs_ops::{FsPlatform, NoCancellation, NodeKind},
+    ledger::ActionStatus,
+    ledger::Ledger,
+    planner::{
+        ExecutionPlan, NamespaceEntry, PlanInput, PlanSource, Planner, SourceSnapshot, StepStatus,
+    },
+    watcher::{
+        normalize_components, scheduler::observe_source, ScheduleContext, SchedulerError,
+        SchedulerEvent, WatchConfig, WatchEngine, WatchFolder, WatchRouter, WatchScheduler,
+    },
+    ActionSpec, ConflictPolicy, LocalizedMessage, Profile,
+};
+use hajimi_ipc::{Outcome, Rejection, Request, Response};
+use hajimi_platform::{windows::WindowsPlatform, windows_fs::WindowsFs, FileLockProbe};
+use std::{
+    collections::{HashMap, HashSet, VecDeque},
+    env, fs, io,
+    os::windows::fs::MetadataExt,
+    path::{Path, PathBuf},
+    time::{Instant, SystemTime, UNIX_EPOCH},
+};
+use windows_sys::Win32::Storage::FileSystem::FILE_ATTRIBUTE_HIDDEN;
+
+static NEXT_PREVIEW: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
+
+#[derive(serde::Deserialize, serde::Serialize)]
+#[serde(deny_unknown_fields)]
+struct Watches {
+    schema_version: u32,
+    folders: Vec<WatchFolder>,
+}
+
+fn invalid() -> io::Error {
+    io::ErrorKind::InvalidData.into()
+}
+fn now_ms() -> i64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .unwrap_or_default()
+        .as_millis() as i64
+}
+
+fn local_file(path: &Path) -> io::Result<bool> {
+    if entry(path)?.is_none() {
+        return Ok(false);
+    }
+    if WindowsFs::new().inspect(path)?.kind != NodeKind::File {
+        return Err(invalid());
+    }
+    Ok(true)
+}
+fn read_config(path: &Path) -> io::Result<Option<String>> {
+    if !local_file(path)? {
+        return Ok(None);
+    }
+    let text = fs::read_to_string(path)?;
+    Ok(Some(text.trim_start_matches('\u{feff}').to_owned()))
+}
+
+pub mod operations;
+pub mod profiles;
+use profiles::Catalog;
+
+struct Config {
+    catalog: Catalog,
+    engine: WatchEngine,
+    scheduler: WatchScheduler,
+    watching: bool,
+    folders: Vec<WatchFolder>,
+    watch_text: Option<String>,
+}
+impl Config {
+    fn load(paths: &DataPaths, paused: bool) -> io::Result<Self> {
+        let catalog = Catalog::load(paths)?;
+        let watch_text = operations::read_text(&paths.root.join("watches.json"))?;
+        Self::prepare(paths, paused, catalog, watch_text, None)
+    }
+    fn prepare(
+        paths: &DataPaths,
+        paused: bool,
+        catalog: Catalog,
+        watch_text: Option<String>,
+        edit: Option<(&WatchFolder, &str)>,
+    ) -> io::Result<Self> {
+        let exe = env::current_exe()?;
+        let folders = match watch_text.as_deref() {
+            Some(text) => {
+                let watches: Watches = serde_json::from_str(text.trim_start_matches('\u{feff}'))?;
+                if watches.schema_version != 1 {
+                    return Err(invalid());
+                }
+                watches.folders
+            }
+            None => Vec::new(),
+        };
+        let mut ids = HashSet::new();
+        let mut roots = HashSet::new();
+        let protected = [
+            paths.root.clone(),
+            exe.clone(),
+            exe.with_file_name("portable.flag"),
+            exe.with_file_name("data"),
+        ];
+        let mut scheduler = WatchScheduler::new(WatchRouter::new(folders.clone()));
+        scheduler.protect_paths(&protected);
+        for folder in &folders {
+            if folder.id.trim().is_empty()
+                || !ids.insert(&folder.id)
+                || !roots.insert(normalize_components(&folder.path))
+                || !catalog.profiles.contains_key(&folder.profile_id)
+                || scheduler.is_protected(&folder.path)
+                || WindowsFs::new().inspect(&folder.path)?.kind != NodeKind::Directory
+            {
+                return Err(invalid());
+            }
+        }
+        let watching = !folders.is_empty();
+        let probe = WindowsPlatform::new("HAJIMI-Drop", &exe, &[]).map_err(io::Error::other)?;
+        let mut engine = WatchEngine::with_filters(
+            WatchRouter::new(folders.clone()),
+            WatchConfig::default(),
+            move |p: &Path| probe.is_available(p).unwrap_or(false),
+            |folder| {
+                use hajimi_core::watcher::{IgnoreFilter, DROPITIGNORE_FILENAME};
+                if let Some((_, text)) = edit.filter(|(w, _)| *w == folder) {
+                    return IgnoreFilter::checked(text);
+                }
+                let text = operations::read_text(&folder.path.join(DROPITIGNORE_FILENAME))?
+                    .unwrap_or_default();
+                Ok(IgnoreFilter::from_dropitignore_str(
+                    text.trim_start_matches('\u{feff}'),
+                ))
+            },
+        )?;
+        if watching && !paused {
+            engine.start().map_err(io::Error::other)?;
+        }
+        Ok(Self {
+            catalog,
+            engine,
+            scheduler,
+            watching,
+            folders,
+            watch_text,
+        })
+    }
+}
+
+#[derive(Default)]
+pub struct Notices {
+    pub reviews: usize,
+    pub failures: usize,
+    pub detail: Option<&'static str>,
+}
+impl Notices {
+    fn consume(&mut self, result: Result<Vec<SchedulerEvent>, SchedulerError>) -> Outcome {
+        let (events, error) = match result {
+            Ok(events) => (events, None),
+            Err(err) => {
+                self.failures += err.failures.len().max(1);
+                if err.failures.is_empty() {
+                    eprintln!("{}", err.message.key);
+                }
+                for failure in &err.failures {
+                    eprintln!("{:?}: {}", failure.kind, failure.message.key);
+                }
+                (err.events, Some(err.message.key))
+            }
+        };
+        let mut outcome = Outcome::Skipped;
+        for event in events {
+            match event {
+                SchedulerEvent::ReviewQueued { .. } => {
+                    self.reviews += 1;
+                    outcome = Outcome::NeedsReview;
+                }
+                SchedulerEvent::AutoExecuted {
+                    run_id,
+                    failed_count: 0,
+                    ..
+                } => outcome = Outcome::Applied { run_id },
+                SchedulerEvent::AutoExecuted { .. } => {
+                    self.failures += 1;
+                    outcome = Outcome::Failed;
+                }
+            }
+        }
+        match error.as_deref() {
+            Some("watch.execution_uncertain") => Outcome::Uncertain,
+            Some(_) if outcome != Outcome::NeedsReview => Outcome::Failed,
+            _ => outcome,
+        }
+    }
+}
+
+pub struct Host {
+    paths: DataPaths,
+    config: Config,
+    ledger: Ledger,
+    paused: bool,
+    review: Option<operations::Inspected>,
+    pending_drop: HashMap<String, PendingDrop>,
+    pending_order: VecDeque<String>,
+    completed_drop: HashMap<String, DropExecutionResult>,
+    completed_order: VecDeque<String>,
+}
+struct PendingDrop {
+    invalidated: bool,
+    profile: Profile,
+    // Planner sorts chains, but template counters depend on native drop order.
+    inputs: Vec<PathBuf>,
+    plan: ExecutionPlan,
+}
+#[derive(Debug, Clone, serde::Serialize)]
+pub struct DropPreview {
+    pub id: String,
+    pub chains: Vec<DropPreviewChain>,
+}
+#[derive(Debug, Clone, serde::Serialize)]
+pub struct DropPreviewChain {
+    pub chain_index: u32,
+    pub source: String,
+    pub selected_by_default: bool,
+    pub requires_high_risk_approval: bool,
+    pub risks: Vec<LocalizedMessage>,
+    pub matches: Vec<DropRuleMatch>,
+    pub steps: Vec<DropPreviewStep>,
+}
+#[derive(Debug, Clone, serde::Serialize)]
+pub struct DropRuleMatch {
+    pub rule_id: String,
+    pub name: String,
+    pub reason: LocalizedMessage,
+}
+#[derive(Debug, Clone, serde::Serialize)]
+pub struct DropPreviewStep {
+    pub rule_id: String,
+    pub action: &'static str,
+    pub from: String,
+    pub to: Option<String>,
+    pub status: String,
+    pub conflict: bool,
+    pub conflict_policy: Option<ConflictPolicy>,
+    pub within_plan: bool,
+    pub reason: Option<LocalizedMessage>,
+    pub warning_details: Vec<LocalizedMessage>,
+}
+#[derive(Debug, Clone, serde::Serialize)]
+pub struct DropExecutionResult {
+    pub id: String,
+    pub run_id: Option<i64>,
+    pub uncertain: bool,
+    pub cleanup_failures: usize,
+    pub chains: Vec<DropExecutionChain>,
+}
+#[derive(Debug, Clone, serde::Serialize)]
+pub struct DropExecutionChain {
+    pub chain_index: u32,
+    pub source: String,
+    pub selected: bool,
+    pub status: String,
+    pub steps: Vec<DropExecutionStep>,
+}
+#[derive(Debug, Clone, serde::Serialize)]
+pub struct DropExecutionStep {
+    pub from: String,
+    pub to: Option<String>,
+    pub status: String,
+    pub message: LocalizedMessage,
+    pub committed: bool,
+}
+impl Host {
+    pub fn open(paths: DataPaths) -> io::Result<Self> {
+        WindowsFs::new().inspect(&paths.root)?;
+        for suffix in ["", "-wal", "-shm", "-journal"] {
+            local_file(&paths.root.join(format!("history.sqlite{suffix}")))?;
+        }
+        let ledger = Ledger::open(&paths.history).map_err(io::Error::other)?;
+        let config = Config::load(&paths, false)?;
+        Ok(Self {
+            paths,
+            config,
+            ledger,
+            paused: false,
+            review: None,
+            pending_drop: HashMap::new(),
+            pending_order: VecDeque::new(),
+            completed_drop: HashMap::new(),
+            completed_order: VecDeque::new(),
+        })
+    }
+    pub fn request(&mut self, request: Request, notes: &mut Notices) -> Response {
+        let denied = Response::Rejected {
+            reason: Rejection::Denied,
+        };
+        match request {
+            Request::Ping {} => Response::Pong {},
+            Request::GetStatus {} => self
+                .ledger
+                .pending_review_count()
+                .map(|pending_review| Response::Status { pending_review })
+                .unwrap_or(denied),
+            Request::ReloadConfig {} => {
+                let Ok(mut config) = Config::load(&self.paths, self.paused) else {
+                    return denied;
+                };
+                config.engine.inherit_suppressions(&mut self.config.engine);
+                if config.catalog != self.config.catalog {
+                    self.invalidate_previews();
+                }
+                self.config = config;
+                Response::Reloaded {}
+            }
+            Request::RunPaths {
+                config,
+                profile_id,
+                paths,
+            } => {
+                if !config
+                    .to_path()
+                    .is_ok_and(|path| self.config.catalog.trusted(&self.paths, &profile_id, &path))
+                {
+                    return Response::Rejected {
+                        reason: Rejection::ProfileMismatch,
+                    };
+                }
+                let Ok(inputs) = paths
+                    .iter()
+                    .map(|p| p.to_path())
+                    .collect::<Result<Vec<_>, _>>()
+                else {
+                    return denied;
+                };
+                Response::RunPaths {
+                    outcomes: self.apply(&profile_id, &inputs, notes),
+                }
+            }
+        }
+    }
+    pub fn drop_paths(
+        &mut self,
+        inputs: Vec<PathBuf>,
+        always_preview: bool,
+        notes: &mut Notices,
+    ) -> Option<DropPreview> {
+        if inputs.iter().any(|path| path.to_str().is_none()) {
+            notes.failures += inputs.len().max(1);
+            notes.detail = Some("drop.path_unrepresentable");
+            return None;
+        }
+        let Some(profile_id) = self.config.catalog.selected().map(str::to_owned) else {
+            notes.failures += inputs.len().max(1);
+            notes.detail = Some("drop.profile_unavailable");
+            return None;
+        };
+        if !self.config.catalog.current(&self.paths) {
+            notes.failures += inputs.len().max(1);
+            notes.detail = Some("drop.profile_changed");
+            return None;
+        }
+        let plan = match self.plan_drop(&profile_id, &inputs) {
+            Ok(plan) => plan,
+            Err(_) => {
+                notes.failures += inputs.len().max(1);
+                notes.detail = Some("drop.planning_failed");
+                return None;
+            }
+        };
+        let needs_preview = always_preview
+            || plan.chains.iter().any(|chain| {
+                !chain.risks.is_empty()
+                    || chain.steps.iter().any(|step| {
+                        step.conflict.is_some() || !matches!(step.status, StepStatus::Planned)
+                    })
+            });
+        if needs_preview {
+            notes.reviews += 1;
+            return Some(self.queue_preview(PendingDrop {
+                invalidated: false,
+                profile: self.config.catalog.profiles[&profile_id].clone(),
+                inputs,
+                plan,
+            }));
+        }
+        drop(plan);
+        self.apply(&profile_id, &inputs, notes);
+        None
+    }
+
+    fn invalidate_previews(&mut self) {
+        for plan in self.pending_drop.values_mut() {
+            plan.invalidated = true;
+        }
+    }
+
+    fn queue_preview(&mut self, pending: PendingDrop) -> DropPreview {
+        let id = format!(
+            "drop-{}-{}",
+            std::process::id(),
+            NEXT_PREVIEW.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
+        );
+        let preview = preview_summary(&id, &pending);
+        if self.pending_drop.len() >= 32 {
+            if let Some(oldest) = self.pending_order.pop_front() {
+                self.pending_drop.remove(&oldest);
+            }
+        }
+        self.pending_drop.insert(id.clone(), pending);
+        self.pending_order.push_back(id);
+        preview
+    }
+
+    fn take_pending(&mut self, id: &str) -> Result<PendingDrop, &'static str> {
+        let pending = self
+            .pending_drop
+            .remove(id)
+            .ok_or("drop.preview_unavailable")?;
+        self.pending_order.retain(|key| key != id);
+        Ok(pending)
+    }
+
+    fn verify_pending_profile(&self, pending: &PendingDrop) -> Result<(), &'static str> {
+        let profile = &pending.profile;
+        if pending.invalidated
+            || self.config.catalog.profiles.get(&profile.id) != Some(profile)
+            || self.config.catalog.selected() != Some(&profile.id)
+            || !self.config.catalog.current(&self.paths)
+        {
+            return Err("drop.profile_changed");
+        }
+        Ok(())
+    }
+
+    pub fn refresh_pending_drop(&mut self, id: &str) -> Result<DropPreview, &'static str> {
+        // Retire first, even if verification or planning fails. Never enter the auto route.
+        let pending = self.take_pending(id)?;
+        self.verify_pending_profile(&pending)?;
+        let PendingDrop {
+            profile, inputs, ..
+        } = pending;
+
+        let plan = self
+            .plan_drop(&profile.id, &inputs)
+            .map_err(|_| "drop.planning_failed")?;
+        Ok(self.queue_preview(PendingDrop {
+            invalidated: false,
+            profile,
+            inputs,
+            plan,
+        }))
+    }
+
+    pub fn pending_previews(&self) -> Vec<DropPreview> {
+        self.pending_order
+            .iter()
+            .filter_map(|id| {
+                self.pending_drop
+                    .get(id)
+                    .map(|pending| preview_summary(id, pending))
+            })
+            .collect()
+    }
+
+    /// Consume one frozen plan after validating the caller's chain selection and explicit
+    /// high-risk approvals. An invalid selection leaves the preview available for correction;
+    /// execution consumes it once, including on a stale result, so it can never be replayed.
+    pub fn approve_pending_drop(
+        &mut self,
+        id: &str,
+        selected_ids: Vec<usize>,
+        approved_high_risk_ids: Vec<usize>,
+        notes: &mut Notices,
+    ) -> Result<DropExecutionResult, &'static str> {
+        let Some(pending) = self.pending_drop.get(id) else {
+            return Err("drop.preview_unavailable");
+        };
+        let plan = &pending.plan;
+        let selected: HashSet<_> = selected_ids.iter().copied().collect();
+        let approved: HashSet<_> = approved_high_risk_ids.iter().copied().collect();
+        if selected.is_empty()
+            || selected.len() != selected_ids.len()
+            || approved.len() != approved_high_risk_ids.len()
+            || approved.iter().any(|index| !selected.contains(index))
+            || selected.iter().any(|index| {
+                plan.chains
+                    .get(*index)
+                    .is_none_or(|chain| chain.steps.is_empty())
+            })
+        {
+            return Err("drop.selection_required");
+        }
+        if selected
+            .iter()
+            .any(|index| requires_approval(&plan.chains[*index]) && !approved.contains(index))
+        {
+            return Err("drop.approval_required");
+        }
+        if self.verify_pending_profile(pending).is_err() {
+            self.take_pending(id)?;
+            return Err("drop.profile_changed");
+        }
+        let pending = self.take_pending(id)?;
+        let selection = Selection {
+            selected_ids,
+            approved_high_risk_ids,
+        };
+        let execution = Executor::execute(
+            &WindowsFs::new(),
+            &mut self.ledger,
+            &pending.plan,
+            &selection,
+            &mut NoCancellation,
+        );
+        if let Ok(report) = &execution {
+            self.config.scheduler.suppress_outputs(
+                &mut self.config.engine,
+                &report.results,
+                Instant::now(),
+            );
+        }
+        let result = execution_result(id, &pending, selected, execution, notes);
+        self.cache_drop_result(result.clone());
+        Ok(result)
+    }
+    pub fn reject_pending_drop(&mut self, id: &str) -> Result<(), &'static str> {
+        self.take_pending(id).map(drop)
+    }
+
+    pub fn drop_execution_result(&self, id: &str) -> Option<DropExecutionResult> {
+        self.completed_drop.get(id).cloned()
+    }
+
+    pub fn recent_drop_results(&self) -> Vec<DropExecutionResult> {
+        self.completed_order
+            .iter()
+            .filter_map(|id| self.completed_drop.get(id).cloned())
+            .collect()
+    }
+
+    fn cache_drop_result(&mut self, result: DropExecutionResult) {
+        if self.completed_drop.len() >= 32 {
+            if let Some(oldest) = self.completed_order.pop_front() {
+                self.completed_drop.remove(&oldest);
+            }
+        }
+        self.completed_order.push_back(result.id.clone());
+        self.completed_drop.insert(result.id.clone(), result);
+    }
+
+    fn plan_drop(&self, id: &str, inputs: &[PathBuf]) -> io::Result<ExecutionPlan> {
+        self.plan_at(id, inputs, now_ms(), None)
+    }
+    fn plan_at(
+        &self,
+        id: &str,
+        inputs: &[PathBuf],
+        time: i64,
+        counter: Option<u64>,
+    ) -> io::Result<ExecutionPlan> {
+        if inputs.is_empty()
+            || inputs.len() > 4096
+            || inputs
+                .iter()
+                .any(|p| self.config.scheduler.is_protected(p) || p.to_str().is_none())
+        {
+            return Err(invalid());
+        }
+        let profile = self
+            .config
+            .catalog
+            .profiles
+            .get(id)
+            .ok_or_else(invalid)?
+            .clone();
+        let mut sources = Vec::with_capacity(inputs.len());
+        for (index, input) in inputs.iter().enumerate() {
+            let node = WindowsFs::new().inspect(input)?;
+            let snapshot = SourceSnapshot {
+                path: input.to_str().ok_or_else(invalid)?.replace('\\', "/"),
+                size: node.size,
+                mtime_nanos: node
+                    .modified
+                    .duration_since(UNIX_EPOCH)
+                    .map_err(|_| invalid())?
+                    .as_nanos() as i128,
+                is_dir: node.kind == NodeKind::Directory,
+            };
+            let mut source = observe(snapshot, &profile, time, index).ok_or_else(invalid)?;
+            if counter.is_some() {
+                source.counter = counter;
+            }
+            sources.push(source);
+        }
+        let mut input = PlanInput {
+            profile,
+            sources,
+            existing: vec![],
+        };
+        let discovered = Planner::discover_targets(&input).map_err(io::Error::other)?;
+        for path in discovered
+            .chains
+            .iter()
+            .flat_map(|chain| chain.steps.iter().filter_map(|step| step.to.as_deref()))
+        {
+            if self.config.scheduler.is_protected(Path::new(path)) {
+                return Err(invalid());
+            }
+            if let Ok(node) = WindowsFs::new().inspect(Path::new(path)) {
+                input.existing.push(NamespaceEntry {
+                    path: path.to_owned(),
+                    is_dir: node.kind == NodeKind::Directory,
+                });
+            }
+        }
+        input.existing.sort_by(|a, b| a.path.cmp(&b.path));
+        input
+            .existing
+            .dedup_by(|a, b| a.path.eq_ignore_ascii_case(&b.path));
+        Planner::build_verified(&input, &WindowsFs::new()).map_err(io::Error::other)
+    }
+    // One result per input, even when paths cannot enter the core String model.
+    fn apply(&mut self, id: &str, inputs: &[PathBuf], notes: &mut Notices) -> Vec<Outcome> {
+        let now = now_ms();
+        let fs = WindowsFs::new();
+        let config = &mut self.config;
+        let profile = &config.catalog.profiles[id];
+        let mut roots = HashMap::new();
+        let mut blocked = HashSet::new();
+        for (index, input) in inputs.iter().enumerate() {
+            if config.scheduler.is_protected(input) || input.to_str().is_none() {
+                blocked.insert(index);
+                continue;
+            }
+            let key = normalize_components(input);
+            if let Some(other) = roots.insert(key, index) {
+                blocked.extend([other, index]);
+            }
+        }
+        for (path, &index) in &roots {
+            for depth in 1..path.len() {
+                if let Some(&parent) = roots.get(&path[..depth]) {
+                    blocked.extend([parent, index]);
+                }
+            }
+        }
+        // Inspect before the first mutation so a missing input cannot become a prior output.
+        let snapshots = inputs
+            .iter()
+            .enumerate()
+            .map(|(index, p)| {
+                if blocked.contains(&index) {
+                    return None;
+                }
+                let node = fs.inspect(p).ok()?;
+                Some(SourceSnapshot {
+                    path: p.to_str()?.replace('\\', "/"),
+                    size: node.size,
+                    mtime_nanos: node.modified.duration_since(UNIX_EPOCH).ok()?.as_nanos() as i128,
+                    is_dir: node.kind == NodeKind::Directory,
+                })
+            })
+            .collect::<Vec<_>>();
+        let mut uncertain = false;
+        snapshots
+            .into_iter()
+            .enumerate()
+            .map(|(index, snapshot)| {
+                if uncertain {
+                    return Outcome::Skipped;
+                }
+                let Some(source) = snapshot.and_then(|s| observe(s, profile, now, index)) else {
+                    return Outcome::Failed;
+                };
+                let result = config.scheduler.schedule_explicit(
+                    now,
+                    id,
+                    source,
+                    ScheduleContext {
+                        profiles: &config.catalog.profiles,
+                        platform: &fs,
+                        ledger: &mut self.ledger,
+                        control: &mut NoCancellation,
+                    },
+                    &mut config.engine,
+                );
+                let outcome = notes.consume(result);
+                uncertain = outcome == Outcome::Uncertain;
+                outcome
+            })
+            .collect()
+    }
+    pub fn paused(&self) -> bool {
+        self.paused
+    }
+    pub fn tick(&mut self, paused: bool, notes: &mut Notices) {
+        let c = &mut self.config;
+        if paused != self.paused {
+            if paused {
+                c.engine.stop();
+            } else if c.watching {
+                if c.engine.start().is_err() {
+                    notes.failures += 1;
+                    return;
+                }
+                c.engine.rescan(Instant::now());
+            }
+            self.paused = paused;
+        }
+        if paused || !c.watching {
+            return;
+        }
+        notes.consume(c.scheduler.poll_and_schedule(
+            &mut c.engine,
+            Instant::now(),
+            now_ms(),
+            ScheduleContext {
+                profiles: &c.catalog.profiles,
+                platform: &WindowsFs::new(),
+                ledger: &mut self.ledger,
+                control: &mut NoCancellation,
+            },
+        ));
+    }
+}
+
+fn requires_approval(chain: &hajimi_core::planner::PlanChain) -> bool {
+    !chain.risks.is_empty()
+        || chain.steps.iter().any(|step| {
+            matches!(
+                step.action,
+                ActionSpec::Delete {
+                    permanent: true,
+                    ..
+                }
+            )
+        })
+}
+
+fn preview_summary(id: &str, pending: &PendingDrop) -> DropPreview {
+    use hajimi_core::planner::StepStatus::*;
+    let rules = &pending.profile.rules;
+    DropPreview {
+        id: id.to_owned(),
+        chains: pending
+            .plan
+            .chains
+            .iter()
+            .enumerate()
+            .map(|(index, chain)| {
+                let requires_high_risk_approval = requires_approval(chain);
+                DropPreviewChain {
+                    chain_index: index as u32,
+                    source: chain.source.path.clone(),
+                    selected_by_default: !chain.steps.is_empty()
+                        && chain.default_selected
+                        && !requires_high_risk_approval,
+                    requires_high_risk_approval,
+                    risks: chain.risks.clone(),
+                    matches: chain
+                        .matches
+                        .iter()
+                        .map(|hit| {
+                            let rule = &rules[hit.rule_index];
+                            DropRuleMatch {
+                                rule_id: rule.id.clone(),
+                                name: rule.name.clone(),
+                                reason: hit.reason.clone(),
+                            }
+                        })
+                        .collect(),
+                    steps: chain
+                        .steps
+                        .iter()
+                        .map(|step| DropPreviewStep {
+                            rule_id: rules[step.rule_index].id.clone(),
+                            action: action_key(&step.action),
+                            from: step.from.clone(),
+                            to: step.to.clone(),
+                            status: match &step.status {
+                                Planned => "planned",
+                                Skipped => "skipped",
+                                NotReached(_) => "not_reached",
+                                Rejected(_) => "rejected",
+                            }
+                            .to_owned(),
+                            conflict: step.conflict.is_some(),
+                            conflict_policy: step.conflict.as_ref().map(|c| c.policy),
+                            within_plan: step.conflict.as_ref().is_some_and(|c| c.within_plan),
+                            reason: match &step.status {
+                                Rejected(m) | NotReached(m) => Some(m.clone()),
+                                _ => None,
+                            },
+                            warning_details: step.warnings.clone(),
+                        })
+                        .collect(),
+                }
+            })
+            .collect(),
+    }
+}
+
+fn action_status_key(status: ActionStatus) -> &'static str {
+    match status {
+        ActionStatus::Started => "started",
+        ActionStatus::Succeeded => "succeeded",
+        ActionStatus::Skipped => "skipped",
+        ActionStatus::Stale => "stale",
+        ActionStatus::Conflict => "conflict",
+        ActionStatus::Failed => "failed",
+        ActionStatus::Cancelled => "cancelled",
+    }
+}
+
+fn observe(
+    snapshot: SourceSnapshot,
+    profile: &Profile,
+    now: i64,
+    index: usize,
+) -> Option<PlanSource> {
+    let meta = fs::symlink_metadata(&snapshot.path).ok()?;
+    let hidden = meta.file_attributes() & FILE_ATTRIBUTE_HIDDEN != 0;
+    let mut source = observe_source(snapshot, &meta, profile, now, Some(hidden)).ok()?;
+    source.counter = Some(index as u64 + 1);
+    Some(source)
+}
+
+fn execution_result(
+    id: &str,
+    pending: &PendingDrop,
+    selected: HashSet<usize>,
+    execution: Result<
+        hajimi_core::executor::ExecutionReport,
+        hajimi_core::executor::ExecutionError,
+    >,
+    notes: &mut Notices,
+) -> DropExecutionResult {
+    let sources = pending
+        .plan
+        .chains
+        .iter()
+        .map(|chain| chain.source.path.clone())
+        .collect::<Vec<_>>();
+    let step_paths = pending
+        .plan
+        .chains
+        .iter()
+        .map(|chain| {
+            chain
+                .steps
+                .iter()
+                .map(|step| (step.from.clone(), step.to.clone()))
+                .collect::<Vec<_>>()
+        })
+        .collect::<Vec<_>>();
+    match execution {
+        Ok(report) => {
+            notes.failures += report
+                .results
+                .iter()
+                .filter(|event| {
+                    !matches!(
+                        event.status,
+                        ActionStatus::Succeeded | ActionStatus::Skipped
+                    )
+                })
+                .count()
+                + report.cleanup_failures.len()
+                + usize::from(report.uncertain);
+            let chains = sources
+                .iter()
+                .enumerate()
+                .map(|(chain_index, source)| {
+                    let selected = selected.contains(&chain_index);
+                    let records = report
+                        .results
+                        .iter()
+                        .filter(|record| record.chain_index as usize == chain_index)
+                        .collect::<Vec<_>>();
+                    let steps = step_paths[chain_index]
+                        .iter()
+                        .enumerate()
+                        .map(|(step_index, (from, to))| {
+                            let record = records
+                                .iter()
+                                .find(|record| record.step_index as usize == step_index);
+                            let (status, message) = match record {
+                                Some(record) => (
+                                    action_status_key(record.status).to_owned(),
+                                    record.message.clone(),
+                                ),
+                                None if selected && report.uncertain => (
+                                    "uncertain".to_owned(),
+                                    LocalizedMessage::new("drop.outcome_uncertain"),
+                                ),
+                                None if selected => {
+                                    ("not_run".to_owned(), LocalizedMessage::new("drop.not_run"))
+                                }
+                                None => (
+                                    "skipped".to_owned(),
+                                    LocalizedMessage::new("status.skipped"),
+                                ),
+                            };
+                            DropExecutionStep {
+                                from: from.clone(),
+                                to: to.clone(),
+                                status,
+                                message,
+                                committed: record.is_some_and(|r| r.committed),
+                            }
+                        })
+                        .collect::<Vec<_>>();
+                    let status = if !selected || steps.iter().all(|s| s.status == "skipped") {
+                        "skipped".to_owned()
+                    } else if report.uncertain && records.len() < step_paths[chain_index].len() {
+                        "uncertain".to_owned()
+                    } else {
+                        steps
+                            .iter()
+                            .find(|step| !matches!(step.status.as_str(), "succeeded" | "skipped"))
+                            .map_or_else(|| "succeeded".to_owned(), |step| step.status.clone())
+                    };
+                    DropExecutionChain {
+                        chain_index: chain_index as u32,
+                        source: source.clone(),
+                        selected,
+                        status,
+                        steps,
+                    }
+                })
+                .collect();
+            DropExecutionResult {
+                id: id.to_owned(),
+                run_id: Some(report.run_id),
+                uncertain: report.uncertain,
+                cleanup_failures: report.cleanup_failures.len(),
+                chains,
+            }
+        }
+        Err(error) => {
+            notes.failures += 1;
+            DropExecutionResult {
+                id: id.to_owned(),
+                run_id: None,
+                uncertain: true,
+                cleanup_failures: 0,
+                chains: sources
+                    .iter()
+                    .enumerate()
+                    .map(|(chain_index, source)| {
+                        let is_selected = selected.contains(&chain_index);
+                        DropExecutionChain {
+                            chain_index: chain_index as u32,
+                            source: source.clone(),
+                            selected: is_selected,
+                            status: if is_selected { "uncertain" } else { "skipped" }.to_owned(),
+                            steps: step_paths[chain_index]
+                                .iter()
+                                .map(|(from, to)| DropExecutionStep {
+                                    from: from.clone(),
+                                    to: to.clone(),
+                                    status: if is_selected { "uncertain" } else { "skipped" }
+                                        .to_owned(),
+                                    message: if is_selected {
+                                        error.message.clone()
+                                    } else {
+                                        LocalizedMessage::new("status.skipped")
+                                    },
+                                    committed: false,
+                                })
+                                .collect(),
+                        }
+                    })
+                    .collect(),
+            }
+        }
+    }
+}
+
+fn action_key(action: &ActionSpec) -> &'static str {
+    match action {
+        ActionSpec::Move { .. } => "action.move",
+        ActionSpec::Copy { .. } => "action.copy",
+        ActionSpec::Rename { .. } => "action.rename",
+        ActionSpec::Delete {
+            permanent: true, ..
+        } => "action.delete_permanent",
+        ActionSpec::Delete { .. } => "action.delete_trash",
+        ActionSpec::Ignore { .. } => "action.ignore",
+        ActionSpec::Compress { .. } => "action.compress",
+        ActionSpec::Extract { .. } => "action.extract",
+        ActionSpec::Unknown(_) => "action.unsupported",
+    }
+}
+
+#[cfg(test)]
+mod tests;

@@ -108,14 +108,30 @@ pub struct WatchEngine {
 }
 
 impl WatchEngine {
+    /// Transfer observations only after the replacement watcher has started successfully.
+    /// Pending routes belong to the old configuration and must not be reused.
+    pub fn inherit_suppressions(&mut self, previous: &mut Self) {
+        self.self_move_suppressions = std::mem::take(&mut previous.self_move_suppressions);
+        self.seen_emitted = std::mem::take(&mut previous.seen_emitted);
+    }
     pub fn new(
         router: WatchRouter,
         config: WatchConfig,
         lock_probe: impl LockProbe + 'static,
     ) -> std::io::Result<Self> {
+        Self::with_filters(router, config, lock_probe, |folder| {
+            IgnoreFilter::from_dir(&folder.path)
+        })
+    }
+    pub fn with_filters(
+        router: WatchRouter,
+        config: WatchConfig,
+        lock_probe: impl LockProbe + 'static,
+        mut load: impl FnMut(&WatchFolder) -> std::io::Result<IgnoreFilter>,
+    ) -> std::io::Result<Self> {
         let mut ignore_filters = HashMap::new();
         for folder in router.folders() {
-            let filter = IgnoreFilter::from_dir(&folder.path)?;
+            let filter = load(folder)?;
             ignore_filters.insert(folder.id.clone(), filter);
         }
 
@@ -169,6 +185,25 @@ impl WatchEngine {
 
     pub fn pending_count(&self) -> usize {
         self.debounce_queue.len()
+    }
+
+    /// Do not resubmit an explicitly handled input still present in a watch.
+    /// Unlike a move, a subsequent change need not wait for the move TTL.
+    pub(crate) fn record_submission(&mut self, path: &Path, size: u64, mtime_nanos: i128) {
+        if self.router.route(path).is_none() {
+            return;
+        }
+        let key = normalize_components(path);
+        let signature = FileSignature { size, mtime_nanos };
+        self.debounce_queue.remove(&key);
+        self.seen_emitted.insert(key.clone(), signature);
+        self.self_move_suppressions.insert(
+            key,
+            SelfMoveGuard {
+                expires_at: Instant::now(),
+                signature: Some(signature),
+            },
+        );
     }
 
     /// Records a self-triggered move destination so recursive watches do not loop on our own writes.
@@ -310,7 +345,9 @@ impl WatchEngine {
                     mtime_nanos: sig.mtime_nanos,
                     sha256: compute_sha256(&entry.path),
                 };
-                if ledger.is_anti_retrigger_protected(&entry.path, &fingerprint)? {
+                if ledger.already_handled(&entry.path, &fingerprint)?
+                    || ledger.is_anti_retrigger_protected(&entry.path, &fingerprint)?
+                {
                     self.seen_emitted.insert(key, sig);
                     continue;
                 }

@@ -1,6 +1,6 @@
 # HAJIMI-Drop 三层会话开发协作协议
 
-本项目严格采用 **项目主会话 → 阶段主会话 → 开发子会话** 的三层独立会话模式（均通过 Antigravity `ConversationService` 创建独立新会话，而非临时子代理），确保每一步都有独立验收、干净的 Git 提交与清晰的上下文隔离。
+本项目严格采用 **项目主会话 → 阶段主会话 → 开发子会话** 的三层独立会话模式。通过 Codex 项目内的独立会话创建阶段主会话和开发子会话；禁止用临时子代理代替开发会话。所有会话共用该项目指定的本地仓库目录，确保每一步都有独立上下文、单一写入者、独立验收与清晰的 Git 提交。
 
 ## 1. 角色职责与权限
 
@@ -14,11 +14,11 @@
 
 1. **项目主会话 → 派发阶段主会话**：
    - 确认上一阶段已合入 `main` 且工作区干净；
-   - 创建新会话（标签 `["hajimi-drop", "stage-master", "stage-N"]`），指明仓库路径 `D:\Program_code\cloudflare_worker\HAJIMI-Drop`、阶段分支名与对应 `docs/plans/stage-NN-*.md`。
+   - 在当前 Codex 项目中使用 `mcp__codex_app__create_thread` 创建真实本地阶段会话；title 采用 `[Stage N] HAJIMI-Drop 阶段主会话：<阶段名>`，target 指向现有项目与授权本地仓库，正文指明阶段分支名与 `docs/plans/stage-NN-*.md`。项目 ID 从 `mcp__codex_app__list_projects` 核对；`projectId` 属于 `target` 对象，不是根参数。
 2. **阶段主会话 → 逐一派发开发子会话**：
-   - 在 `stage/sN-*` 分支上，一次只派发一个未完成步骤（标签 `["hajimi-drop", "dev-child", "stage-N", "SN-XX"]`）；
-   - 创建必须显式 `model = 'pro'`，禁止省略模型或回退 `flash`；缺失/不支持模型导致启动失败时停止并报告，不得静默改用其他模型；
-   - 创建后调用 `schedule(DurationSeconds=60)` 并让出回合等待通知，不做忙轮询，也不把刚创建时的 IDLE 当作完成/失败；通知后按第 4 节使用 `GetConversation`，核对运行状态、最终交接时间/内容/证据与退出/文件稳定性；仍为 RUNNING 时再次 schedule 等待；
+   - 在 `stage/sN-*` 分支上，一次只派发一个未完成步骤；通过 `mcp__codex_app__create_thread` 在当前 Codex 项目内创建本地独立开发会话，title 采用 `[SN-XX] <步骤简述>`，target 必须指向本项目和同一授权本地仓库；工具参数结构为 `target: { type: "project", projectId: <项目 ID>, environment: { type: "local" } }`；
+   - 新开发会话开始前先核实当前工作区状态、现有写入者及上一提交。共享工作区里任一时刻仅允许一个开发会话写产品文件；阶段主会话等待当前开发者停写、无运行中的构建/测试并完成交接后，才能验收提交和派发下一步。无须工具链支持并经用户指定其他模型时，使用项目现有 Codex 配置；不得切换到未经授权的服务、会话或凭据；
+   - 使用 `mcp__codex_app__wait_threads` 按工具支持的 thread ID/host ID 等待状态更新；需要核查轮次和交接内容时使用 `mcp__codex_app__read_thread`。超时不得解释为开发完成或写入权转移；若线程仍活跃，使用 `mcp__codex_app__send_message_to_thread` 请求状态，不得重复派发相同步骤或覆盖共享工作区；
    - **独立校验**：检查 `git status` / `git diff` 是否越界、是否违反安全红线或硬编码文案，重新运行该步骤要求的全部测试与 lint；
    - 校验不通过：新建修复子会话或明确退回原因，**不提交脏代码**；
    - 校验通过：在阶段分支执行结构化提交（如 `feat(core): S1-01 add versioned rule models`），然后派发下一步开发子会话。
@@ -37,35 +37,18 @@
 - 已知限制与风险：<明确写出未测边界>
 ```
 
-## 4. Antigravity 创建新会话参考（PowerShell 5.1）
+## 4. Codex 项目会话的创建、等待与交接
 
-所有新会话统一通过文档化的 `ConversationService/CreateConversation` 创建（需先读取当前环境提供的 `conversations` 技能/API 规范，使用正常授权的环境变量 `ANTIGRAVITY_LS_ADDRESS`、`ANTIGRAVITY_CSRF_TOKEN`、`ANTIGRAVITY_PROJECT_ID`）。**正文及请求 body 均强制显式 `model = 'pro'`，禁止省略或回退 flash。** 若文档化技能/API 不可用、权限/token 不足、缺 model 或 pro 不可用，停止并向主会话/用户报告，不探测未文档化服务、不伪造/修改 token、不绕过权限，也不静默换模型。只使用文档化 API 和正常 token，日志/交接不得包含 SECRET 或 CSRF 环境值。
+- 所有阶段主会话和开发子会话均在 HAJIMI-Drop 当前 Codex 项目中创建，target 使用本地环境，并明确指向本项目现有仓库；不得另建并行工作树来绕过共享工作区的单一写入者限制。创建采用 `mcp__codex_app__create_thread` 等当前文档化 Codex 工具，不使用未文档化接口、外部 Agent 或 shell 中的会话 API。
+- 创建开发会话时，在 prompt 中写明步骤范围、允许读写的仓库路径、当前分支/基线、相邻接口和契约、验证命令、交接格式、提交权限及明确禁止的外部副作用。开发子会话不得自行提交、合并、推送或启动下一步；阶段主会话独立验收后提交。
+- 创建参数遵循工具 schema：`projectId` 必须嵌套在 `target` 中（`target: { type: "project", projectId, environment: { type: "local" } }`），不能作为根参数；通过 `mcp__codex_app__list_projects` 获取并核对项目 ID。
+- 记录返回的 thread ID。使用当前可用的 `mcp__codex_app__wait_threads` 等待可观察的线程/轮次状态，再用 `mcp__codex_app__read_thread` 核验轮次详情、最终交接和工具输出；若该运行环境未暴露等待工具，则通过 `read_thread` 及支持的列表接口观察状态。超时或暂时没有新消息不代表完成、停止或交出写入权。必要时用 `mcp__codex_app__send_message_to_thread` 索取检查点。收到最终交接后仍需核验工作区 diff、准确交接单、测试退出码、后台命令退出，以及输出稳定性。
+- 若 API 或权限拒绝创建，保留真实错误并报告；不得伪造身份、改用未授权会话或 API、覆盖现有写入者、在他人运行时抢写工作区。维持当前步骤 blocker，继续其他独立工作。
 
-以下仅为按当前文档化规范校对后使用的参考，不授权探测接口或本步骤实际创建会话：
+## 5. Antigravity 环境的三层会话映射
 
-```powershell
-Set-Location -LiteralPath 'D:\Program_code\cloudflare_worker\HAJIMI-Drop'
-$headers = @{
-  "Content-Type"             = "application/json"
-  "Connect-Protocol-Version" = "1"
-  "x-antigravity-csrf-token" = $env:ANTIGRAVITY_CSRF_TOKEN
-}
-$body = @{
-  projectId = $env:ANTIGRAVITY_PROJECT_ID
-  title     = "[SN-XX] 步骤标题"
-  model     = 'pro'
-  tags      = @("hajimi-drop", "dev-child", "stage-N", "SN-XX")
-  prompt    = @(@{ text = "工作目录为 D:\Program_code\cloudflare_worker\HAJIMI-Drop ..." })
-} | ConvertTo-Json -Depth 5
-Invoke-RestMethod -Method Post `
-  -Uri "http://$($env:ANTIGRAVITY_LS_ADDRESS)/product.v1.ConversationService/CreateConversation" `
-  -Headers $headers `
-  -Body ([System.Text.Encoding]::UTF8.GetBytes($body))
-```
+在 Antigravity 宿主下运行时，同样严格执行 **项目主会话 → 阶段主会话 → 开发子会话** 的三层独立上下文与单一写入者纪律：
 
-### 创建后的等待与验收
-
-1. 记录创建时间和返回的 conversation ID；**立即调用工具 `schedule(DurationSeconds=60, Prompt="检查该会话状态及最终交接证据")`，然后让出回合等待通知**。schedule 是工具调用，不是 PowerShell 命令；不使用 shell sleep 或忙轮询。创建即返回的 IDLE 可能早于首轮真正开始，不能判定完成或失败。
-2. 通知后，按已读取的文档化 `GetConversation` 规范获取该 ID 的 `state.runState`；若持续 `RUN_STATE_RUNNING`，再次 `schedule(DurationSeconds=60)` 并让出回合，通知后再核查。
-3. `RUN_STATE_IDLE` **仅说明当前轮次结束**，不保证任务完成；可能仍有后台 build/采样任务。必须同时核对最终交接声明、`docs/handoffs/<SN-XX>.md` 的更新时间（应属于本次派发而非旧文件）、内容覆盖范围、实际命令退出码/原始证据、后台进程/任务退出及输出文件稳定性。没有新最终交接或证据还在增长时继续等待/明确询问状态，不将 IDLE 单独作为成功或失败依据。
-4. 仅在最终交接齐备、退出与文件稳定性已确认后，阶段主会话独立核查 diff/范围并重跑所需验证；这是提交门槛，不是信任子会话报告即提交。API 错误/权限不足/启动失败须保留错误并上报，不改身份、权限或模型绕过。
+- **项目主会话**：当前主对话。通过 `define_subagent`（启用 `EnableWriteTools: true` 与 `EnableSubagentTools: true`）和 `invoke_subagent`（`Workspace: "inherit"`）为每个阶段派发全新的**阶段主会话**；不直接编写业务代码，只维护路线图/阶段计划、独立验收阶段交付、合并 `main` 与打标签。
+- **阶段主会话**：每个阶段由独立子会话担任。按阶段计划逐一通过 `invoke_subagent`（`EnableWriteTools: true`、`EnableSubagentTools: false`、`Workspace: "inherit"`）派发全新的**开发子会话**；必须等当前开发子会话完成后，独立审查 `git diff`、重跑测试/clippy/build，通过后再于 `stage/*` 执行 `git commit`，随后派发下一步开发子会话。
+- **开发子会话**：每个原子步骤对应一个全新子会话，仅实现单步目标并本地 TDD 自测，写入 `docs/handoffs/<STEP-ID>.md`，**不执行 `git commit` / 合并 / 推送**。
