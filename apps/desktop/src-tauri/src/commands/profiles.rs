@@ -100,6 +100,8 @@ impl Catalog {
     }
 }
 
+pub type ProfileMenuSnapshot = (Vec<(String, String)>, Option<String>);
+
 #[derive(serde::Serialize)]
 pub struct ProfileState {
     profiles: Vec<(String, String)>,
@@ -217,6 +219,22 @@ impl Host {
             }
         }
         self.profile_state()
+    }
+
+    pub fn profile_menu_snapshot(&self) -> ProfileMenuSnapshot {
+        let catalog = &self.config.catalog;
+        let mut profiles: Vec<_> = catalog
+            .profiles
+            .values()
+            .map(|p| (p.id.clone(), p.name.clone()))
+            .collect();
+        profiles.sort();
+        (profiles, catalog.selected().map(str::to_owned))
+    }
+
+    pub fn switch_profile(&mut self, id: &str) -> Result<ProfileState, CoreError> {
+        let state = self.editor_state()?;
+        self.select_profile(id, state.json.as_deref())
     }
 
     pub fn profile_state(&self) -> Result<ProfileState, CoreError> {

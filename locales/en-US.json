@@ -25,6 +25,12 @@
     "unavailable": "Could not load the language pack. Refresh the list and try again.",
     "save_failed": "Could not save your language. Check write access to the data directory.",
     "floating_title": "Floating Drop Target",
+    "floating_style": "Floating target style",
+    "floating_style_hint": "Choose the built-in look when no custom BMP image is set.",
+    "floating_style_glass": "Frosted Glass",
+    "floating_style_fluent_dark": "Fluent Dark",
+    "floating_style_fluent_light": "Fluent Light",
+    "floating_style_classic": "Classic Teal",
     "floating_image": "BMP image path",
     "floating_image_hint": "Leave blank for the default style. The native window uses Windows BMP images.",
     "floating_opacity": "Opacity",
@@ -121,6 +127,12 @@
     "pause_watches": "Pause All Watches",
     "resume_watches": "Resume All Watches",
     "quit": "Quit"
+  },
+  "floating": {
+    "switch_profile": "Switch Profile",
+    "no_profiles": "No profiles available",
+    "host_busy": "Desktop host is busy, try again",
+    "switch_failed": "Could not switch profile. Check the profile files and data directory permissions."
   },
   "nav": {
     "label": "Main navigation",

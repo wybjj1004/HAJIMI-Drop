@@ -25,6 +25,12 @@
     "unavailable": "无法加载语言包，请刷新列表后重试。",
     "save_failed": "未能保存语言选择，请检查数据目录的写入权限。",
     "floating_title": "悬浮拖放框",
+    "floating_style": "悬浮框样式",
+    "floating_style_hint": "选择未指定自定义 BMP 图像时的默认视觉外观。",
+    "floating_style_glass": "磨砂玻璃",
+    "floating_style_fluent_dark": "Fluent 深色",
+    "floating_style_fluent_light": "Fluent 浅色",
+    "floating_style_classic": "经典青绿",
     "floating_image": "BMP 图像路径",
     "floating_image_hint": "留空使用默认样式；图像使用 Windows BMP 文件。",
     "floating_opacity": "透明度",
@@ -121,6 +127,12 @@
     "pause_watches": "暂停全部监控",
     "resume_watches": "恢复全部监控",
     "quit": "退出"
+  },
+  "floating": {
+    "switch_profile": "切换配置",
+    "no_profiles": "暂无可用配置",
+    "host_busy": "桌面主机正忙，请稍后重试",
+    "switch_failed": "切换配置失败，请检查配置文件与数据目录权限。"
   },
   "nav": {
     "label": "主导航",

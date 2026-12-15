@@ -1,5 +1,8 @@
 use crate::{
-    commands::{profiles::ProfileState, Host, Notices},
+    commands::{
+        profiles::{ProfileMenuSnapshot, ProfileState},
+        Host, Notices,
+    },
     i18n::Language,
     paths::DataPaths,
     tray,
@@ -256,6 +259,17 @@ pub fn reject_drop_preview(host: tauri::State<'_, DesktopHost>, id: String) -> R
 }
 
 impl DesktopHost {
+    pub fn profile_menu_snapshot(&self) -> Option<ProfileMenuSnapshot> {
+        let shared = self.0.upgrade()?;
+        // Never block the Win32 window procedure behind disk IO or watch ticks.
+        let host = shared.try_lock().ok()?;
+        Some(host.profile_menu_snapshot())
+    }
+
+    pub fn switch_profile(&self, id: &str) -> Result<ProfileState, LocalizedMessage> {
+        self.with_host(|h| h.switch_profile(id))
+    }
+
     fn with_host<T>(
         &self,
         op: impl FnOnce(&mut Host) -> Result<T, CoreError>,
@@ -458,6 +472,88 @@ mod tests {
         assert_eq!(parse_window_theme(""), None);
         assert_eq!(parse_window_theme("invalid"), None);
         assert_eq!(parse_window_theme("DARK"), None);
+    }
+    #[test]
+    fn desktop_host_snapshots_and_switches_profiles_persisting_selection(
+    ) -> Result<(), Box<dyn std::error::Error>> {
+        use crate::paths::Mode;
+        use std::fs;
+        let root = std::env::current_exe()?.with_file_name(format!(
+            "s410-switch-{}-{:?}",
+            std::process::id(),
+            std::thread::current().id()
+        ));
+        fs::create_dir(&root)?;
+        let result = (|| -> Result<(), Box<dyn std::error::Error>> {
+            let paths = DataPaths {
+                mode: Mode::Portable,
+                locales: root.join("locales"),
+                history: root.join("history.sqlite"),
+                profile: root.join("profile.json"),
+                webview: root.join("webview"),
+                root: root.clone(),
+            };
+            let shared = Arc::new(Mutex::new(Host::open(paths.clone())?));
+            let desktop = DesktopHost::from_shared(&shared);
+            assert_eq!(desktop.profile_menu_snapshot(), Some((vec![], None)));
+            let first = shared
+                .lock()
+                .map_err(|_| io::Error::other("host lock poisoned"))?
+                .save_profile(
+                    r#"{"schema_version":1,"id":"docs","name":"Documents"}"#,
+                    true,
+                    None,
+                )?;
+            let first_json = serde_json::to_value(&first)?["json"]
+                .as_str()
+                .ok_or("first json")?
+                .to_owned();
+            let _ = shared
+                .lock()
+                .map_err(|_| io::Error::other("host lock poisoned"))?
+                .save_profile(
+                    r#"{"schema_version":1,"id":"photos","name":"Photos"}"#,
+                    true,
+                    Some(&first_json),
+                )?;
+            assert_eq!(
+                desktop.profile_menu_snapshot(),
+                Some((
+                    vec![
+                        ("docs".into(), "Documents".into()),
+                        ("photos".into(), "Photos".into()),
+                    ],
+                    Some("photos".into()),
+                ))
+            );
+            {
+                let _busy = shared
+                    .lock()
+                    .map_err(|_| io::Error::other("host lock poisoned"))?;
+                assert_eq!(desktop.profile_menu_snapshot(), None);
+            }
+            desktop
+                .switch_profile("docs")
+                .map_err(|m| io::Error::other(m.key))?;
+            assert_eq!(
+                desktop.profile_menu_snapshot(),
+                Some((
+                    vec![
+                        ("docs".into(), "Documents".into()),
+                        ("photos".into(), "Photos".into()),
+                    ],
+                    Some("docs".into()),
+                ))
+            );
+            assert!(desktop.switch_profile("missing").is_err());
+            drop(shared);
+            assert_eq!(desktop.profile_menu_snapshot(), None);
+            let reopened = Host::open(paths)?;
+            assert_eq!(reopened.profile_menu_snapshot().1.as_deref(), Some("docs"));
+            Ok(())
+        })();
+        let _ = fs::remove_dir_all(&root);
+        result
     }
 }
 

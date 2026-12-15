@@ -92,7 +92,7 @@ try {
     if (!$saved -or !$saved.position -or $saved.position[0] -ne 321 -or $saved.position[1] -ne 246) { throw 'floating position was not persisted' }
     Invoke-ProbeStep 2; Wait-ProbeEvent '^floating_hide hwnd=.* visible=false '
     Wait-ProbeEvent '^floating_saved visible=false x=321 y=246 opacity=54$'
-    Wait-ProbeEvent '^floating_paint center=[0-9a-f]{6} beside=665d12 alpha=224$'
+    Wait-ProbeEvent '^floating_paint center=[0-9a-f]{6} beside=[0-9a-f]{6} alpha=224$'
     Wait-ProbeEvent '^floating_saved visible=true x=321 y=246 opacity=88$'
     Invoke-ProbeStep 3; Wait-ProbeEvent '^floating_destroyed gdi=\d+ user=\d+$'
     Measure-State 'floating_destroyed'
