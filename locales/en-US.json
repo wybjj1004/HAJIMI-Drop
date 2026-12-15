@@ -12,6 +12,12 @@
   },
   "settings": {
     "title": "{app} Settings",
+    "general_title": "General",
+    "theme": "App theme",
+    "theme_hint": "Choose dark, light, or follow your Windows system theme.",
+    "theme_system": "System",
+    "theme_dark": "Dark",
+    "theme_light": "Light",
     "language": "Display language",
     "refresh": "Refresh list",
     "hint": "Add a .json language pack to the locales folder in your data directory, then refresh the list.",
@@ -22,8 +28,11 @@
     "floating_image": "BMP image path",
     "floating_image_hint": "Leave blank for the default style. The native window uses Windows BMP images.",
     "floating_opacity": "Opacity",
+    "floating_opacity_hint": "Adjust how opaque the floating drop target appears on your desktop (20%–100%).",
     "floating_save": "Save floating target settings",
+    "floating_save_hint": "Save to apply changes to the floating drop target.",
     "always_preview": "Always preview and approve first",
+    "always_preview_hint": "Open the preview and approval dialog before executing any dropped item.",
     "floating_saved": "Floating target settings saved.",
     "preview_waiting": "Waiting for review. No files have been changed.",
     "preview_title": "Drop plan awaiting approval",
@@ -114,9 +123,11 @@
     "quit": "Quit"
   },
   "nav": {
+    "label": "Main navigation",
     "rules": "Rules & Profiles",
     "watches": "Watched Folders",
     "review": "Review Queue",
+    "review_pending": "{count} pending",
     "history": "History & Undo",
     "settings": "Settings"
   },

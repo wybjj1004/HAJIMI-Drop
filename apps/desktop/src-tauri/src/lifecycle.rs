@@ -50,10 +50,31 @@ pub fn open_settings(app: &AppHandle) -> tauri::Result<()> {
     }
     WebviewWindowBuilder::new(app, "settings", WebviewUrl::default())
         .title(app.state::<Language>().current().title())
+        .inner_size(980.0, 680.0)
+        .min_inner_size(720.0, 520.0)
+        .center()
         .data_directory(webview)
         .disable_drag_drop_handler()
         .build()?;
     Ok(())
+}
+
+pub(crate) fn parse_window_theme(theme: &str) -> Option<tauri::Theme> {
+    match theme {
+        "dark" => Some(tauri::Theme::Dark),
+        "light" => Some(tauri::Theme::Light),
+        _ => None,
+    }
+}
+
+#[tauri::command]
+pub fn set_window_theme<R: tauri::Runtime>(
+    window: tauri::WebviewWindow<R>,
+    theme: String,
+) -> Result<(), String> {
+    window
+        .set_theme(parse_window_theme(&theme))
+        .map_err(|err| err.to_string())
 }
 
 fn keep_running(code: Option<i32>) -> bool {
@@ -428,6 +449,15 @@ mod tests {
         assert!(keep_running(None));
         assert!(!keep_running(Some(0)));
         assert!(!keep_running(Some(1)));
+    }
+    #[test]
+    fn parse_window_theme_maps_known_modes_and_falls_back_to_system() {
+        assert_eq!(parse_window_theme("dark"), Some(tauri::Theme::Dark));
+        assert_eq!(parse_window_theme("light"), Some(tauri::Theme::Light));
+        assert_eq!(parse_window_theme("system"), None);
+        assert_eq!(parse_window_theme(""), None);
+        assert_eq!(parse_window_theme("invalid"), None);
+        assert_eq!(parse_window_theme("DARK"), None);
     }
 }
 

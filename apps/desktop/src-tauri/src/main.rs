@@ -44,12 +44,14 @@ fn register<R: tauri::Runtime>(builder: tauri::Builder<R>, paths: DataPaths) -> 
         lifecycle::get_drop_execution_result,
         lifecycle::get_recent_drop_execution_results,
         lifecycle::approve_drop_preview,
-        lifecycle::reject_drop_preview
+        lifecycle::reject_drop_preview,
+        lifecycle::set_window_theme
     ]);
     #[cfg(not(windows))]
     let builder = builder.invoke_handler(tauri::generate_handler![
         i18n::list_locales,
-        i18n::load_locale
+        i18n::load_locale,
+        set_window_theme
     ]);
     builder
 }
@@ -73,12 +75,29 @@ fn show_error(title: &str, message: &str) {
 }
 
 #[cfg(not(windows))]
+#[tauri::command]
+fn set_window_theme<R: tauri::Runtime>(
+    window: tauri::WebviewWindow<R>,
+    theme: String,
+) -> Result<(), String> {
+    let parsed = match theme.as_str() {
+        "dark" => Some(tauri::Theme::Dark),
+        "light" => Some(tauri::Theme::Light),
+        _ => None,
+    };
+    window.set_theme(parsed).map_err(|err| err.to_string())
+}
+
+#[cfg(not(windows))]
 fn main() -> Result<(), Box<dyn std::error::Error>> {
     let paths = DataPaths::discover()?;
     register(tauri::Builder::default(), paths)
         .setup(|app| {
             WebviewWindowBuilder::new(app, "settings", WebviewUrl::default())
                 .title(app.state::<i18n::Language>().current().title())
+                .inner_size(980.0, 680.0)
+                .min_inner_size(720.0, 520.0)
+                .center()
                 .data_directory(app.state::<DataPaths>().webview.clone())
                 .disable_drag_drop_handler()
                 .build()?;

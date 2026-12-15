@@ -12,6 +12,12 @@
   },
   "settings": {
     "title": "{app} 设置",
+    "general_title": "通用",
+    "theme": "外观主题",
+    "theme_hint": "选择深色、浅色，或跟随 Windows 系统主题。",
+    "theme_system": "跟随系统",
+    "theme_dark": "深色",
+    "theme_light": "浅色",
     "language": "界面语言",
     "refresh": "刷新列表",
     "hint": "将语言包（.json）放入数据目录的 locales 文件夹后，刷新列表即可选择。",
@@ -22,8 +28,11 @@
     "floating_image": "BMP 图像路径",
     "floating_image_hint": "留空使用默认样式；图像使用 Windows BMP 文件。",
     "floating_opacity": "透明度",
+    "floating_opacity_hint": "调整悬浮拖放框在桌面上的不透明度（20%–100%）。",
     "floating_save": "保存悬浮框设置",
+    "floating_save_hint": "保存后立即应用到当前桌面悬浮拖放框。",
     "always_preview": "始终先预览并审批",
+    "always_preview_hint": "开启后，所有拖放文件在执行前都会先打开预览与审批窗口。",
     "floating_saved": "悬浮框设置已保存。",
     "preview_waiting": "等待审核；文件尚未更改。",
     "preview_title": "待审批拖放计划",
@@ -114,9 +123,11 @@
     "quit": "退出"
   },
   "nav": {
+    "label": "主导航",
     "rules": "规则与配置",
     "watches": "目录监控",
     "review": "待审队列",
+    "review_pending": "{count} 项待审",
     "history": "历史与撤销",
     "settings": "通用设置"
   },
