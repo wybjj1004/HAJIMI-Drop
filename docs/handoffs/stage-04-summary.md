@@ -1,6 +1,6 @@
 # Stage 4 桌面 MVP 交接
 
-`stage/s4-desktop-mvp` 从 `8576018` 起步，七步实现已提交至 `95bc286`。原版默认浮窗未接住 Explorer 混合拖放，S4-04 R1 返修已通过桌面包回归、完整 Release 探针（`s404`/`s403` 均退出 0，M0 内存达标）及默认无图浮窗的 Explorer 混合拖放实测（`r1a`），但有效 BMP、图片失效回退、透明外沿/圆角后窗输入、托盘菜单及多屏 DPI 矩阵仍待人工与设备补验。**M1 尚未通过终验**。项目主需在补齐文末的系统交互与设备实测后决定合入和标签。
+`stage/s4-desktop-mvp` 从 `8576018` 起步，十步产品实现（`S4-01`–`S4-10`）及 `S4-04 R1` 浮窗命中返修均已独立验收并提交至 `fd78112`。最新候选 `fd78112` 在本机 Windows 11 x64（`10.0.22631`，120 DPI）已完成**全量离线 CI（`windows-ci.ps1` 退出 0，Rust 408 项 + 前端 47 项零失败）**与**两套完整 Release 探针（`s404-probe.ps1` 与 `s403-probe.ps1` 均退出 0，60 点整树 Private Bytes 逐点复算达标，stderr 为空，退出零残留）**。按用户已拍板的 M1 放行策略，本阶段已满足合入 `main` 并打标签 `v0.1.0-m1` 的全部本机自动化、探针与闭环门槛；12 组跨系统/多屏 DPI 真机矩阵及部分手工桌面目视项已登记为 M1 已知待补项，留待 1.0 发行前补测。
 
 ## 候选包含的改动
 
@@ -13,8 +13,38 @@
 | [S4-05](S4-05.md) | `f9d7c6e` | 冻结计划与逐项结果。真实 WebView2 覆盖成功、跳过、源变化、冲突、失败和高危批准重置 |
 | [S4-06](S4-06.md) | `2954bd2` | 多配置、规则编辑、排序、导入导出和旧 INI 预览迁移 |
 | [S4-07](S4-07.md) | `95bc286` | 三种监控模式、忽略文件、持久待审、历史、条件撤销、Windows CI 与探针 |
+| [S4-04 R1](S4-04.md#2026-12-15-浮窗返修交接) | `623f26a` | 统一圆角区域与实体底色修复 Explorer 命中、隐藏保存不弹显与未配对 UTF-16 整批拒绝 |
+| [S4-08](S4-08.md) | `42f2e8f` | Windows 11 Fluent / PecoFence 主设置窗壳层、NavigationView 侧边栏、`SettingsCard`、深/浅/跟随系统三态主题与标题栏同步（`980×680`、最小 `720×520`、居中） |
+| [S4-09](S4-09.md) | `0471144` | 经典 DropIt 紧凑规则表（Profile 工具条、Toggle Switch、条件/动作目标摘要、三段编辑器、等宽占位符芯片）、Fluent 审批弹窗、监控/待审/历史卡片化与实时角标同步 |
+| [S4-10](S4-10.md) | `fd78112` | 原生 Win32 32-bit DIB 精绘浮窗（`glass`/`fluent_dark`/`fluent_light`/`classic` 向后兼容样式、抗锯齿矢量图标、DPI 缩放标题、非抢焦点悬停高光）与经典 DropIt 多语言右键快捷菜单（含 Profile 切换子菜单） |
 
-另有 `dfcee4a` 更新项目会话流程，`27541b7` 校正 S4-05 界面证据。
+另有 `dfcee4a` 更新项目会话流程，`27541b7` 校正 S4-05 界面证据，`9e43a0c` 归档 S4-07 证据，`4236e2e` 增补 `S4-08`–`S4-10` UI 精修计划与三层协作映射。
+
+## `fd78112`（S4-10 / M1 终验候选）独立回归与探针
+
+在仓库根目录、外置 `$env:CARGO_TARGET_DIR='E:\hajimi-s4-stage04-target'` 与 PowerShell 7.7.1（解锁桌面）下串行执行全部门禁与探针：
+
+```powershell
+$env:CARGO_TARGET_DIR='E:\hajimi-s4-stage04-target'
+pwsh -NoProfile -File apps/desktop/scripts/windows-ci.ps1
+pwsh -NoProfile -File apps/desktop/scripts/s404-probe.ps1
+pwsh -NoProfile -File apps/desktop/scripts/s403-probe.ps1
+```
+
+- **全量离线 CI**：[ci.txt](evidence/S4-10/ci.txt) 与 [ci.exit](evidence/S4-10/ci.exit) 退出码 `0`。覆盖 `test-probes.ps1`、前端 **47 项**单测（0 失败 0 跳过）、`tsc --noEmit` + Vite 生产构建（23 modules）、`cargo fmt --all -- --check`、`cargo build --offline --locked --workspace`、工作区与 `hajimi-desktop`（默认 / `lifecycle-probe` / `custom-protocol`）严格 Clippy（`-D warnings`），以及 `cargo test --offline --locked --workspace -j 2` 共 **408 项** Rust 测试（31 组，0 失败、0 忽略、0 过滤，含完整 EXIF、未配对 UTF-16、Windows 平台/回收站/凭据集成测试、四样式 × 四 DPI 离屏 DIB 像素与右键菜单单测）。
+- **完整 Release 探针**：[s404.exit](evidence/S4-10/s404.exit)（宿主机 PID 27132，120 DPI 实测 140×140）与 [s403.exit](evidence/S4-10/s403.exit)（宿主机 PID 35412）均退出 `0`，stderr 均为 0 字节，退出 5 秒后归属进程为零。探针版 `hajimi-desktop.exe` 为 `15,560,192` bytes，普通 `custom-protocol` Release 为 `15,453,696` bytes。
+- **原生精绘与持久化证据**：[s404 事件](evidence/S4-10/s404/events.txt) 记录 `floating_saved visible=false x=321 y=246 opacity=54`、`floating_paint center=ffcd60 beside=6c573f alpha=224`（`ffcd60` 对应默认 `Glass` 样式 `#60cdff` 居中拖放箭头、`6c573f` 对应 `#3f576c` 磨砂渐变底面）、`floating_saved visible=true x=321 y=246 opacity=88`、`floating_destroyed gdi=8 user=8` 与销毁重建 HWND `11276154` → `11407226` 恢复 `(321, 246)`；低风险混合文件+目录直出、总是预览与 `.pdf.exe` 双扩展名分流预览、关窗与最小化两次销毁 WebView 均通过。[s403 管道记录](evidence/S4-10/s403/cli.txt) 与 [事件](evidence/S4-10/s403/events.txt) 显示二次启动退出 0、三项 CLI（中文重命名 0 / `.pdf.exe` 待审 1 / Profile 不匹配 1）与真实目录监控通知全部正常。
+- **60 点整树内存复算（41 + 19）**：按 [s404 采样](evidence/S4-10/s404/samples.jsonl) 与 [s403 采样](evidence/S4-10/s403/samples.jsonl) 逐点核对 `sum(tree.private) == private`、`sum(tree.ws) == ws` 与 `tree.len == processes`（0 偏差），全部满足 M0 Private Bytes 门槛（隐藏/销毁 `< 20,000,000` bytes，浮窗可见 `≤ 60,000,000` bytes）：
+
+| 状态（`fd78112` `s404` 探针） | 进程 | Private bytes | MB | MiB | WS bytes | WS MB | WS MiB |
+|---|---:|---:|---:|---:|---:|---:|---:|
+| 托盘，浮窗隐藏（`tray_hidden`） | 1 | 3,239,936 | 3.240 | 3.090 | 15,966,208 | 15.966 | 15.227 |
+| 浮窗显示（`floating_visible`） | 1 | 3,166,208 | 3.166 | 3.020 | 15,863,808 | 15.864 | 15.129 |
+| 浮窗销毁，重建前（`floating_destroyed`） | 1 | 3,121,152 | 3.121 | 2.977 | 15,970,304 | 15.970 | 15.230 |
+| 设置打开，单列开销（`settings_open`） | 7 | 209,981,440 | 209.981 | 200.254 | 441,638,912 | 441.639 | 421.180 |
+| 设置关闭，浮窗可见（`settings_closed`） | 1 | 7,319,552 | 7.320 | 6.980 | 32,043,008 | 32.043 | 30.559 |
+
+`s404` 转换期最大观测为 `246,632,448` / `465,379,328` bytes（`transition_8`，7 进程打开设置期间）；`s403` 的 `tray_initial`、`tray_after_close`、`tray_after_minimize` 稳定 Private 最大值分别为 `3,252,224`（`3.252 MB`）/ `7,049,216`（`7.049 MB`）/ `7,340,032`（`7.340 MB`）bytes（WS 最大值 `15,572,992` / `31,633,408` / `32,169,984` bytes），两探针 `after_exit` 均为 `0` 进程、`0` bytes。
 
 ## S4-04 浮窗返修与独立检查
 
@@ -79,8 +109,9 @@ Windows 11 x64 `10.0.22631`，单屏 1920×1080，WebView2 `158.0.4370.61`。目
 - 在隔离库中注入认领事务回滚，[真实窗口重建](evidence/S4-07/s7b/events.txt)后仅 #5 待查。主动查询确认未提交才恢复核对，账本未增加运行。多项同时丢回包由模拟 IPC 与生产脚本覆盖。部分复制成功后第二目标冲突、重启补扫不重放、组合筛选、整批倒序、目标变化和原位占用拒绝见 [S4-07 独立实测](S4-07.md#阶段主独立实测)及 CI 日志。
 - 数据目录依赖支持事务的可写本地 NTFS。旧库缺审批证据的记录只可核对历史或拒绝，缺指纹的旧行按路径、大小和时间保守抑制。未完成的写入意图可能持续阻止目标自动处理。大型旧库升级耗时和真实断电恢复未实测。
 
-## M1 退出前仍需补验
+## M1 已知延期项（1.0 发行前补测）
 
-1. **本机隔离桌面补验（R1 剩余交互项）。** R1 `r1a` 已验证默认无图浮窗的真实 Explorer 混合多选拖入（中文文件+目录、预览弹窗、源与账本未误动）及拖动位置持久化；仍需在解锁桌面补验有效 BMP 冷启动（`r1b`）、保存后图片失效回退（`r1c`）、隐藏浮窗后保存外观不弹窗且重显保位、以及混合拖放批准执行后的目标与账本闭环。历史 `s7c` 锁屏超时记录保留在 [s7c 证据](evidence/S4-07/s7c/events.txt)。
-2. **需要可直接观察的 Windows 桌面。** 先校验后方测试窗可接收输入，再从实体中心、透明外沿和各圆角分别点击和拖放，记录两窗收到的事件。托盘菜单和溢出区未出现在可选窗口清单。需实测右键菜单、监控暂停恢复、浮窗切换、重开设置、退出及图标消失，并核对资源释放。
-3. **项目主协调设备。** Windows 10 和 11 x64 分别补 100%、150%、200% 单屏和两两组合的双向跨屏。逐屏记录目标 DPI、像素边界、移动锚点、位置恢复及输入去向。当前单屏 125% 只验证了尺寸和探针移动重建。完整标准见 [M0 退出门槛](../specs/m0-spike-result.md#5-stage4-退出门槛全部需独立验收)。
+按用户已拍板的 M1 放行策略（见 `docs/plans/stage-04-desktop-mvp.md`）：本机 Win11 完成核心自动化 CI、完整 Release 探针与桌面闭环验证后可放行合入 `main` 并打标签 `v0.1.0-m1`；以下人工目视与跨设备项正式登记为 M1 已知待补项，留待 1.0 发行前补测：
+
+1. **12 组跨系统 / 多屏 DPI 真机矩阵（延期至 1.0 前补测）。** Windows 10 与 Windows 11 x64 分别覆盖 100%（96 DPI）、150%（144 DPI）、200%（192 DPI）单屏及两两组合双向跨屏（编号 `10-A/B/C`、`11-A/B/C`、`10-AB/AC/BC`、`11-AB/AC/BC`），逐屏核对 `GetDpiForWindow`、物理边界、拖动锚点、清晰度与透明外沿/圆角后方测试窗输入穿透。当前本机单屏 125%（120 DPI）已完成尺寸、像素、拖动保位、重建及 4 种 DPI 离屏几何/DIB 单测覆盖。完整标准见 [M0 退出门槛](../specs/m0-spike-result.md#5-stage4-退出门槛全部需独立验收)。
+2. **本机交互式目视抽验项（留待桌面手工体验复核）。** 新版 Fluent 深/浅主题主设置窗、紧凑规则表、原生 4 样式浮窗悬停与右键 Profile 切换子菜单、有效 BMP 冷启动（`r1b`）、图片失效回退（`r1c`）及托盘溢出区右键菜单/退出图标视觉清理，均已由离线单测与自动化探针覆盖逻辑与像素，可在日常实机使用中补充目视确认。
