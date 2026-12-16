@@ -45,10 +45,10 @@
 - 记录返回的 thread ID。使用当前可用的 `mcp__codex_app__wait_threads` 等待可观察的线程/轮次状态，再用 `mcp__codex_app__read_thread` 核验轮次详情、最终交接和工具输出；若该运行环境未暴露等待工具，则通过 `read_thread` 及支持的列表接口观察状态。超时或暂时没有新消息不代表完成、停止或交出写入权。必要时用 `mcp__codex_app__send_message_to_thread` 索取检查点。收到最终交接后仍需核验工作区 diff、准确交接单、测试退出码、后台命令退出，以及输出稳定性。
 - 若 API 或权限拒绝创建，保留真实错误并报告；不得伪造身份、改用未授权会话或 API、覆盖现有写入者、在他人运行时抢写工作区。维持当前步骤 blocker，继续其他独立工作。
 
-## 5. 无 `create_thread` 工具的宿主环境（如 Antigravity）协作约定
+## 5. Antigravity 宿主环境的三层嵌套子会话约定（用户授权）
 
-当运行环境未暴露官方文档化的顶层会话创建工具（如 Codex 的 `mcp__codex_app__create_thread`）时，**严禁调用未文档化的本机内部 RPC / shell 会话 API，也不得以子代理（subagent）冒充独立顶层新会话**；改由人工接力启动真正的独立顶层新会话：
+在 Antigravity 宿主环境下（无 `mcp__codex_app__create_thread` 工具），经用户明确授权，采用 Antigravity 官方原生 **三层嵌套子会话（`define_subagent` / `invoke_subagent`）** 自动持续推进，同样严守独立上下文、单一写入者与独立验收纪律（严禁调用未文档化的本机内部 RPC / shell 会话 API）：
 
-- **项目主会话**：维护总路线图与阶段计划；每到派发阶段时输出**标准阶段派发单**（含分支、基线提交、步骤文档与约束），由用户在界面手动新建并命名独立顶层**阶段主会话**；阶段完成后独立审查并合入 `main`、打标签。
-- **阶段主会话**：在对应 `stage/*` 分支上，一次只为单个原子步骤输出**标准步骤派发单**，由用户新建独立顶层**开发子会话**执行；待其写入 `docs/handoffs/<STEP-ID>.md` 并停止写入后，阶段主会话独立核查 `git diff`、重跑测试/clippy/build，通过后再于 `stage/*` 执行 `git commit`，再派下一步。
-- **开发子会话**：每个原子步骤均为全新独立会话，仅实现单步目标、本地 TDD 自测并写交接单，**不执行 `git commit` / 合并 / 推送**。
+- **项目主会话（Project Master）**：当前顶层主对话。维护总路线图与阶段计划，不直接编写产品业务代码；通过 `define_subagent`（`EnableWriteTools: true`, `EnableSubagentTools: true`）与 `invoke_subagent`（`Workspace: "inherit"`）为每个阶段派发独立的**阶段主会话**；阶段完成后独立核验 diff/测试/探针证据，合入 `main`、打标签，再规划并派发下一阶段主会话。
+- **阶段主会话（Stage Master）**：每个阶段由独立子会话担任，负责单个 `stage/*` 分支，不直接编写产品业务代码；按阶段计划一次仅通过 `invoke_subagent`（`EnableWriteTools: true`, `EnableSubagentTools: false`, `Workspace: "inherit"`）派发一个**开发子会话**；待该开发子会话结束并产出 `docs/handoffs/<STEP-ID>.md` 后，独立核查 `git status`/`git diff`、重跑该步测试/fmt/严格 Clippy/前端构建，校验通过后于 `stage/*` 执行 `git commit`，再派发下一步；全部步骤完成后执行整阶段回归与探针并提交 `docs/handoffs/stage-NN-summary.md` 交回项目主会话。
+- **开发子会话（Dev Child）**：每个原子步骤对应一个全新独立子会话，仅实现单步目标、遵循 TDD 本地自测并写入 `docs/handoffs/<STEP-ID>.md`；**默认不执行 `git commit` / 合并 / 推送**。
