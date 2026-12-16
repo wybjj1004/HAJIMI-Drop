@@ -6,11 +6,16 @@ import { clearMocks, mockIPC } from "@tauri-apps/api/mocks";
 import { pickFolder, pickImageFile, startupApi } from "../api/dialogs.ts";
 import {
   browseImagePath,
+  FLOATING_SIZES,
   FLOATING_STYLES,
   nextRadioIndex,
+  normalizeFloatingSize,
   normalizeFloatingStyle,
+  normalizeProfileImages,
+  resolveScopedImage,
   syncRadioCards,
   syncTooltip,
+  updateScopedImage,
 } from "./preferencesHelpers.ts";
 
 function collectKeys(value: unknown, prefix = ""): string[] {
@@ -34,6 +39,45 @@ test("normalizeFloatingStyle accepts all 4 Win32 styles and defaults to glass", 
   for (const invalid of [null, undefined, "", "GLASS", "unknown", 123]) {
     assert.equal(normalizeFloatingStyle(invalid), "glass");
   }
+});
+
+test("normalizeFloatingSize accepts small/medium/large and defaults to medium", () => {
+  for (const size of FLOATING_SIZES) {
+    assert.equal(normalizeFloatingSize(size), size);
+  }
+  for (const invalid of [null, undefined, "", "LARGE", "xl", 104]) {
+    assert.equal(normalizeFloatingSize(invalid), "medium");
+  }
+});
+
+test("per-profile icon scope helpers resolve, update, clear, and normalize entries", () => {
+  const initial = normalizeProfileImages({
+    photos: "  C:\\Icons\\photos.png ",
+    "": "C:\\Icons\\ignored.bmp",
+    empty: "   ",
+    bad: 42,
+  });
+  assert.deepEqual(initial, { photos: "C:\\Icons\\photos.png" });
+  assert.deepEqual(normalizeProfileImages(null), {});
+  assert.deepEqual(normalizeProfileImages(["nope"]), {});
+
+  assert.equal(resolveScopedImage("", "C:\\Icons\\global.ico", initial), "C:\\Icons\\global.ico");
+  assert.equal(resolveScopedImage("photos", "C:\\Icons\\global.ico", initial), "C:\\Icons\\photos.png");
+  assert.equal(resolveScopedImage("docs", "C:\\Icons\\global.ico", initial), "");
+
+  const setProfile = updateScopedImage("docs", " C:\\Icons\\docs.jpg ", "C:\\Icons\\global.ico", initial);
+  assert.equal(setProfile.globalImage, "C:\\Icons\\global.ico");
+  assert.deepEqual(setProfile.profileImages, {
+    photos: "C:\\Icons\\photos.png",
+    docs: "C:\\Icons\\docs.jpg",
+  });
+
+  const cleared = updateScopedImage("photos", "   ", setProfile.globalImage, setProfile.profileImages);
+  assert.deepEqual(cleared.profileImages, { docs: "C:\\Icons\\docs.jpg" });
+
+  const updatedGlobal = updateScopedImage("", " C:\\Icons\\new.png ", cleared.globalImage, cleared.profileImages);
+  assert.equal(updatedGlobal.globalImage, "C:\\Icons\\new.png");
+  assert.deepEqual(updatedGlobal.profileImages, { docs: "C:\\Icons\\docs.jpg" });
 });
 
 test("syncRadioCards updates checked state and roving tabindex for theme and floating style cards", () => {
@@ -178,6 +222,23 @@ test("zh-CN and en-US locale catalogs have identical keys and index.html stays C
     "settings.dialog_pick_folder",
     "settings.dialog_pick_image",
     "settings.dialog_image_filter",
+    "settings.floating_size",
+    "settings.floating_size_hint",
+    "settings.floating_size_small",
+    "settings.floating_size_medium",
+    "settings.floating_size_large",
+    "settings.floating_image_scope",
+    "settings.floating_image_scope_global",
+    "settings.floating_image_scope_profile",
+    "settings.floating_wheel_switch",
+    "settings.floating_wheel_switch_hint",
+    "settings.floating_lock_position",
+    "settings.floating_lock_position_hint",
+    "settings.floating_auto_hide_edge",
+    "settings.floating_auto_hide_edge_hint",
+    "watch.ctrl_drop_added",
+    "watch.ctrl_drop_none",
+    "watch.ctrl_drop_failed",
   ]) {
     assert.ok(zhKeys.includes(required), `missing locale key: ${required}`);
   }

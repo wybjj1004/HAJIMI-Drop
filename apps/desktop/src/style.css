@@ -139,6 +139,10 @@ label {
 .icon[data-glyph="pause"]::before { content: "\e769"; }
 .icon[data-glyph="startup"]::before { content: "\e7e8"; }
 .icon[data-glyph="tray"]::before { content: "\e921"; }
+.icon[data-glyph="size"]::before { content: "\e740"; }
+.icon[data-glyph="wheel"]::before { content: "\e962"; }
+.icon[data-glyph="lock"]::before { content: "\e72e"; }
+.icon[data-glyph="dock"]::before { content: "\e90c"; }
 
 /* Base controls */
 button,
@@ -884,6 +888,54 @@ select option {
 .path-input-row button {
   flex-shrink: 0;
   white-space: nowrap;
+}
+
+.segmented-radio-group {
+  display: inline-grid;
+  grid-template-columns: repeat(3, minmax(0, auto));
+  gap: 3px;
+  padding: 3px;
+  border-radius: 6px;
+  background: var(--control);
+  border: 1px solid var(--control-stroke);
+}
+
+.segmented-radio-btn {
+  padding: 5px 11px;
+  border-radius: 4px;
+  border: 1px solid transparent;
+  background: transparent;
+  color: var(--text2);
+  font-size: 0.78rem;
+  font-weight: 500;
+  white-space: nowrap;
+}
+
+.segmented-radio-btn:hover:enabled {
+  opacity: 1;
+  background: var(--control-hover);
+  color: var(--text);
+}
+
+.segmented-radio-btn[aria-checked="true"] {
+  background: var(--card);
+  color: var(--text);
+  border-color: var(--accent);
+  box-shadow: 0 0 0 1px color-mix(in srgb, var(--accent) 25%, transparent);
+  font-weight: 600;
+}
+
+.icon-binding-controls {
+  display: grid;
+  grid-template-columns: minmax(150px, 210px) minmax(0, 1fr);
+  gap: 8px;
+  align-items: center;
+}
+
+@media (max-width: 680px) {
+  .icon-binding-controls {
+    grid-template-columns: minmax(0, 1fr);
+  }
 }
 
 .slider-control {

@@ -1,4 +1,5 @@
 export type FloatingStyle = "glass" | "fluent_dark" | "fluent_light" | "classic";
+export type FloatingSize = "small" | "medium" | "large";
 
 export const FLOATING_STYLES: readonly FloatingStyle[] = [
   "glass",
@@ -6,6 +7,21 @@ export const FLOATING_STYLES: readonly FloatingStyle[] = [
   "fluent_light",
   "classic",
 ];
+
+export const FLOATING_SIZES: readonly FloatingSize[] = ["small", "medium", "large"];
+
+export type FloatingSettingsPayload = {
+  image: string | null;
+  opacity: number;
+  always_preview: boolean;
+  position: [number, number] | null;
+  style: FloatingStyle;
+  size: FloatingSize;
+  wheel_switch_profile: boolean;
+  lock_position: boolean;
+  auto_hide_edge: boolean;
+  profile_images: Record<string, string>;
+};
 
 export type RadioCardTarget = {
   value: string;
@@ -22,6 +38,53 @@ export function normalizeFloatingStyle(value: unknown): FloatingStyle {
   return typeof value === "string" && (FLOATING_STYLES as readonly string[]).includes(value)
     ? (value as FloatingStyle)
     : "glass";
+}
+
+export function normalizeFloatingSize(value: unknown): FloatingSize {
+  return typeof value === "string" && (FLOATING_SIZES as readonly string[]).includes(value)
+    ? (value as FloatingSize)
+    : "medium";
+}
+
+export function resolveScopedImage(
+  scope: string,
+  globalImage: string,
+  profileImages: Readonly<Record<string, string>>,
+): string {
+  return scope ? (profileImages[scope] ?? "") : globalImage;
+}
+
+export function updateScopedImage(
+  scope: string,
+  nextPath: string,
+  globalImage: string,
+  profileImages: Readonly<Record<string, string>>,
+): { globalImage: string; profileImages: Record<string, string> } {
+  const cleaned = nextPath.trim();
+  const nextProfileImages: Record<string, string> = { ...profileImages };
+  if (!scope) {
+    return { globalImage: cleaned, profileImages: nextProfileImages };
+  }
+  if (cleaned) {
+    nextProfileImages[scope] = cleaned;
+  } else {
+    delete nextProfileImages[scope];
+  }
+  return { globalImage, profileImages: nextProfileImages };
+}
+
+export function normalizeProfileImages(value: unknown): Record<string, string> {
+  if (typeof value !== "object" || value === null || Array.isArray(value)) {
+    return {};
+  }
+  const result: Record<string, string> = {};
+  for (const [key, entry] of Object.entries(value)) {
+    const id = key.trim();
+    if (id && typeof entry === "string" && entry.trim().length > 0) {
+      result[id] = entry.trim();
+    }
+  }
+  return result;
 }
 
 export function syncRadioCards(cards: readonly RadioCardTarget[], selected: string): void {

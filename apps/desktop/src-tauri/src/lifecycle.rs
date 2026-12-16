@@ -168,6 +168,59 @@ impl DesktopHost {
         is_preview
     }
 
+    pub fn add_ctrl_drop_watches(&self, app: &AppHandle, paths: Vec<std::path::PathBuf>) -> usize {
+        let Some(shared) = self.0.upgrade() else {
+            return 0;
+        };
+        let Ok(mut host) = shared.try_lock() else {
+            notify(
+                app,
+                Notices {
+                    failures: 1,
+                    detail: Some("watch.ctrl_drop_failed"),
+                    ..Default::default()
+                },
+            );
+            return 0;
+        };
+        let result = host.add_ctrl_drop_watches(&paths);
+        drop(host);
+        match result {
+            Ok(added) if added > 0 => {
+                notify(
+                    app,
+                    Notices {
+                        detail: Some("watch.ctrl_drop_added"),
+                        detail_count: Some(added),
+                        ..Default::default()
+                    },
+                );
+                added
+            }
+            Ok(_) => {
+                notify(
+                    app,
+                    Notices {
+                        detail: Some("watch.ctrl_drop_none"),
+                        ..Default::default()
+                    },
+                );
+                0
+            }
+            Err(key) => {
+                notify(
+                    app,
+                    Notices {
+                        failures: 1,
+                        detail: Some(key),
+                        ..Default::default()
+                    },
+                );
+                0
+            }
+        }
+    }
+
     pub fn dispatch(&self, app: &AppHandle, request: Request) -> Response {
         let Some(shared) = self.0.upgrade() else {
             return Response::Rejected {
@@ -291,22 +344,28 @@ pub fn get_profiles(host: tauri::State<'_, DesktopHost>) -> Result<ProfileState,
 }
 
 #[tauri::command(async)]
-pub fn save_profile(
+pub fn save_profile<R: tauri::Runtime>(
+    app: tauri::AppHandle<R>,
     host: tauri::State<'_, DesktopHost>,
     json: String,
     create: bool,
     expected: Option<String>,
 ) -> Result<ProfileState, LocalizedMessage> {
-    host.with_host(|h| h.save_profile(&json, create, expected.as_deref()))
+    let state = host.with_host(|h| h.save_profile(&json, create, expected.as_deref()))?;
+    crate::drop_window::sync_active_profile(&app);
+    Ok(state)
 }
 
 #[tauri::command(async)]
-pub fn select_profile(
+pub fn select_profile<R: tauri::Runtime>(
+    app: tauri::AppHandle<R>,
     host: tauri::State<'_, DesktopHost>,
     id: String,
     expected: Option<String>,
 ) -> Result<ProfileState, LocalizedMessage> {
-    host.with_host(|h| h.select_profile(&id, expected.as_deref()))
+    let state = host.with_host(|h| h.select_profile(&id, expected.as_deref()))?;
+    crate::drop_window::sync_active_profile(&app);
+    Ok(state)
 }
 
 #[tauri::command(async)]
@@ -358,7 +417,7 @@ impl Services {
     }
 }
 fn notify(app: &AppHandle, notes: Notices) {
-    if notes.reviews == 0 && notes.failures == 0 {
+    if notes.reviews == 0 && notes.failures == 0 && notes.detail.is_none() {
         return;
     }
     let handle = app.clone();
@@ -396,18 +455,21 @@ pub fn run(paths: DataPaths, pipe: Pipe) -> Result<(), Box<dyn std::error::Error
                 }
             }
         }
-        #[cfg(feature = "lifecycle-probe")]
         RunEvent::WindowEvent {
             label,
             event: WindowEvent::Destroyed,
             ..
         } if label == "settings" => {
-            crate::probe::record(handle, "destroyed");
-            if let Some(geometry) = crate::drop_window::probe_geometry() {
-                crate::probe::record(
-                    handle,
-                    &format!("settings_closed floating_visible={}", geometry.visible),
-                );
+            crate::drop_window::reload_saved_settings(handle);
+            #[cfg(feature = "lifecycle-probe")]
+            {
+                crate::probe::record(handle, "destroyed");
+                if let Some(geometry) = crate::drop_window::probe_geometry() {
+                    crate::probe::record(
+                        handle,
+                        &format!("settings_closed floating_visible={}", geometry.visible),
+                    );
+                }
             }
         }
         RunEvent::WindowEvent {
@@ -550,6 +612,88 @@ mod tests {
             assert_eq!(desktop.profile_menu_snapshot(), None);
             let reopened = Host::open(paths)?;
             assert_eq!(reopened.profile_menu_snapshot().1.as_deref(), Some("docs"));
+            Ok(())
+        })();
+        let _ = fs::remove_dir_all(&root);
+        result
+    }
+
+    #[test]
+    fn ctrl_drop_watches_always_use_review_non_recursive_and_filter_invalid_paths(
+    ) -> Result<(), Box<dyn std::error::Error>> {
+        use crate::paths::Mode;
+        use std::fs;
+        let root = std::env::current_exe()?.with_file_name(format!(
+            "s45-ctrl-drop-{}-{:?}",
+            std::process::id(),
+            std::thread::current().id()
+        ));
+        let data = root.join("data");
+        let inbox_a = root.join("InboxA");
+        let inbox_b = root.join("InboxB");
+        let plain_file = root.join("note.txt");
+        fs::create_dir_all(&data)?;
+        fs::create_dir_all(&inbox_a)?;
+        fs::create_dir_all(&inbox_b)?;
+        fs::write(&plain_file, b"file")?;
+
+        let result = (|| -> Result<(), Box<dyn std::error::Error>> {
+            let paths = DataPaths {
+                mode: Mode::Portable,
+                locales: data.join("locales"),
+                history: data.join("history.sqlite"),
+                profile: data.join("profile.json"),
+                webview: data.join("webview"),
+                root: data.clone(),
+            };
+            let mut host = Host::open(paths.clone())?;
+            // Without an active profile, refuses cleanly without writing watches.json.
+            assert_eq!(
+                host.add_ctrl_drop_watches(std::slice::from_ref(&inbox_a)),
+                Err("drop.profile_unavailable")
+            );
+            assert!(!data.join("watches.json").exists());
+
+            host.save_profile(
+                r#"{"schema_version":1,"id":"docs","name":"Documents"}"#,
+                true,
+                None,
+            )?;
+
+            // Files, missing dirs, and protected data root yield Ok(0) without mutating disk.
+            let ignored = host.add_ctrl_drop_watches(&[
+                plain_file.clone(),
+                root.join("does-not-exist"),
+                data.clone(),
+            ]);
+            assert_eq!(ignored, Ok(0));
+            assert!(!data.join("watches.json").exists());
+
+            // Valid local dirs + duplicate entry in same batch -> adds only distinct dirs in Review + non-recursive.
+            let added = host.add_ctrl_drop_watches(&[
+                inbox_a.clone(),
+                plain_file.clone(),
+                inbox_a.clone(),
+                inbox_b.clone(),
+            ]);
+            assert_eq!(added, Ok(2));
+
+            // Re-dropping already watched folder adds 0.
+            assert_eq!(
+                host.add_ctrl_drop_watches(std::slice::from_ref(&inbox_a)),
+                Ok(0)
+            );
+
+            // Verify persisted watches.json enforces Review + recursive: false.
+            let persisted: serde_json::Value =
+                serde_json::from_str(&fs::read_to_string(data.join("watches.json"))?)?;
+            let folders = persisted["folders"].as_array().ok_or("folders array")?;
+            assert_eq!(folders.len(), 2);
+            for folder in folders {
+                assert_eq!(folder["profile_id"], "docs");
+                assert_eq!(folder["mode"], "review");
+                assert_eq!(folder["recursive"], false);
+            }
             Ok(())
         })();
         let _ = fs::remove_dir_all(&root);

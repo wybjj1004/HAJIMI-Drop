@@ -4,7 +4,7 @@ import builtin from "../../../locales/zh-CN.json";
 import { listLocales, loadLocale, type Locale, type LocaleMeta, translator } from "./i18n";
 import { startupApi } from "./api/dialogs";
 import { operations } from "./api/operations";
-import { loadFloatingTarget, renderFloatingTarget } from "./views/FloatingTarget";
+import { loadFloatingTarget, refreshFloatingProfiles, renderFloatingTarget } from "./views/FloatingTarget";
 import { loadPendingDropPreviews, renderDropPreviews } from "./views/DropPreview";
 import { loadRules, renderRules } from "./views/RulesView";
 import { nextRadioIndex, syncRadioCards, syncTooltip } from "./views/preferencesHelpers";
@@ -142,6 +142,7 @@ function show(page: string, run?: number) {
   updatePageTitle(renderedLocale);
   if (page === "watches" || page === "review") loadWatches(page);
   if (page === "history") loadHistory(run);
+  if (page === "preferences") void refreshFloatingProfiles();
   void refreshReviewBadge();
 }
 

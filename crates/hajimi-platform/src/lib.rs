@@ -14,6 +14,8 @@ pub mod windows;
 pub mod windows_dialogs;
 #[cfg(windows)]
 pub mod windows_fs;
+#[cfg(windows)]
+pub mod windows_image;
 
 /// Stable operation codes for localized diagnostics and fault injection.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
@@ -26,6 +28,7 @@ pub enum PlatformOperation {
     AutostartWrite,
     LockProbe,
     FileDialog,
+    ImageDecode,
 }
 
 impl PlatformOperation {
@@ -39,6 +42,7 @@ impl PlatformOperation {
             Self::AutostartWrite => "autostart_write",
             Self::LockProbe => "lock_probe",
             Self::FileDialog => "file_dialog",
+            Self::ImageDecode => "image_decode",
         }
     }
 }

@@ -155,6 +155,7 @@ pub struct Notices {
     pub reviews: usize,
     pub failures: usize,
     pub detail: Option<&'static str>,
+    pub detail_count: Option<usize>,
 }
 impl Notices {
     fn consume(&mut self, result: Result<Vec<SchedulerEvent>, SchedulerError>) -> Outcome {

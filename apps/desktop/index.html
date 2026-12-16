@@ -362,33 +362,90 @@
                   </div>
                 </div>
 
-                <div class="settings-card settings-card-wide">
-                  <span class="card-icon icon" data-glyph="image" aria-hidden="true"></span>
+                <div class="settings-card">
+                  <span class="card-icon icon" data-glyph="size" aria-hidden="true"></span>
                   <div class="card-body">
                     <div class="card-title-row">
-                      <label class="card-title" for="floating-image"></label>
+                      <span id="floating-size-label" class="card-title"></span>
                       <span class="info-tip-wrap">
                         <button
                           type="button"
                           class="info-tip"
-                          data-tip-for="floating-image-hint"
-                          aria-describedby="floating-image-hint"
+                          data-tip-for="floating-size-hint"
+                          aria-describedby="floating-size-hint"
                         >
                           <span class="icon" data-glyph="info" aria-hidden="true"></span>
                         </button>
-                        <span id="floating-image-hint" class="info-tip-popover" role="tooltip"></span>
+                        <span id="floating-size-hint" class="info-tip-popover" role="tooltip"></span>
                       </span>
                     </div>
                   </div>
-                  <div class="card-control card-control-wide path-input-row">
-                    <input
-                      id="floating-image"
-                      type="text"
-                      autocomplete="off"
-                      spellcheck="false"
-                      aria-describedby="floating-image-hint"
-                    />
-                    <button type="button" id="browse-floating-image" class="secondary"></button>
+                  <div
+                    id="floating-size-group"
+                    class="card-control segmented-radio-group"
+                    role="radiogroup"
+                    aria-labelledby="floating-size-label"
+                    aria-describedby="floating-size-hint"
+                  >
+                    <button
+                      type="button"
+                      role="radio"
+                      class="segmented-radio-btn"
+                      data-floating-size="small"
+                      aria-checked="false"
+                      tabindex="-1"
+                    ></button>
+                    <button
+                      type="button"
+                      role="radio"
+                      class="segmented-radio-btn"
+                      data-floating-size="medium"
+                      aria-checked="true"
+                      tabindex="0"
+                    ></button>
+                    <button
+                      type="button"
+                      role="radio"
+                      class="segmented-radio-btn"
+                      data-floating-size="large"
+                      aria-checked="false"
+                      tabindex="-1"
+                    ></button>
+                  </div>
+                </div>
+
+                <div class="settings-card settings-card-stacked">
+                  <div class="settings-card-header">
+                    <span class="card-icon icon" data-glyph="image" aria-hidden="true"></span>
+                    <div class="card-body">
+                      <div class="card-title-row">
+                        <label class="card-title" for="floating-image"></label>
+                        <span class="info-tip-wrap">
+                          <button
+                            type="button"
+                            class="info-tip"
+                            data-tip-for="floating-image-hint"
+                            aria-describedby="floating-image-hint"
+                          >
+                            <span class="icon" data-glyph="info" aria-hidden="true"></span>
+                          </button>
+                          <span id="floating-image-hint" class="info-tip-popover" role="tooltip"></span>
+                        </span>
+                      </div>
+                    </div>
+                  </div>
+                  <div class="icon-binding-controls">
+                    <select id="floating-image-scope"></select>
+                    <div class="path-input-row">
+                      <input
+                        id="floating-image"
+                        type="text"
+                        autocomplete="off"
+                        spellcheck="false"
+                        aria-describedby="floating-image-hint"
+                      />
+                      <button type="button" id="browse-floating-image" class="secondary"></button>
+                    </div>
                   </div>
                 </div>
 
@@ -444,6 +501,89 @@
                   <div class="card-control">
                     <label class="switch">
                       <input id="always-preview" type="checkbox" aria-describedby="always-preview-hint" />
+                      <span class="switch-track" aria-hidden="true"></span>
+                    </label>
+                  </div>
+                </div>
+
+                <div class="settings-card">
+                  <span class="card-icon icon" data-glyph="wheel" aria-hidden="true"></span>
+                  <div class="card-body">
+                    <div class="card-title-row">
+                      <label class="card-title" for="wheel-switch-profile"></label>
+                      <span class="info-tip-wrap">
+                        <button
+                          type="button"
+                          class="info-tip"
+                          data-tip-for="wheel-switch-profile-hint"
+                          aria-describedby="wheel-switch-profile-hint"
+                        >
+                          <span class="icon" data-glyph="info" aria-hidden="true"></span>
+                        </button>
+                        <span id="wheel-switch-profile-hint" class="info-tip-popover" role="tooltip"></span>
+                      </span>
+                    </div>
+                  </div>
+                  <div class="card-control">
+                    <label class="switch">
+                      <input
+                        id="wheel-switch-profile"
+                        type="checkbox"
+                        checked
+                        aria-describedby="wheel-switch-profile-hint"
+                      />
+                      <span class="switch-track" aria-hidden="true"></span>
+                    </label>
+                  </div>
+                </div>
+
+                <div class="settings-card">
+                  <span class="card-icon icon" data-glyph="lock" aria-hidden="true"></span>
+                  <div class="card-body">
+                    <div class="card-title-row">
+                      <label class="card-title" for="lock-position"></label>
+                      <span class="info-tip-wrap">
+                        <button
+                          type="button"
+                          class="info-tip"
+                          data-tip-for="lock-position-hint"
+                          aria-describedby="lock-position-hint"
+                        >
+                          <span class="icon" data-glyph="info" aria-hidden="true"></span>
+                        </button>
+                        <span id="lock-position-hint" class="info-tip-popover" role="tooltip"></span>
+                      </span>
+                    </div>
+                  </div>
+                  <div class="card-control">
+                    <label class="switch">
+                      <input id="lock-position" type="checkbox" aria-describedby="lock-position-hint" />
+                      <span class="switch-track" aria-hidden="true"></span>
+                    </label>
+                  </div>
+                </div>
+
+                <div class="settings-card">
+                  <span class="card-icon icon" data-glyph="dock" aria-hidden="true"></span>
+                  <div class="card-body">
+                    <div class="card-title-row">
+                      <label class="card-title" for="auto-hide-edge"></label>
+                      <span class="info-tip-wrap">
+                        <button
+                          type="button"
+                          class="info-tip"
+                          data-tip-for="auto-hide-edge-hint"
+                          aria-describedby="auto-hide-edge-hint"
+                        >
+                          <span class="icon" data-glyph="info" aria-hidden="true"></span>
+                        </button>
+                        <span id="auto-hide-edge-hint" class="info-tip-popover" role="tooltip"></span>
+                      </span>
+                    </div>
+                  </div>
+                  <div class="card-control">
+                    <label class="switch">
+                      <input id="auto-hide-edge" type="checkbox" aria-describedby="auto-hide-edge-hint" />
                       <span class="switch-track" aria-hidden="true"></span>
                     </label>
                   </div>

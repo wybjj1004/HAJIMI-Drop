@@ -25,6 +25,7 @@ fn register<R: tauri::Runtime>(builder: tauri::Builder<R>, paths: DataPaths) -> 
         i18n::load_locale,
         drop_window::get_floating_settings,
         drop_window::set_floating_settings,
+        drop_window::preview_floating_settings,
         commands::profiles::preview_profile_import,
         lifecycle::get_watches,
         lifecycle::save_watches,
