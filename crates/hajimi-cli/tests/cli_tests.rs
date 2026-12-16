@@ -613,3 +613,26 @@ fn locale_extensions_fall_back_and_invalid_profile_errors_identify_the_file() {
     );
     c.untouched();
 }
+
+// P1-03 / P1-07a: CLI offline discovery uses shared discover_targets_fixed_point to resolve multi-hop rename_new collisions.
+#[test]
+fn cli_rename_new_multi_hop_collision_discovers_fixed_point_target() {
+    let c = Case::new();
+    c.write("sorted.txt", "existing-0");
+    c.write("sorted (1).txt", "existing-1");
+    c.profile(json!({
+        "type": "rename",
+        "template": "sorted.txt",
+        "conflict_policy": "rename_new"
+    }));
+    let preview = c.invoke(&["run", "--config", "p.json", "in.txt"], 0);
+    contains(&preview, &["sorted (2).txt", "rename_new"]);
+    // Still requires explicit review before --apply and leaves both existing files untouched.
+    contains(&c.apply(1), &["planner.review_required"]);
+    assert_eq!(fs::read(c.root.join("sorted.txt")).unwrap(), b"existing-0");
+    assert_eq!(
+        fs::read(c.root.join("sorted (1).txt")).unwrap(),
+        b"existing-1"
+    );
+    assert!(!c.root.join("sorted (2).txt").exists());
+}

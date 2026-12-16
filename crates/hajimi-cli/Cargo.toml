@@ -10,6 +10,9 @@ description.workspace = true
 name = "hajimi-drop"
 path = "src/main.rs"
 
+[features]
+probe-pipe = []
+
 [dependencies]
 hajimi-core = { path = "../hajimi-core" }
 hajimi-platform = { path = "../hajimi-platform" }

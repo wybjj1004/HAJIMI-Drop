@@ -3,19 +3,36 @@
 //! buffers without external Rust image crates (100% offline).
 #![allow(unsafe_code)] // FFI is confined to this OS module; every COM object and apartment uses RAII.
 
+pub use crate::is_unsafe_external_path;
 use crate::{PlatformError, PlatformErrorKind as Kind, PlatformOperation as Op};
-use std::{ffi::OsStr, fs, os::windows::ffi::OsStrExt, path::Path};
+use std::{
+    ffi::OsStr,
+    fs::File,
+    io::Read,
+    os::windows::{ffi::OsStrExt, io::FromRawHandle},
+    path::Path,
+};
 use windows::{
-    core::{Error as WinError, PCWSTR},
+    core::{Error as WinError, GUID, PCWSTR},
     Win32::{
         Foundation::{
             ERROR_ACCESS_DENIED, ERROR_FILE_NOT_FOUND, ERROR_INVALID_PARAMETER,
             ERROR_PATH_NOT_FOUND, GENERIC_READ, RPC_E_CHANGED_MODE, WIN32_ERROR,
         },
         Graphics::Imaging::{
-            CLSID_WICImagingFactory, GUID_WICPixelFormat32bppPBGRA, IWICBitmapDecoder,
-            IWICBitmapFrameDecode, IWICFormatConverter, IWICImagingFactory,
-            WICBitmapDitherTypeNone, WICBitmapPaletteTypeCustom, WICDecodeMetadataCacheOnDemand,
+            CLSID_WICImagingFactory, GUID_ContainerFormatBmp, GUID_ContainerFormatIco,
+            GUID_ContainerFormatJpeg, GUID_ContainerFormatPng, GUID_WICPixelFormat32bppPBGRA,
+            IWICBitmapDecoder, IWICBitmapFrameDecode, IWICFormatConverter, IWICImagingFactory,
+            IWICStream, WICBitmapDitherTypeNone, WICBitmapPaletteTypeCustom,
+            WICDecodeMetadataCacheOnDemand,
+        },
+        Storage::FileSystem::{
+            CreateFileW, GetFileAttributesW, GetFileInformationByHandle, GetFileType,
+            BY_HANDLE_FILE_INFORMATION, FILE_ATTRIBUTE_DEVICE, FILE_ATTRIBUTE_DIRECTORY,
+            FILE_ATTRIBUTE_OFFLINE, FILE_ATTRIBUTE_RECALL_ON_DATA_ACCESS,
+            FILE_ATTRIBUTE_RECALL_ON_OPEN, FILE_ATTRIBUTE_REPARSE_POINT, FILE_FLAG_OPEN_NO_RECALL,
+            FILE_FLAG_OPEN_REPARSE_POINT, FILE_SHARE_DELETE, FILE_SHARE_READ, FILE_TYPE_DISK,
+            INVALID_FILE_ATTRIBUTES, OPEN_EXISTING,
         },
         System::Com::{
             CoCreateInstance, CoInitializeEx, CoUninitialize, CLSCTX_INPROC_SERVER,
@@ -50,20 +67,87 @@ pub fn is_supported_image_extension(path: &Path) -> bool {
     })
 }
 
-/// Decode a local BMP, PNG, JPG/JPEG, or ICO file into 32-bit premultiplied BGRA via WIC.
-/// For multi-frame ICO files, selects the largest valid frame within `MAX_IMAGE_DIMENSION`.
-pub fn decode_image_bgra(path: &Path) -> Result<DecodedImage, PlatformError> {
-    if !is_supported_image_extension(path) {
+fn is_allowed_container_format(format: GUID) -> bool {
+    format == GUID_ContainerFormatPng
+        || format == GUID_ContainerFormatJpeg
+        || format == GUID_ContainerFormatIco
+        || format == GUID_ContainerFormatBmp
+}
+
+fn read_local_regular_image_bytes(path: &Path) -> Result<Vec<u8>, PlatformError> {
+    if is_unsafe_external_path(path) || !is_supported_image_extension(path) {
         return Err(PlatformError::new(Op::ImageDecode, Kind::InvalidInput));
     }
-    let meta = fs::metadata(path).map_err(io_error)?;
-    if !meta.is_file() || meta.len() == 0 || meta.len() > MAX_IMAGE_FILE_BYTES {
-        return Err(PlatformError::new(Op::ImageDecode, Kind::InvalidInput));
+    // Reject any reparse point (junction / symlink) in ancestor directories before opening the leaf.
+    for ancestor in path.ancestors().skip(1) {
+        if ancestor.as_os_str().is_empty() || ancestor.parent().is_none() {
+            continue;
+        }
+        let anc_wide = wide_non_empty(ancestor.as_os_str())?;
+        // SAFETY: NUL-terminated UTF-16 ancestor path.
+        let attrs = unsafe { GetFileAttributesW(PCWSTR(anc_wide.as_ptr())) };
+        if attrs != INVALID_FILE_ATTRIBUTES && (attrs & FILE_ATTRIBUTE_REPARSE_POINT.0 != 0) {
+            return Err(PlatformError::new(Op::ImageDecode, Kind::InvalidInput));
+        }
     }
     let wide = wide_non_empty(path.as_os_str())?;
+    // SAFETY: NUL-terminated UTF-16 path; OPEN_EXISTING + FILE_FLAG_OPEN_REPARSE_POINT never
+    // follows symlinks/reparse points and never creates or mutates files.
+    let handle = unsafe {
+        CreateFileW(
+            PCWSTR(wide.as_ptr()),
+            GENERIC_READ.0,
+            FILE_SHARE_READ | FILE_SHARE_DELETE,
+            None,
+            OPEN_EXISTING,
+            FILE_FLAG_OPEN_REPARSE_POINT | FILE_FLAG_OPEN_NO_RECALL,
+            None,
+        )
+    }
+    .map_err(win_error)?;
+    // SAFETY: `handle` is uniquely owned and immediately transferred to `File` for RAII close.
+    let mut file = unsafe { File::from_raw_handle(handle.0) };
+
+    // SAFETY: `handle` remains live while owned by `file`.
+    if unsafe { GetFileType(handle) } != FILE_TYPE_DISK {
+        return Err(PlatformError::new(Op::ImageDecode, Kind::InvalidInput));
+    }
+    let mut info = BY_HANDLE_FILE_INFORMATION::default();
+    // SAFETY: `handle` is live and `info` is valid writable stack storage.
+    unsafe { GetFileInformationByHandle(handle, &mut info) }.map_err(win_error)?;
+    let forbidden_attrs = FILE_ATTRIBUTE_REPARSE_POINT.0
+        | FILE_ATTRIBUTE_DIRECTORY.0
+        | FILE_ATTRIBUTE_DEVICE.0
+        | FILE_ATTRIBUTE_OFFLINE.0
+        | FILE_ATTRIBUTE_RECALL_ON_OPEN.0
+        | FILE_ATTRIBUTE_RECALL_ON_DATA_ACCESS.0;
+    if info.dwFileAttributes & forbidden_attrs != 0 {
+        return Err(PlatformError::new(Op::ImageDecode, Kind::InvalidInput));
+    }
+    let size = (u64::from(info.nFileSizeHigh) << 32) | u64::from(info.nFileSizeLow);
+    if size == 0 || size > MAX_IMAGE_FILE_BYTES {
+        return Err(PlatformError::new(Op::ImageDecode, Kind::InvalidInput));
+    }
+    let mut bytes = Vec::with_capacity(size as usize);
+    file.by_ref()
+        .take(MAX_IMAGE_FILE_BYTES + 1)
+        .read_to_end(&mut bytes)
+        .map_err(io_error)?;
+    if bytes.is_empty() || bytes.len() as u64 > MAX_IMAGE_FILE_BYTES {
+        return Err(PlatformError::new(Op::ImageDecode, Kind::InvalidInput));
+    }
+    Ok(bytes)
+}
+
+/// Decode a local BMP, PNG, JPG/JPEG, or ICO file into 32-bit premultiplied BGRA via WIC.
+/// Rejects UNC/device paths, symlinks/reparse points, oversized files, and non-whitelisted codecs.
+/// For multi-frame ICO files, selects the largest valid frame within `MAX_IMAGE_DIMENSION`.
+pub fn decode_image_bgra(path: &Path) -> Result<DecodedImage, PlatformError> {
+    let bytes = read_local_regular_image_bytes(path)?;
     let _com = ComGuard::init_sta()?;
-    // Keep all COM interface lifetimes strictly inside this call so they drop before `_com`.
-    decode_with_wic(&wide)
+    // Keep all COM interface lifetimes strictly inside this call so they drop before `_com`
+    // and while `bytes` remains alive and immutable.
+    decode_bytes_with_wic(&bytes)
 }
 
 struct ComGuard {
@@ -101,21 +185,23 @@ impl Drop for ComGuard {
     }
 }
 
-fn decode_with_wic(path_wide: &[u16]) -> Result<DecodedImage, PlatformError> {
-    // SAFETY: COM is initialized on this thread, `path_wide` is NUL-terminated, and every
-    // COM interface wrapper drops before returning to the caller owning `ComGuard`.
+fn decode_bytes_with_wic(bytes: &[u8]) -> Result<DecodedImage, PlatformError> {
+    // SAFETY: COM is initialized on this thread, `bytes` remains alive and immutable for the
+    // entire lifetime of `stream`/`decoder`/`frame`/`converter`, and every COM interface wrapper
+    // drops before returning to the caller owning `ComGuard` and `bytes`.
     unsafe {
         let factory: IWICImagingFactory =
             CoCreateInstance(&CLSID_WICImagingFactory, None, CLSCTX_INPROC_SERVER)
                 .map_err(win_error)?;
+        let stream: IWICStream = factory.CreateStream().map_err(win_error)?;
+        stream.InitializeFromMemory(bytes).map_err(win_error)?;
         let decoder: IWICBitmapDecoder = factory
-            .CreateDecoderFromFilename(
-                PCWSTR(path_wide.as_ptr()),
-                None,
-                GENERIC_READ,
-                WICDecodeMetadataCacheOnDemand,
-            )
+            .CreateDecoderFromStream(&stream, std::ptr::null(), WICDecodeMetadataCacheOnDemand)
             .map_err(win_error)?;
+        let container_format = decoder.GetContainerFormat().map_err(win_error)?;
+        if !is_allowed_container_format(container_format) {
+            return Err(PlatformError::new(Op::ImageDecode, Kind::InvalidInput));
+        }
         let frame_count = decoder.GetFrameCount().map_err(win_error)?;
         if frame_count == 0 {
             return Err(PlatformError::new(Op::ImageDecode, Kind::InvalidInput));
@@ -214,7 +300,7 @@ fn win_error(err: WinError) -> PlatformError {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::path::PathBuf;
+    use std::{fs, path::PathBuf};
     use windows::Win32::System::Com::COINIT_MULTITHREADED;
 
     struct TempDir(PathBuf);
@@ -444,6 +530,124 @@ mod tests {
         let img = decoded.map_err(std::io::Error::other)?;
         assert_eq!((img.width, img.height), (4, 4));
         assert_eq!(&img.pixels[..4], &[0x90, 0x60, 0x30, 0xff]);
+        Ok(())
+    }
+
+    // P1-02a: UNC, mixed-slash network paths, and Win32/NT device paths must be rejected before I/O.
+    #[test]
+    fn rejects_unc_mixed_slash_and_device_paths_without_network_io() {
+        for bad in [
+            r"\\attacker.example\share\icon.png",
+            "//attacker.example/share/icon.png",
+            r"\/attacker.example/share/icon.png",
+            r"/\attacker.example\share\icon.png",
+            r"\\?\C:\Windows\icon.png",
+            r"\\.\C:\icon.png",
+            r"\??\C:\icon.png",
+            "/??/C:/icon.png",
+            "",
+        ] {
+            let path = Path::new(bad);
+            assert!(
+                is_unsafe_external_path(path),
+                "is_unsafe_external_path must reject {bad:?}"
+            );
+            assert_eq!(
+                decode_image_bgra(path),
+                Err(PlatformError::new(Op::ImageDecode, Kind::InvalidInput)),
+                "decode_image_bgra must reject {bad:?}"
+            );
+        }
+        assert!(!is_unsafe_external_path(Path::new(r"C:\icons\drop.png")));
+    }
+
+    // P1-02a: Disguised valid GIF/TIFF files renamed to .png must be rejected by GetContainerFormat().
+    #[test]
+    fn rejects_disguised_non_whitelisted_gif_and_tiff_containers() -> std::io::Result<()> {
+        let dir = TempDir::new("disguised")?;
+
+        // Valid minimal 1x1 GIF89a (decoded by WIC's GIF codec, not in PNG/JPEG/ICO/BMP whitelist).
+        let gif_1x1: &[u8] = &[
+            b'G', b'I', b'F', b'8', b'9', b'a', 0x01, 0x00, 0x01, 0x00, 0x80, 0x00, 0x00, 0xff,
+            0xff, 0xff, 0x00, 0x00, 0x00, 0x2c, 0x00, 0x00, 0x00, 0x00, 0x01, 0x00, 0x01, 0x00,
+            0x00, 0x02, 0x02, 0x44, 0x01, 0x00, 0x3b,
+        ];
+        let disguised_gif = dir.0.join("fake_gif.png");
+        fs::write(&disguised_gif, gif_1x1)?;
+        assert_eq!(
+            decode_image_bgra(&disguised_gif),
+            Err(PlatformError::new(Op::ImageDecode, Kind::InvalidInput))
+        );
+
+        // Valid minimal 1x1 little-endian uncompressed RGB TIFF renamed to .png.
+        let mut tiff = Vec::new();
+        tiff.extend_from_slice(b"II"); // little-endian
+        tiff.extend_from_slice(&42u16.to_le_bytes()); // TIFF magic
+        tiff.extend_from_slice(&8u32.to_le_bytes()); // IFD offset = 8
+        let entries: &[(u16, u16, u32, u32)] = &[
+            (256, 4, 1, 1),                  // ImageWidth = 1
+            (257, 4, 1, 1),                  // ImageLength = 1
+            (258, 3, 1, 8),                  // BitsPerSample = 8 (grayscale)
+            (259, 3, 1, 1),                  // Compression = None
+            (262, 3, 1, 1),                  // PhotometricInterpretation = BlackIsZero
+            (273, 4, 1, 8 + 2 + 8 * 12 + 4), // StripOffsets -> right after IFD
+            (277, 3, 1, 1),                  // SamplesPerPixel = 1
+            (279, 4, 1, 1),                  // StripByteCounts = 1
+        ];
+        tiff.extend_from_slice(&(entries.len() as u16).to_le_bytes());
+        for &(tag, ty, count, val) in entries {
+            tiff.extend_from_slice(&tag.to_le_bytes());
+            tiff.extend_from_slice(&ty.to_le_bytes());
+            tiff.extend_from_slice(&count.to_le_bytes());
+            tiff.extend_from_slice(&val.to_le_bytes());
+        }
+        tiff.extend_from_slice(&0u32.to_le_bytes()); // next IFD = 0
+        tiff.push(0x80); // 1-byte pixel data
+        let disguised_tiff = dir.0.join("fake_tiff.png");
+        fs::write(&disguised_tiff, &tiff)?;
+        assert_eq!(
+            decode_image_bgra(&disguised_tiff),
+            Err(PlatformError::new(Op::ImageDecode, Kind::InvalidInput))
+        );
+        Ok(())
+    }
+
+    // P1-02a: Images accessed via a directory junction (reparse point) or exceeding 16 MiB are rejected.
+    #[test]
+    fn rejects_reparse_point_ancestor_and_oversized_image() -> std::io::Result<()> {
+        let dir = TempDir::new("reparse-size")?;
+        let real_dir = dir.0.join("real");
+        fs::create_dir(&real_dir)?;
+        let real_img = real_dir.join("ok.png");
+        fs::write(&real_img, make_rgba_png(2, 2, 10, 20, 30, 255))?;
+        assert!(decode_image_bgra(&real_img).is_ok());
+
+        let junction = dir.0.join("link_dir");
+        let status = std::process::Command::new("cmd")
+            .args([
+                "/C",
+                "mklink",
+                "/J",
+                &junction.to_string_lossy(),
+                &real_dir.to_string_lossy(),
+            ])
+            .status()?;
+        assert!(status.success(), "mklink /J failed");
+        assert_eq!(
+            decode_image_bgra(&junction.join("ok.png")),
+            Err(PlatformError::new(Op::ImageDecode, Kind::InvalidInput))
+        );
+        let _ = fs::remove_dir(&junction);
+
+        // Oversized file (> 16 MiB) is rejected before reading all bytes into memory.
+        let big = dir.0.join("huge.png");
+        let f = fs::File::create(&big)?;
+        f.set_len(MAX_IMAGE_FILE_BYTES + 1)?;
+        drop(f);
+        assert_eq!(
+            decode_image_bgra(&big),
+            Err(PlatformError::new(Op::ImageDecode, Kind::InvalidInput))
+        );
         Ok(())
     }
 }

@@ -8,7 +8,8 @@ use std::{
 };
 
 pub const MAX_BODY_BYTES: usize = 1024 * 1024;
-pub const MAX_DROP_PATHS: usize = 4096;
+pub const MAX_RUN_PATHS: usize = 2048;
+pub const MAX_DROP_PATHS: usize = 2048;
 
 /// Native code units, including unpaired UTF-16 surrogates on Windows.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -191,6 +192,7 @@ impl Request {
                     || profile_id.contains('\0')
                     || !config.absolute()
                     || paths.is_empty()
+                    || paths.len() > MAX_RUN_PATHS
                     || paths.iter().any(|p| {
                         std::mem::discriminant(p) != std::mem::discriminant(config) || !p.absolute()
                     })
@@ -229,6 +231,7 @@ impl Response {
     fn validate(&self) -> Result<(), Error> {
         if let Self::RunPaths { outcomes } = self {
             if outcomes.is_empty()
+                || outcomes.len() > MAX_RUN_PATHS
                 || outcomes
                     .iter()
                     .any(|o| matches!(o,Outcome::Applied{run_id} if *run_id<=0))

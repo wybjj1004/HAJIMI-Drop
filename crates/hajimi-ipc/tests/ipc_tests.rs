@@ -159,9 +159,35 @@ fn exact_cap_is_accepted_and_oversize_is_never_sent() -> Result<(), Error> {
     }
     assert_eq!(req.encode(), Err(Error::InvalidLength));
     let huge = Response::RunPaths {
-        outcomes: vec![Outcome::Failed; 150_000],
+        outcomes: vec![Outcome::Failed; MAX_RUN_PATHS + 1],
     };
-    assert_eq!(huge.encode(), Err(Error::InvalidLength));
+    assert_eq!(huge.encode(), Err(Error::Malformed));
+    Ok(())
+}
+
+// P1-03: RunPaths and DropPaths both enforce MAX_RUN_PATHS / MAX_DROP_PATHS (2048) on encode AND decode.
+#[test]
+fn run_paths_and_drop_paths_enforce_2048_path_cap_before_handler() -> Result<(), Error> {
+    assert_eq!(MAX_RUN_PATHS, 2048);
+    assert_eq!(MAX_DROP_PATHS, 2048);
+
+    // Exactly 2048 paths encodes & decodes cleanly.
+    let at_limit = apply(vec![win(r"C:\a"); MAX_RUN_PATHS]);
+    let encoded = at_limit.encode()?;
+    assert_eq!(Request::read_from(encoded.as_slice())?, at_limit);
+
+    // 2049 paths rejected by client encode().
+    let over_limit = apply(vec![win(r"C:\a"); MAX_RUN_PATHS + 1]);
+    assert_eq!(over_limit.encode(), Err(Error::Malformed));
+
+    // Hand-crafted raw wire frame with 2049 paths rejected by server read_from().
+    let raw_json = serde_json::to_vec(&over_limit).unwrap_or_else(|e| panic!("{e}"));
+    assert!(raw_json.len() <= MAX_BODY_BYTES);
+    let raw_frame = frame(&raw_json);
+    assert_eq!(
+        Request::read_from(raw_frame.as_slice()),
+        Err(Error::Malformed)
+    );
     Ok(())
 }
 
@@ -295,11 +321,16 @@ mod windows {
             },
             _ => Response::Pong {},
         })?;
-        let request = apply(vec![win(r"C:\目录\a"); 5000]);
+        // 1000 longer paths exceeds the 16 KiB pipe buffer (~140 KiB) while staying <= MAX_RUN_PATHS.
+        let request = apply(vec![
+            win(r"C:\目录\subdirectory\payload_entry_name.txt");
+            1000
+        ]);
+        assert!(request.encode()?.len() > 32_768);
         assert_eq!(
             pipe.call(&request, LIMIT)?,
             Response::RunPaths {
-                outcomes: vec![Outcome::NeedsReview; 5000]
+                outcomes: vec![Outcome::NeedsReview; 1000]
             }
         );
         drop(server);
@@ -444,6 +475,75 @@ mod windows {
         }
         server.shutdown()?;
         assert_eq!(calls.load(Ordering::SeqCst), 4);
+        Ok(())
+    }
+
+    // P1-03: Raw wire RunPaths with 2049 paths is rejected before the server handler runs.
+    #[test]
+    fn oversized_run_paths_frame_is_rejected_before_server_handler(
+    ) -> Result<(), Box<dyn std::error::Error>> {
+        let pipe = endpoint("oversize-run");
+        let calls = Arc::new(AtomicUsize::new(0));
+        let count = calls.clone();
+        let server = pipe.serve(LIMIT, move |_| {
+            count.fetch_add(1, Ordering::SeqCst);
+            Response::Pong {}
+        })?;
+        let bad = apply(vec![win(r"C:\a"); MAX_RUN_PATHS + 1]);
+        let wire = frame(&serde_json::to_vec(&bad)?);
+        let mut peer = raw(&pipe)?;
+        peer.write_all(&wire)?;
+        drop(peer);
+        // Subsequent valid request succeeds and proves the bad request never invoked handler.
+        assert_eq!(pipe.call(&Request::Ping {}, LIMIT)?, Response::Pong {});
+        server.shutdown()?;
+        assert_eq!(calls.load(Ordering::SeqCst), 1);
+        Ok(())
+    }
+
+    // P1-03: Split connect/execution timeouts allow long handler execution even with short connect timeout.
+    #[test]
+    fn call_with_timeouts_splits_connect_and_execution_deadlines() -> Result<(), Error> {
+        let pipe = endpoint("split-timeout");
+        let server = pipe.serve(LIMIT, |_| {
+            thread::sleep(Duration::from_millis(300));
+            Response::Pong {}
+        })?;
+        let reply = pipe.call_with_timeouts(
+            &Request::Ping {},
+            Duration::from_millis(150),
+            Duration::from_secs(2),
+        )?;
+        assert_eq!(reply, Response::Pong {});
+        server.shutdown()?;
+        Ok(())
+    }
+
+    // P1-03: Four slow clients that hold their pipe handle open after receiving a reply cannot
+    // starve the 4-worker pool for the full server timeout (30s).
+    #[test]
+    fn post_reply_slow_clients_cannot_starve_worker_pool() -> Result<(), Box<dyn std::error::Error>>
+    {
+        let pipe = endpoint("post-reply-grace");
+        let server = pipe.serve(Duration::from_secs(30), |_| Response::Pong {})?;
+        let ping_frame = Request::Ping {}.encode()?;
+        // Hold 4 clients open WITHOUT reading the reply or closing handles.
+        let mut stuck = Vec::new();
+        for _ in 0..4 {
+            let mut peer = raw(&pipe)?;
+            peer.write_all(&ping_frame)?;
+            stuck.push(peer);
+        }
+        // A 5th honest client must be served well under 1s (NOT blocked for 30s).
+        let start = Instant::now();
+        assert_eq!(pipe.call(&Request::Ping {}, LIMIT)?, Response::Pong {});
+        assert!(
+            start.elapsed() < Duration::from_secs(2),
+            "5th client waited {:?}, worker pool was starved by post-reply slow clients",
+            start.elapsed()
+        );
+        drop(stuck);
+        server.shutdown()?;
         Ok(())
     }
 }

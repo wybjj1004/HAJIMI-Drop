@@ -161,6 +161,11 @@ pub trait FsPlatform {
         expected: &NodeMetadata,
         modified: SystemTime,
     ) -> io::Result<()>;
+    /// Propagate bounded browser Mark-of-the-Web (`:Zone.Identifier:$DATA`) metadata on copy.
+    /// Unsupported target filesystems (e.g., FAT32/exFAT) silently ignore ADS writes.
+    fn propagate_motw(&self, _source: &Path, _target: &Path) -> io::Result<()> {
+        Ok(())
+    }
     fn remove_empty_dir_checked(&self, path: &Path, identity: &[u8]) -> io::Result<()>;
 }
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -567,12 +572,24 @@ fn copy_file(
     if platform.inspect(source).map_err(io_kind)? != entry.metadata {
         return Err(FsErrorKind::SourceChanged);
     }
+    // Propagate Mark-of-the-Web before restoring mtime so ADS writes do not clobber mtime.
+    platform.propagate_motw(source, target).map_err(io_kind)?;
     // Actual source mtime, never the planner's requested timestamp.
     output
         .set_modified(entry.metadata.modified)
         .map_err(io_kind)?;
     output.sync_all().map_err(io_kind)?;
     Ok(())
+}
+/// Tolerates cross-volume timestamp quantization (FAT32: 2s, exFAT: 10ms) while SHA-256 + byte
+/// size remain exact integrity authorities.
+const MTIME_TOLERANCE: std::time::Duration = std::time::Duration::from_secs(2);
+
+fn mtime_within_tolerance(actual: SystemTime, expected: SystemTime) -> bool {
+    let diff = actual
+        .duration_since(expected)
+        .or_else(|_| expected.duration_since(actual));
+    diff.is_ok_and(|delta| delta <= MTIME_TOLERANCE)
 }
 fn copy_tree(
     platform: &dyn FsPlatform,
@@ -622,7 +639,7 @@ fn copy_tree(
             .any(|(p, m)| p == &path && m.identity == entry.metadata.identity)
             || entry.metadata.kind != expected.metadata.kind
             || entry.sha256 != expected.sha256
-            || entry.metadata.modified != expected.metadata.modified
+            || !mtime_within_tolerance(entry.metadata.modified, expected.metadata.modified)
             || (entry.metadata.kind == NodeKind::File
                 && entry.metadata.size != expected.metadata.size)
         {

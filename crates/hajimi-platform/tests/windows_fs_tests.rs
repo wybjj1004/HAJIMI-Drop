@@ -313,3 +313,86 @@ fn read_create_and_publish_reject_reparse_and_replaced_identity() -> Result<(), 
     fs::remove_dir(f.p("junction"))?;
     Ok(())
 }
+
+// P0-07b: WindowsFs::path_check delegates to hajimi_core::is_windows_reserved_name.
+#[test]
+fn reserved_windows_device_names_with_spaces_or_superscripts_are_rejected(
+) -> Result<(), Box<dyn Error>> {
+    let f = Fixture::new()?;
+    let p = WindowsFs::new();
+    for bad in [
+        "CON .txt",
+        "NUL .pdf",
+        "CONIN$.txt",
+        "COM\u{00B9}",
+        "LPT0",
+        "LPT0.log",
+        "aux   .dat",
+    ] {
+        let candidate = f.p(bad);
+        assert!(
+            p.inspect(&candidate).is_err(),
+            "inspect must reject reserved name {bad:?}"
+        );
+        assert!(
+            p.create_file(&candidate).is_err(),
+            "create_file must reject reserved name {bad:?}"
+        );
+    }
+    Ok(())
+}
+
+// P1-01: Browser Mark-of-the-Web (:Zone.Identifier:$DATA) is allowed and preserved across Move &
+// CopyVerified, while unknown alternate data streams (e.g. :evil:$DATA) remain strictly rejected.
+#[test]
+fn motw_zone_identifier_allowed_and_preserved_while_unknown_ads_rejected(
+) -> Result<(), Box<dyn Error>> {
+    let f = Fixture::new()?;
+    let p = WindowsFs::new();
+    let motw_body = b"[ZoneTransfer]\r\nZoneId=3\r\n";
+
+    // 1. AtomicRename (Move/Rename) on a browser-downloaded file with :Zone.Identifier:$DATA succeeds and keeps MOTW.
+    let src_move = f.p("download_move.pdf");
+    fs::write(&src_move, b"pdf-move-bytes")?;
+    fs::write(f.p("download_move.pdf:Zone.Identifier:$DATA"), motw_body)?;
+    let dst_move = f.p("moved.pdf");
+    move_path(
+        &p,
+        &src_move,
+        &dst_move,
+        MoveMode::AtomicRename,
+        &mut NoCancellation,
+    )?;
+    assert_eq!(fs::read(&dst_move)?, b"pdf-move-bytes");
+    assert_eq!(fs::read(f.p("moved.pdf:Zone.Identifier:$DATA"))?, motw_body);
+
+    // 2. CopyVerified (cross-volume style copy) succeeds AND propagates :Zone.Identifier:$DATA to destination.
+    let src_copy = f.p("download_copy.pdf");
+    fs::write(&src_copy, b"pdf-copy-bytes")?;
+    fs::write(f.p("download_copy.pdf:Zone.Identifier:$DATA"), motw_body)?;
+    let dst_copy = f.p("copied.pdf");
+    move_path(
+        &p,
+        &src_copy,
+        &dst_copy,
+        MoveMode::CopyVerified,
+        &mut NoCancellation,
+    )?;
+    assert_eq!(fs::read(&dst_copy)?, b"pdf-copy-bytes");
+    assert!(!src_copy.exists());
+    assert_eq!(
+        fs::read(f.p("copied.pdf:Zone.Identifier:$DATA"))?,
+        motw_body,
+        "P1-01 regression: MOTW :Zone.Identifier:$DATA must be preserved on CopyVerified"
+    );
+
+    // 3. Unknown ADS (:evil:$DATA) is STILL strictly rejected.
+    let evil = f.p("evil.txt");
+    fs::write(&evil, b"payload")?;
+    fs::write(f.p("evil.txt:evil:$DATA"), b"hidden")?;
+    assert!(
+        p.inspect(&evil).is_err(),
+        "unknown ADS :evil:$DATA must remain rejected"
+    );
+    Ok(())
+}

@@ -993,3 +993,173 @@ fn manifest_with_control_honors_cancellation_checkpoint() {
     assert_eq!(err, FsErrorKind::Cancelled);
     assert!(chunks >= 2);
 }
+
+// P1-01: Cross-volume copies onto FAT32/exFAT quantize mtime (2s / 10ms); SHA-256 + byte size
+// remain authoritative while mtime drift within 2s passes and drift > 2s fails verification.
+#[test]
+fn copy_tree_tolerates_fat32_two_second_mtime_granularity_and_rejects_large_drift() -> TestResult {
+    struct Fat32MtimeAdapter {
+        inner: Fixture,
+        target_prefix: PathBuf,
+        shift_secs: Option<u64>,
+    }
+    impl Fat32MtimeAdapter {
+        fn quantize(&self, path: &Path, t: SystemTime) -> SystemTime {
+            if !path.starts_with(&self.target_prefix)
+                && !path
+                    .file_name()
+                    .and_then(|n| n.to_str())
+                    .is_some_and(|n| n.starts_with(".hajimi-"))
+            {
+                return t;
+            }
+            let secs = t.duration_since(UNIX_EPOCH).unwrap().as_secs();
+            if let Some(shift) = self.shift_secs {
+                UNIX_EPOCH + std::time::Duration::from_secs(secs.saturating_sub(shift))
+            } else {
+                // FAT32 rounds timestamps down to 2-second boundaries with 0 sub-second nanos.
+                UNIX_EPOCH + std::time::Duration::from_secs(secs - (secs % 2))
+            }
+        }
+    }
+    impl FsPlatform for Fat32MtimeAdapter {
+        fn inspect(&self, path: &Path) -> io::Result<NodeMetadata> {
+            let mut m = self.inner.inspect(path)?;
+            m.modified = self.quantize(path, m.modified);
+            Ok(m)
+        }
+        fn children(&self, path: &Path) -> io::Result<Vec<PathBuf>> {
+            self.inner.children(path)
+        }
+        fn open_read(&self, path: &Path, expected: &NodeMetadata) -> io::Result<BoundFile> {
+            let mut m = self.inner.inspect(path)?;
+            m.modified = self.quantize(path, m.modified);
+            if m != *expected {
+                return Err(io::ErrorKind::InvalidData.into());
+            }
+            File::open(path).map(Into::into)
+        }
+        fn create_file(&self, path: &Path) -> io::Result<(BoundFile, NodeMetadata)> {
+            let (f, mut m) = self.inner.create_file(path)?;
+            m.modified = self.quantize(path, m.modified);
+            Ok((f, m))
+        }
+        fn create_dir(&self, path: &Path) -> io::Result<NodeMetadata> {
+            let mut m = self.inner.create_dir(path)?;
+            m.modified = self.quantize(path, m.modified);
+            Ok(m)
+        }
+        fn rename_noreplace(&self, from: &Path, to: &Path, expected: &Manifest) -> io::Result<()> {
+            for (rel, e) in &expected.entries {
+                let p = if rel.as_os_str().is_empty() {
+                    from.to_owned()
+                } else {
+                    from.join(rel)
+                };
+                if self.inspect(&p)? != e.metadata {
+                    return Err(io::ErrorKind::InvalidData.into());
+                }
+            }
+            fs::rename(from, to)?;
+            // Mirror Fixture's identity tracking across rename so post-publish checks see the same identity.
+            let mut ids = self.inner.ids.lock().unwrap();
+            if let Some(id) = ids.remove(from) {
+                ids.insert(to.to_owned(), id);
+            }
+            Ok(())
+        }
+        fn remove_file_checked(&self, path: &Path, expected: &Entry) -> io::Result<()> {
+            if self.inspect(path)? != expected.metadata {
+                return Err(io::ErrorKind::InvalidData.into());
+            }
+            fs::remove_file(path)
+        }
+        fn remove_source_file_checked(
+            &self,
+            path: &Path,
+            expected: &Entry,
+            preserved: &Path,
+            copy: &Entry,
+        ) -> io::Result<()> {
+            if self.inspect(preserved)? != copy.metadata {
+                return Err(io::ErrorKind::InvalidData.into());
+            }
+            self.remove_file_checked(path, expected)
+        }
+        fn set_directory_modified(
+            &self,
+            path: &Path,
+            expected: &NodeMetadata,
+            modified: SystemTime,
+        ) -> io::Result<()> {
+            if self.inspect(path)? != *expected {
+                return Err(io::ErrorKind::InvalidData.into());
+            }
+            let mut options = OpenOptions::new();
+            options.read(true).write(true);
+            #[cfg(windows)]
+            {
+                use std::os::windows::fs::OpenOptionsExt;
+                options.custom_flags(0x02000000);
+            }
+            options.open(path)?.set_modified(modified)
+        }
+        fn remove_empty_dir_checked(&self, path: &Path, identity: &[u8]) -> io::Result<()> {
+            self.inner.remove_empty_dir_checked(path, identity)
+        }
+    }
+
+    // Odd-second + 900ms mtime quantized down by 1.9s (<= 2s FAT32 tolerance) must succeed.
+    let f = Fixture::new();
+    let s = f.p("source.bin");
+    fs::write(&s, b"fat32-payload")?;
+    let odd_ts = UNIX_EPOCH
+        + std::time::Duration::from_secs(1_700_000_001)
+        + std::time::Duration::from_millis(900);
+    OpenOptions::new()
+        .write(true)
+        .open(&s)?
+        .set_modified(odd_ts)?;
+    let target = f.p("target.bin");
+    let adapter = Fat32MtimeAdapter {
+        inner: f,
+        target_prefix: target.clone(),
+        shift_secs: None,
+    };
+    assert_eq!(
+        move_path(
+            &adapter,
+            &s,
+            &target,
+            MoveMode::CopyVerified,
+            &mut NoCancellation
+        )?,
+        MoveOutcome::CopiedAndRemoved
+    );
+    assert_eq!(fs::read(&target)?, b"fat32-payload");
+    assert!(!s.exists());
+
+    // Drift of 5s (> 2s tolerance) must still fail verification without deleting source.
+    let f2 = Fixture::new();
+    let s2 = f2.p("source2.bin");
+    fs::write(&s2, b"keep-me")?;
+    let target2 = f2.p("target2.bin");
+    let bad_adapter = Fat32MtimeAdapter {
+        inner: f2,
+        target_prefix: target2.clone(),
+        shift_secs: Some(5),
+    };
+    let err = move_path(
+        &bad_adapter,
+        &s2,
+        &target2,
+        MoveMode::CopyVerified,
+        &mut NoCancellation,
+    )
+    .unwrap_err();
+    assert_eq!(err.kind, FsErrorKind::Verification);
+    assert!(!err.committed);
+    assert_eq!(fs::read(&s2)?, b"keep-me");
+    assert!(!target2.exists());
+    Ok(())
+}

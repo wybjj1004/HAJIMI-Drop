@@ -13,17 +13,18 @@ $inbox = (New-Item -ItemType Directory -Path "$dir/inbox").FullName
 $events = "$data/events.txt"
 $profileFile = "$data/profile.json"
 $exe = "$dir/hajimi-desktop.exe"
-$cli = "$release/hajimi-drop.exe"
+$cli = "$dir/hajimi-drop.exe"
 Write-Host $dir
 Push-Location $repo
 try {
     & pnpm --dir apps/desktop build
     if ($LASTEXITCODE) { throw 'frontend build' }
-    & cargo build --release --offline --locked -p hajimi-cli -p hajimi-desktop --features hajimi-desktop/lifecycle-probe
+    & cargo build --release --offline --locked -p hajimi-cli -p hajimi-desktop --features hajimi-desktop/lifecycle-probe,hajimi-cli/probe-pipe
     if ($LASTEXITCODE) { throw 'probe build' }
     Copy-Item -LiteralPath "$release/hajimi-desktop.exe" -Destination $exe
-    # Restore the ordinary release entry point before exercising the private copy.
-    & cargo build --release --offline --locked -p hajimi-desktop --features custom-protocol
+    Copy-Item -LiteralPath "$release/hajimi-drop.exe" -Destination $cli
+    # Restore ordinary release binaries (without probe features) before exercising the private copies.
+    & cargo build --release --offline --locked -p hajimi-cli -p hajimi-desktop --features hajimi-desktop/custom-protocol
     if ($LASTEXITCODE) { throw 'release build' }
 } finally { Pop-Location }
 New-Item -ItemType File -Path "$dir/portable.flag" | Out-Null

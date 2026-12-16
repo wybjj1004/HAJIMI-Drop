@@ -247,10 +247,10 @@ fn recycle_failure_preserves_locked_source_and_reports_missing_input() -> TestRe
     println!("isolation: failed recycle retained own source byte-for-byte");
     Ok(())
 }
-// Catches binary/empty loss, missing/delete semantics, OS storage no-op, and cleanup leaks.
+// Catches binary/empty loss, missing/delete semantics, OS storage no-op, namespace isolation, and cleanup leaks.
 #[test]
 fn credentials_roundtrip_binary_empty_and_cleanup_even_on_unwind() -> TestResult {
-    let id = format!("{}/凭据🔒", unique());
+    let id = format!("{}.secret_1", unique());
     let p = platform(&unique())?;
     assert!(p.get_secret(&id)?.is_none());
     {
@@ -263,6 +263,27 @@ fn credentials_roundtrip_binary_empty_and_cleanup_even_on_unwind() -> TestResult
             platform(&unique())?.get_secret(&id)?,
             Some(vec![0, 255, 1, 0])
         );
+        // P1-04: verify the OS Credential Manager stores under mandatory HAJIMI-Drop:<id> prefix, never raw <id>.
+        {
+            use windows::Win32::Security::Credentials::{
+                CredFree, CredReadW, CREDENTIALW, CRED_TYPE_GENERIC,
+            };
+            let prefixed = wide(&format!("HAJIMI-Drop:{id}"));
+            let mut ptr: *mut CREDENTIALW = std::ptr::null_mut();
+            // SAFETY: terminated UTF-16 target name and valid output pointer.
+            unsafe {
+                CredReadW(PCWSTR(prefixed.as_ptr()), CRED_TYPE_GENERIC, 0, &mut ptr)?;
+                assert!(!ptr.is_null());
+                CredFree(ptr.cast());
+            }
+            let raw = wide(&id);
+            let mut raw_ptr: *mut CREDENTIALW = std::ptr::null_mut();
+            // SAFETY: raw unprefixed name must not have been written.
+            assert!(
+                unsafe { CredReadW(PCWSTR(raw.as_ptr()), CRED_TYPE_GENERIC, 0, &mut raw_ptr) }
+                    .is_err()
+            );
+        }
         guard.platform.set_secret(&id, &[])?;
         assert_eq!(guard.platform.get_secret(&id)?, Some(vec![]));
         guard.platform.delete_secret(&id)?;
@@ -282,13 +303,18 @@ fn credentials_roundtrip_binary_empty_and_cleanup_even_on_unwind() -> TestResult
     println!("isolation: unique credential absent after success and intentional unwind");
     Ok(())
 }
-// Catches invalid/oversize FFI inputs and reference/payload leakage.
+// Catches invalid/oversize/cross-namespace FFI inputs and reference/payload leakage.
 #[test]
 fn credential_validation_errors_do_not_disclose_reference_or_payload() -> TestResult {
     let mut p = platform(&unique())?;
     for id in [
         "".to_owned(),
         "private\0reference".to_owned(),
+        "git:https://github.com".to_owned(),
+        "../private".to_owned(),
+        "private/凭据🔒".to_owned(),
+        "private secret".to_owned(),
+        "x".repeat(129),
         "x".repeat(32768),
     ] {
         for (op, err) in [
@@ -441,5 +467,63 @@ fn recycle_works_from_mta_caller_without_changing_its_apartment() -> TestResult 
     // SAFETY: reinitialize same thread to verify its MTA remains intact; balance S_OK/S_FALSE alike.
     unsafe { CoInitializeEx(None, COINIT_MULTITHREADED) }.ok()?;
     let _second_init = Mta;
+    Ok(())
+}
+
+// P1-09c: Read-only files must return Ok(true) when idle, Ok(false) when exclusively locked,
+// and reparse points (junctions) must never be followed.
+#[test]
+fn lock_probe_allows_idle_readonly_file_detects_exclusive_lock_and_rejects_junction() -> TestResult
+{
+    let temp = Temp::new();
+    let path = temp.0.join("readonly.txt");
+    fs::write(&path, b"readonly-body")?;
+    let mut perms = fs::metadata(&path)?.permissions();
+    perms.set_readonly(true);
+    fs::set_permissions(&path, perms)?;
+
+    // Ensure read-only attribute is cleared before Temp::drop cleans up.
+    struct ClearReadonly(PathBuf);
+    impl Drop for ClearReadonly {
+        fn drop(&mut self) {
+            if let Ok(meta) = fs::metadata(&self.0) {
+                let mut p = meta.permissions();
+                #[allow(clippy::permissions_set_readonly_false)]
+                p.set_readonly(false);
+                let _ = fs::set_permissions(&self.0, p);
+            }
+        }
+    }
+    let _clear = ClearReadonly(path.clone());
+
+    let p = platform(&unique())?;
+    assert!(p.is_available(&path)?);
+
+    // An exclusive reader/holder denies FILE_SHARE_READ, so is_available must report Ok(false).
+    let exclusive = OpenOptions::new().read(true).share_mode(0).open(&path)?;
+    assert!(!p.is_available(&path)?);
+    drop(exclusive);
+    assert!(p.is_available(&path)?);
+
+    // Junction (reparse point) must be rejected without traversing it.
+    let real_dir = temp.0.join("real");
+    fs::create_dir(&real_dir)?;
+    let junction = temp.0.join("junction");
+    let status = std::process::Command::new("cmd")
+        .args([
+            "/C",
+            "mklink",
+            "/J",
+            &junction.to_string_lossy(),
+            &real_dir.to_string_lossy(),
+        ])
+        .status()?;
+    assert!(status.success(), "mklink /J failed");
+    let err = p
+        .is_available(&junction)
+        .err()
+        .ok_or("expected junction rejection")?;
+    assert_eq!(err.operation, PlatformOperation::LockProbe);
+    assert_eq!(err.kind, PlatformErrorKind::Unavailable);
     Ok(())
 }

@@ -13,7 +13,10 @@ use std::{
 use windows_sys::Win32::{
     Foundation::*,
     Security::{
-        Authorization::{GetSecurityInfo, SE_KERNEL_OBJECT},
+        Authorization::{
+            ConvertSidToStringSidW, ConvertStringSecurityDescriptorToSecurityDescriptorW,
+            GetSecurityInfo, SDDL_REVISION_1, SE_KERNEL_OBJECT,
+        },
         *,
     },
     Storage::FileSystem::*,
@@ -22,17 +25,42 @@ use windows_sys::Win32::{
 
 const INSTANCES: u32 = 4;
 const PREFIX: &str = r"\\.\pipe\";
+const DEFAULT_LEAF_PREFIX: &str = "hajimi-drop-ipc-";
+/// Bound post-reply drain wait so stalled clients cannot starve the fixed worker pool.
+const POST_REPLY_GRACE: Duration = Duration::from_millis(50);
+const SECURITY_MANDATORY_MEDIUM_RID: u32 = 0x2000;
+const SYSTEM_MANDATORY_LABEL_ACE_TYPE: u8 = 17;
+const MANDATORY_LABEL_AUTHORITY: [u8; 6] = [0, 0, 0, 0, 0, 16];
 
 #[derive(Clone, Debug)]
 pub struct Pipe(String);
 
 impl Default for Pipe {
     fn default() -> Self {
-        Self(r"\\.\pipe\hajimi-drop-ipc".into())
+        let leaf = current_user_sid_string()
+            .map(|sid| default_pipe_leaf(&sid))
+            .unwrap_or_else(|_| "hajimi-drop-ipc".into());
+        Self(format!("{PREFIX}{leaf}"))
     }
 }
 
+/// Deterministic 128-bit FNV-1a hex hash of the current user's SID string (zero external crates).
+fn default_pipe_leaf(sid: &str) -> String {
+    let mut hash: u128 = 0x6c62_272e_07bb_0142_62b8_2175_6295_c58d;
+    const PRIME: u128 = 0x0000_0000_0100_0000_0000_0000_0000_013b;
+    for byte in sid.as_bytes() {
+        hash ^= u128::from(*byte);
+        hash = hash.wrapping_mul(PRIME);
+    }
+    format!("{DEFAULT_LEAF_PREFIX}{hash:032x}")
+}
+
 impl Pipe {
+    /// Default timeout for establishing/verifying the pipe connection and sending a request.
+    pub const DEFAULT_CONNECT_TIMEOUT: Duration = Duration::from_secs(5);
+    /// Default timeout for waiting on long-running host execution replies (e.g. large copies).
+    pub const DEFAULT_EXECUTION_TIMEOUT: Duration = Duration::from_secs(60);
+
     /// A local leaf name only. Use Default for the application endpoint.
     pub fn named(leaf: &str) -> Result<Self, Error> {
         if leaf.is_empty()
@@ -54,15 +82,27 @@ impl Pipe {
 
     /// One deadline covers opening and all I/O. Never reconnect after a write.
     pub fn call(&self, req: &Request, timeout: Duration) -> Result<Response, Error> {
-        let deadline = deadline(timeout)?;
+        self.call_with_timeouts(req, timeout, timeout)
+    }
+
+    /// Split connect/write deadline from execution-reply read deadline so fast connection
+    /// failure does not truncate long host operations (and vice versa). Never reconnects after write.
+    pub fn call_with_timeouts(
+        &self,
+        req: &Request,
+        connect_timeout: Duration,
+        read_timeout: Duration,
+    ) -> Result<Response, Error> {
+        let connect_deadline = deadline(connect_timeout)?;
         let bytes = req.encode()?;
         check_native(req)?;
-        let pipe = self.open(deadline)?;
+        let pipe = self.open(connect_deadline)?;
         verify_owner(&pipe)?;
-        let mut stream = Stream::new(&pipe, None, Some(deadline))?;
+        let mut stream = Stream::new(&pipe, None, Some(connect_deadline))?;
         stream
             .write_all(&bytes)
             .map_err(|_| Error::OutcomeUnknown)?;
+        stream.deadline = Some(deadline(read_timeout)?);
         let response = Response::read_from(stream).map_err(|_| Error::OutcomeUnknown)?;
         if !response.matches_request(req) {
             return Err(Error::OutcomeUnknown);
@@ -81,12 +121,13 @@ impl Pipe {
                     Error::Transport
                 });
             }
-            // SAFETY: local NUL-terminated name, no inheritable handles. Restrict
-            // server impersonation even before checking the pipe's owner SID.
+            // SAFETY: local NUL-terminated name, no inheritable handles. Request READ_CONTROL
+            // to inspect the server pipe's owner + Medium-IL mandatory label, and restrict
+            // server impersonation to SECURITY_IDENTIFICATION even before verifying the owner.
             let handle = unsafe {
                 CreateFileW(
                     name.as_ptr(),
-                    GENERIC_READ | GENERIC_WRITE,
+                    GENERIC_READ | GENERIC_WRITE | READ_CONTROL,
                     0,
                     null(),
                     OPEN_EXISTING,
@@ -228,14 +269,18 @@ fn exchange(
     stream.deadline = Some(deadline(timeout)?);
     let request = Request::read_from(&mut *stream)?;
     check_native(&request)?;
+    // Verify client SID and Medium+ integrity level after reading the first bytes (required by
+    // ImpersonateNamedPipeClient) and strictly BEFORE dispatching to the handler.
+    verify_client_security(stream.pipe)?;
     if stream.stop.is_some_and(stopped) {
         return Err(Error::Transport);
     }
     let bytes = handler(request).encode()?;
     stream.deadline = Some(deadline(timeout)?);
     stream.write_all(&bytes).map_err(|_| Error::Transport)?;
-    // Disconnect discards unread bytes. Wait for client close with the same
-    // deadline, since FlushFileBuffers could block indefinitely.
+    // DisconnectNamedPipe discards unread bytes, while waiting the full timeout lets slow
+    // clients starve the 4-worker pool. Bound the post-reply drain to a tiny grace window.
+    stream.deadline = Some(deadline(timeout.min(POST_REPLY_GRACE))?);
     let _ = stream.read(&mut [0]);
     Ok(())
 }
@@ -392,13 +437,77 @@ fn current_user() -> Result<Box<User>, Error> {
     Ok(user)
 }
 
-fn create_instance(name: &[u16], first: bool) -> Result<OwnedHandle, Error> {
+struct LocalMem(*mut std::ffi::c_void);
+impl Drop for LocalMem {
+    fn drop(&mut self) {
+        if !self.0.is_null() {
+            // SAFETY: owns a single LocalAlloc allocation returned by Win32 security APIs.
+            unsafe {
+                LocalFree(self.0);
+            }
+        }
+    }
+}
+
+struct ImpersonationGuard;
+impl Drop for ImpersonationGuard {
+    fn drop(&mut self) {
+        // SAFETY: paired 1:1 with a successful ImpersonateNamedPipeClient on this worker thread.
+        unsafe {
+            let _ = RevertToSelf();
+        }
+    }
+}
+
+fn sid_to_string(sid: PSID) -> Result<String, Error> {
+    let mut wide_ptr = null_mut();
+    // SAFETY: `sid` is a valid SID owned by the caller; `wide_ptr` is freed via LocalMem.
+    unsafe {
+        if ConvertSidToStringSidW(sid, &mut wide_ptr) == 0 || wide_ptr.is_null() {
+            return Err(Error::Denied);
+        }
+        let _guard = LocalMem(wide_ptr.cast());
+        let mut len = 0usize;
+        while *wide_ptr.add(len) != 0 {
+            len += 1;
+        }
+        let slice = std::slice::from_raw_parts(wide_ptr, len);
+        String::from_utf16(slice).map_err(|_| Error::Denied)
+    }
+}
+
+fn current_user_sid_string() -> Result<String, Error> {
     let user = current_user()?;
-    let sid = user.token.User.Sid;
-    let mut descriptor = SECURITY_DESCRIPTOR::default();
-    let sd = std::ptr::from_mut(&mut descriptor).cast();
-    let mut acl_storage = [0u32; 32]; // ACL header + one access ACE + maximum SID
-    let acl = acl_storage.as_mut_ptr().cast();
+    sid_to_string(user.token.User.Sid)
+}
+
+/// Checks that `sid` is a valid Mandatory Label SID (`S-1-16-*`) with RID >= Medium (`0x2000`).
+unsafe fn is_medium_or_higher_label_sid(sid: PSID) -> bool {
+    if sid.is_null() || IsValidSid(sid) == 0 {
+        return false;
+    }
+    let authority = GetSidIdentifierAuthority(sid);
+    if authority.is_null() || (*authority).Value != MANDATORY_LABEL_AUTHORITY {
+        return false;
+    }
+    let count_ptr = GetSidSubAuthorityCount(sid);
+    if count_ptr.is_null() || *count_ptr == 0 {
+        return false;
+    }
+    let rid_ptr = GetSidSubAuthority(sid, u32::from(*count_ptr - 1));
+    !rid_ptr.is_null() && *rid_ptr >= SECURITY_MANDATORY_MEDIUM_RID
+}
+
+fn pipe_sddl(user_sid: &str) -> String {
+    // Owner = current user, Protected DACL = Generic All for current user ONLY,
+    // Mandatory Label SACL = Medium Integrity + No-Write-Up (blocks Low-IL / AppContainer).
+    format!("O:{user_sid}D:P(A;;GA;;;{user_sid})S:(ML;;NW;;;ME)")
+}
+
+fn create_instance(name: &[u16], first: bool) -> Result<OwnedHandle, Error> {
+    let user_sid = current_user_sid_string()?;
+    let sddl_wide: Vec<u16> = pipe_sddl(&user_sid).encode_utf16().chain([0]).collect();
+    let mut sd: PSECURITY_DESCRIPTOR = null_mut();
     let flags = PIPE_ACCESS_DUPLEX
         | FILE_FLAG_OVERLAPPED
         | if first {
@@ -406,21 +515,20 @@ fn create_instance(name: &[u16], first: bool) -> Result<OwnedHandle, Error> {
         } else {
             0
         };
-    // SAFETY: aligned ACL, descriptor and SID remain alive until creation copies
-    // the descriptor. Explicit owner avoids a token's default group owner.
+    // SAFETY: NUL-terminated SDDL string; returned security descriptor is freed via LocalMem
+    // after CreateNamedPipeW copies it into the kernel object.
     unsafe {
-        if InitializeAcl(
-            acl,
-            std::mem::size_of_val(&acl_storage) as u32,
-            ACL_REVISION,
+        if ConvertStringSecurityDescriptorToSecurityDescriptorW(
+            sddl_wide.as_ptr(),
+            SDDL_REVISION_1,
+            &mut sd,
+            null_mut(),
         ) == 0
-            || AddAccessAllowedAce(acl, ACL_REVISION, FILE_ALL_ACCESS, sid) == 0
-            || InitializeSecurityDescriptor(sd, 1) == 0
-            || SetSecurityDescriptorOwner(sd, sid, 0) == 0
-            || SetSecurityDescriptorDacl(sd, 1, acl, 0) == 0
+            || sd.is_null()
         {
             return Err(Error::Denied);
         }
+        let _sd_guard = LocalMem(sd);
         let attrs = SECURITY_ATTRIBUTES {
             nLength: size_of::<SECURITY_ATTRIBUTES>() as u32,
             lpSecurityDescriptor: sd,
@@ -450,25 +558,110 @@ fn create_instance(name: &[u16], first: bool) -> Result<OwnedHandle, Error> {
 fn verify_owner(pipe: &OwnedHandle) -> Result<(), Error> {
     let user = current_user()?;
     let mut owner = null_mut();
+    let mut sacl = null_mut();
     let mut descriptor = null_mut();
-    // SAFETY: owner borrows the returned local allocation until LocalFree.
+    // SAFETY: owner and sacl borrow descriptor until _guard drops (LocalFree).
     unsafe {
         if GetSecurityInfo(
             pipe.as_raw_handle(),
             SE_KERNEL_OBJECT,
-            OWNER_SECURITY_INFORMATION,
+            OWNER_SECURITY_INFORMATION | LABEL_SECURITY_INFORMATION,
             &mut owner,
             null_mut(),
             null_mut(),
-            null_mut(),
+            &mut sacl,
             &mut descriptor,
         ) != ERROR_SUCCESS
         {
             return Err(Error::Denied);
         }
-        let matches = !owner.is_null() && EqualSid(owner, user.token.User.Sid) != 0;
-        LocalFree(descriptor);
-        if !matches {
+        let _guard = LocalMem(descriptor);
+        if owner.is_null() || EqualSid(owner, user.token.User.Sid) == 0 {
+            return Err(Error::Denied);
+        }
+        if !sacl_has_medium_or_higher_label(sacl) {
+            return Err(Error::Denied);
+        }
+    }
+    Ok(())
+}
+
+unsafe fn sacl_has_medium_or_higher_label(sacl: *const ACL) -> bool {
+    if sacl.is_null() {
+        return false;
+    }
+    let count = u32::from((*sacl).AceCount);
+    for idx in 0..count {
+        let mut ace = null_mut();
+        if GetAce(sacl, idx, &mut ace) == 0 || ace.is_null() {
+            continue;
+        }
+        let header = &*ace.cast::<ACE_HEADER>();
+        if header.AceType == SYSTEM_MANDATORY_LABEL_ACE_TYPE {
+            let sid = std::ptr::addr_of!((*ace.cast::<SYSTEM_MANDATORY_LABEL_ACE>()).SidStart);
+            if is_medium_or_higher_label_sid(sid as PSID) {
+                return true;
+            }
+        }
+    }
+    false
+}
+
+#[repr(C)]
+struct LabelInfo {
+    label: TOKEN_MANDATORY_LABEL,
+    storage: [u8; SECURITY_MAX_SID_SIZE as usize],
+}
+
+fn verify_client_security(pipe: &OwnedHandle) -> Result<(), Error> {
+    let server_user = current_user()?;
+    // SAFETY: ImpersonateNamedPipeClient is paired with RAII ImpersonationGuard (RevertToSelf),
+    // and OpenThreadToken queries only the impersonated client's SID and Integrity Level.
+    unsafe {
+        if ImpersonateNamedPipeClient(pipe.as_raw_handle()) == 0 {
+            return Err(Error::Denied);
+        }
+        let _revert = ImpersonationGuard;
+        let mut raw_token = null_mut();
+        if OpenThreadToken(GetCurrentThread(), TOKEN_QUERY, 1, &mut raw_token) == 0
+            || raw_token.is_null()
+        {
+            return Err(Error::Denied);
+        }
+        let token = OwnedHandle::from_raw_handle(raw_token);
+
+        let mut client_user = Box::new(User {
+            token: TOKEN_USER::default(),
+            storage: [0; SECURITY_MAX_SID_SIZE as usize],
+        });
+        let mut len = 0u32;
+        if GetTokenInformation(
+            token.as_raw_handle(),
+            TokenUser,
+            std::ptr::from_mut(&mut *client_user).cast(),
+            size_of::<User>() as u32,
+            &mut len,
+        ) == 0
+            || client_user.token.User.Sid.is_null()
+            || EqualSid(client_user.token.User.Sid, server_user.token.User.Sid) == 0
+        {
+            return Err(Error::Denied);
+        }
+
+        let mut il = Box::new(LabelInfo {
+            label: TOKEN_MANDATORY_LABEL::default(),
+            storage: [0; SECURITY_MAX_SID_SIZE as usize],
+        });
+        let mut il_len = 0u32;
+        if GetTokenInformation(
+            token.as_raw_handle(),
+            TokenIntegrityLevel,
+            std::ptr::from_mut(&mut *il).cast(),
+            size_of::<LabelInfo>() as u32,
+            &mut il_len,
+        ) == 0
+            || !is_medium_or_higher_label_sid(il.label.Label.Sid)
+        {
             return Err(Error::Denied);
         }
     }
@@ -480,7 +673,25 @@ mod tests {
     use super::*;
 
     #[test]
-    fn live_pipe_grants_only_its_current_user_owner() -> Result<(), Error> {
+    fn default_pipe_name_is_deterministic_and_sid_derived() {
+        let a = Pipe::default();
+        let b = Pipe::default();
+        assert_eq!(a.name(), b.name());
+        let expected_prefix = format!("{PREFIX}{DEFAULT_LEAF_PREFIX}");
+        let hash = a
+            .name()
+            .strip_prefix(&expected_prefix)
+            .unwrap_or_else(|| panic!("unexpected default pipe name: {}", a.name()));
+        assert_eq!(hash.len(), 32);
+        assert!(hash.bytes().all(|c| c.is_ascii_hexdigit()));
+        assert_ne!(
+            default_pipe_leaf("S-1-5-21-1-2-3-1001"),
+            default_pipe_leaf("S-1-5-21-1-2-3-1002")
+        );
+    }
+
+    #[test]
+    fn live_pipe_grants_only_current_user_owner_with_medium_integrity_label() -> Result<(), Error> {
         let pipe = Pipe::named(&format!("hajimi-ipc-acl-{}", std::process::id()))?;
         let _server = pipe.serve(Duration::from_secs(2), |_| Response::Pong {})?;
         let client = pipe.open(deadline(Duration::from_secs(1))?)?;
@@ -488,30 +699,37 @@ mod tests {
         let mut descriptor = null_mut();
         let mut owner = null_mut();
         let mut acl = null_mut();
+        let mut sacl = null_mut();
         let mut ace = null_mut();
-        // SAFETY: the returned ACL and SID borrow descriptor. Check the ACE
+        // SAFETY: the returned ACL, SACL, and SID borrow descriptor. Check the ACE
         // type before interpreting the variable-length SID in the kernel ACL.
         unsafe {
             assert_eq!(
                 GetSecurityInfo(
                     client.as_raw_handle(),
                     SE_KERNEL_OBJECT,
-                    OWNER_SECURITY_INFORMATION | DACL_SECURITY_INFORMATION,
+                    OWNER_SECURITY_INFORMATION
+                        | DACL_SECURITY_INFORMATION
+                        | LABEL_SECURITY_INFORMATION,
                     &mut owner,
                     null_mut(),
                     &mut acl,
-                    null_mut(),
+                    &mut sacl,
                     &mut descriptor
                 ),
                 ERROR_SUCCESS
             );
-            assert!(!acl.is_null() && !owner.is_null());
+            let _guard = LocalMem(descriptor);
+            assert!(!acl.is_null() && !owner.is_null() && !sacl.is_null());
             assert_eq!((*acl).AceCount, 1);
             assert_ne!(GetAce(acl, 0, &mut ace), 0);
             assert_eq!((*ace.cast::<ACE_HEADER>()).AceType, 0); // ACCESS_ALLOWED_ACE_TYPE
             let sid = std::ptr::addr_of_mut!((*ace.cast::<ACCESS_ALLOWED_ACE>()).SidStart);
             assert_ne!(EqualSid(owner, sid.cast()), 0);
-            LocalFree(descriptor);
+            assert!(
+                sacl_has_medium_or_higher_label(sacl),
+                "pipe SACL must enforce Medium-IL mandatory label"
+            );
         }
         Ok(())
     }
