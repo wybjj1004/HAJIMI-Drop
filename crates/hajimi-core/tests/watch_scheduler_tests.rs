@@ -1383,3 +1383,498 @@ fn ignore_filter_from_dir_with_platform_routes_reads_through_fs_platform(
     );
     Ok(())
 }
+
+// ---------------------------------------------------------------------------
+// S5-02: Lazy extended metadata (Office / PDF / ID3 / EXIF templates) tests
+// ---------------------------------------------------------------------------
+
+fn s502_snapshot(
+    path: &Path,
+) -> Result<(hajimi_core::planner::SourceSnapshot, fs::Metadata), Box<dyn std::error::Error>> {
+    let meta = fs::symlink_metadata(path)?;
+    let snap = hajimi_core::planner::SourceSnapshot {
+        path: path.to_string_lossy().replace('\\', "/"),
+        size: meta.len(),
+        mtime_nanos: meta.modified()?.duration_since(UNIX_EPOCH)?.as_nanos() as i128,
+        is_dir: false,
+    };
+    Ok((snap, meta))
+}
+
+fn s502_sample_mp3() -> Vec<u8> {
+    let synchsafe = |v: u32| -> [u8; 4] {
+        [
+            ((v >> 21) & 0x7F) as u8,
+            ((v >> 14) & 0x7F) as u8,
+            ((v >> 7) & 0x7F) as u8,
+            (v & 0x7F) as u8,
+        ]
+    };
+    let frame = |id: &[u8; 4], text: &str| -> Vec<u8> {
+        let mut out = Vec::new();
+        out.extend_from_slice(id);
+        out.extend_from_slice(&synchsafe((1 + text.len()) as u32));
+        out.extend_from_slice(&[0, 0]);
+        out.push(3); // UTF-8
+        out.extend_from_slice(text.as_bytes());
+        out
+    };
+    let mut body = Vec::new();
+    body.extend(frame(b"TIT2", "One More Time"));
+    body.extend(frame(b"TPE1", "Daft Punk"));
+    body.extend(frame(b"TALB", "Discovery"));
+    body.extend(frame(b"TDRC", "2001-03-12"));
+    body.extend(frame(b"TCON", "(52)"));
+    body.extend(frame(b"TRCK", "01/14"));
+    let mut mp3 = vec![b'I', b'D', b'3', 4, 0, 0];
+    mp3.extend_from_slice(&synchsafe(body.len() as u32));
+    mp3.extend_from_slice(&body);
+    mp3
+}
+
+fn s502_sample_jpeg_with_exif() -> Vec<u8> {
+    // Hand-built little-endian TIFF with Make="Canon", Model="EOS R5", DateTime="2026:05:01 10:20:30"
+    let mut tiff = b"II\x2a\0\x08\0\0\0".to_vec();
+    let entry_count = 3u16;
+    tiff.extend_from_slice(&entry_count.to_le_bytes());
+    let data_start = 8u32 + 2 + u32::from(entry_count) * 12 + 4;
+    let make = b"Canon\0";
+    let model = b"EOS R5\0";
+    let dt = b"2026:05:01 10:20:30\0";
+    let make_off = data_start;
+    let model_off = make_off + make.len() as u32;
+    let dt_off = model_off + model.len() as u32;
+    for (tag, len, off) in [
+        (0x010Fu16, make.len() as u32, make_off),   // Make
+        (0x0110u16, model.len() as u32, model_off), // Model
+        (0x0132u16, dt.len() as u32, dt_off),       // DateTime
+    ] {
+        tiff.extend_from_slice(&tag.to_le_bytes());
+        tiff.extend_from_slice(&2u16.to_le_bytes()); // ASCII
+        tiff.extend_from_slice(&len.to_le_bytes());
+        tiff.extend_from_slice(&off.to_le_bytes());
+    }
+    tiff.extend_from_slice(&0u32.to_le_bytes()); // next IFD
+    tiff.extend_from_slice(make);
+    tiff.extend_from_slice(model);
+    tiff.extend_from_slice(dt);
+
+    let mut jpeg = vec![0xFF, 0xD8, 0xFF, 0xE1];
+    jpeg.extend_from_slice(&((tiff.len() + 8) as u16).to_be_bytes());
+    jpeg.extend_from_slice(b"Exif\0\0");
+    jpeg.extend_from_slice(&tiff);
+    jpeg.extend_from_slice(&[0xFF, 0xD9]);
+    jpeg
+}
+
+#[test]
+fn non_matching_docx_pdf_mp3_and_escaped_templates_perform_zero_reads(
+) -> Result<(), Box<dyn std::error::Error>> {
+    use hajimi_core::AudioTagField;
+    let dir = TempDir::new("s502-zero-reads")?;
+    let mp3 = dir.path().join("song.mp3");
+    let pdf = dir.path().join("report.pdf");
+    let docx = dir.path().join("notes.docx");
+    let jpg = dir.path().join("photo.jpg");
+    fs::write(&mp3, s502_sample_mp3())?;
+    fs::write(
+        &pdf,
+        b"%PDF-1.4\n1 0 obj\n<< /Length 14 >>\nstream\nBT (Hi) Tj ET\nendstream\nendobj\n%%EOF\n",
+    )?;
+    fs::write(&docx, b"PK\x03\x04dummy")?;
+    fs::write(&jpg, s502_sample_jpeg_with_exif())?;
+
+    // 1) Non-matching rules (cheap extension check short-circuits) cause ZERO open_read calls.
+    let mut non_matching = Profile::new("profile-inbox", "NonMatching");
+    non_matching.rules.push(Rule {
+        id: "r-xlsx".into(),
+        name: "Only XLSX".into(),
+        enabled: true,
+        target_kind: TargetKind::File,
+        filter_mode: FilterMode::All,
+        conditions: vec![
+            Condition::TextContains {
+                value: "budget".into(),
+                case_sensitive: false,
+            },
+            Condition::Extension {
+                values: vec!["xlsx".into()],
+                case_sensitive: false,
+            },
+        ],
+        actions: vec![ActionSpec::Rename {
+            template: "{id3:artist}_{exif:make}_{filename}".into(),
+            conflict_policy: ConflictPolicy::RenameNew,
+            on_error: OnError::Stop,
+        }],
+        continue_matching: false,
+    });
+    non_matching.rules.push(Rule {
+        id: "r-flac".into(),
+        name: "Only FLAC".into(),
+        enabled: true,
+        target_kind: TargetKind::File,
+        filter_mode: FilterMode::All,
+        conditions: vec![
+            Condition::AudioTag {
+                tag: AudioTagField::Artist,
+                value: "Daft".into(),
+                case_sensitive: false,
+            },
+            Condition::Extension {
+                values: vec!["flac".into()],
+                case_sensitive: false,
+            },
+        ],
+        actions: vec![ActionSpec::Ignore {
+            on_error: OnError::Stop,
+        }],
+        continue_matching: false,
+    });
+    let profiles = HashMap::from([(non_matching.id.clone(), non_matching)]);
+    let platform = TestFs::default();
+    let mut ledger = open_ledger(&dir)?;
+    let events = scheduler(&dir, MonitorMode::Auto).schedule(
+        100,
+        &[
+            ready(&mp3, MonitorMode::Auto)?,
+            ready(&pdf, MonitorMode::Auto)?,
+            ready(&docx, MonitorMode::Auto)?,
+            ready(&jpg, MonitorMode::Auto)?,
+        ],
+        ScheduleContext {
+            profiles: &profiles,
+            platform: &platform,
+            ledger: &mut ledger,
+            control: &mut NoCancellation,
+        },
+    )?;
+    assert!(events.is_empty());
+    assert_eq!(
+        platform.open_read_count.get(),
+        0,
+        "non-matching .pdf/.docx/.mp3/.jpg files must trigger zero open_read calls"
+    );
+
+    // 2) Matching rules with escaped {{id3:artist}} / {{exif:make}} perform ZERO reads.
+    let mut escaped_profile = Profile::new("profile-inbox", "Escaped");
+    escaped_profile.rules.push(Rule {
+        id: "r-esc-id3".into(),
+        name: "Escaped ID3".into(),
+        enabled: true,
+        target_kind: TargetKind::File,
+        filter_mode: FilterMode::All,
+        conditions: vec![Condition::Extension {
+            values: vec!["mp3".into()],
+            case_sensitive: false,
+        }],
+        actions: vec![ActionSpec::Rename {
+            template: "{{id3:artist}}_{filename}".into(),
+            conflict_policy: ConflictPolicy::RenameNew,
+            on_error: OnError::Stop,
+        }],
+        continue_matching: false,
+    });
+    escaped_profile.rules.push(Rule {
+        id: "r-esc-exif".into(),
+        name: "Escaped EXIF".into(),
+        enabled: true,
+        target_kind: TargetKind::File,
+        filter_mode: FilterMode::All,
+        conditions: vec![Condition::Extension {
+            values: vec!["jpg".into()],
+            case_sensitive: false,
+        }],
+        actions: vec![ActionSpec::Rename {
+            template: "{{exif:make}}_{filename}".into(),
+            conflict_policy: ConflictPolicy::RenameNew,
+            on_error: OnError::Stop,
+        }],
+        continue_matching: false,
+    });
+
+    let platform_esc = TestFs::default();
+    let (mp3_snap, mp3_meta) = s502_snapshot(&mp3)?;
+    let obs_mp3 = hajimi_core::watcher::scheduler::observe_source_with_platform(
+        mp3_snap,
+        &mp3_meta,
+        &escaped_profile,
+        100,
+        Some(false),
+        &platform_esc,
+        None,
+    )
+    .map_err(|m| m.key)?;
+    assert!(obs_mp3.content.audio_tags.is_empty());
+
+    let (jpg_snap, jpg_meta) = s502_snapshot(&jpg)?;
+    let obs_jpg = hajimi_core::watcher::scheduler::observe_source_with_platform(
+        jpg_snap,
+        &jpg_meta,
+        &escaped_profile,
+        100,
+        Some(false),
+        &platform_esc,
+        None,
+    )
+    .map_err(|m| m.key)?;
+    assert!(obs_jpg.content.exif.is_empty());
+    assert_eq!(
+        platform_esc.open_read_count.get(),
+        0,
+        "escaped {{{{id3:*}}}} / {{{{exif:*}}}} literals must perform zero file reads"
+    );
+    Ok(())
+}
+
+#[test]
+fn id3_and_exif_template_placeholders_lazily_populate_and_expand_in_planner(
+) -> Result<(), Box<dyn std::error::Error>> {
+    use hajimi_core::planner::{PlanInput, Planner};
+    use hajimi_core::AudioTagField;
+
+    let dir = TempDir::new("s502-templates")?;
+    let mp3 = dir.path().join("track.mp3");
+    let jpg = dir.path().join("shot.jpg");
+    fs::write(&mp3, s502_sample_mp3())?;
+    fs::write(&jpg, s502_sample_jpeg_with_exif())?;
+
+    // 1) Template-only {id3:artist}-{id3:title} (no AudioTag condition) populates tags in 1 open and expands in Planner.
+    let mut id3_profile = Profile::new("p-id3", "ID3 Rename");
+    id3_profile.rules.push(Rule {
+        id: "r-id3".into(),
+        name: "Rename MP3".into(),
+        enabled: true,
+        target_kind: TargetKind::File,
+        filter_mode: FilterMode::All,
+        conditions: vec![Condition::Extension {
+            values: vec!["mp3".into()],
+            case_sensitive: false,
+        }],
+        actions: vec![ActionSpec::Rename {
+            template: "{id3:artist}-{id3:title}-{id3:year}.mp3".into(),
+            conflict_policy: ConflictPolicy::RenameNew,
+            on_error: OnError::Stop,
+        }],
+        continue_matching: false,
+    });
+    let platform = TestFs::default();
+    let (mp3_snap, mp3_meta) = s502_snapshot(&mp3)?;
+    let obs_mp3 = hajimi_core::watcher::scheduler::observe_source_with_platform(
+        mp3_snap,
+        &mp3_meta,
+        &id3_profile,
+        100,
+        Some(false),
+        &platform,
+        None,
+    )
+    .map_err(|m| m.key)?;
+    assert_eq!(platform.open_read_count.get(), 1);
+    assert_eq!(
+        obs_mp3
+            .content
+            .audio_tags
+            .get(&AudioTagField::Artist)
+            .map(String::as_str),
+        Some("Daft Punk")
+    );
+    assert_eq!(
+        obs_mp3
+            .content
+            .audio_tags
+            .get(&AudioTagField::Genre)
+            .map(String::as_str),
+        Some("Electronic")
+    );
+    let plan = Planner::discover_targets(&PlanInput {
+        profile: id3_profile,
+        sources: vec![obs_mp3],
+        existing: vec![],
+    })?;
+    let expected_mp3_target = dir
+        .path()
+        .join("Daft Punk-One More Time-2001.mp3")
+        .to_string_lossy()
+        .replace('\\', "/");
+    assert_eq!(
+        plan.chains[0].steps[0].to.as_deref(),
+        Some(expected_mp3_target.as_str())
+    );
+
+    // 2) AudioTag condition + {id3:album} template still opens the MP3 only ONCE.
+    let mut cond_id3_profile = Profile::new("p-id3-cond", "ID3 Cond + Template");
+    cond_id3_profile.rules.push(Rule {
+        id: "r-id3-cond".into(),
+        name: "Filter+Rename MP3".into(),
+        enabled: true,
+        target_kind: TargetKind::File,
+        filter_mode: FilterMode::All,
+        conditions: vec![Condition::AudioTag {
+            tag: AudioTagField::Artist,
+            value: "daft punk".into(),
+            case_sensitive: false,
+        }],
+        actions: vec![ActionSpec::Rename {
+            template: "{id3:album}_{filename}".into(),
+            conflict_policy: ConflictPolicy::RenameNew,
+            on_error: OnError::Stop,
+        }],
+        continue_matching: false,
+    });
+    let platform2 = TestFs::default();
+    let (mp3_snap2, mp3_meta2) = s502_snapshot(&mp3)?;
+    let obs_mp3_2 = hajimi_core::watcher::scheduler::observe_source_with_platform(
+        mp3_snap2,
+        &mp3_meta2,
+        &cond_id3_profile,
+        100,
+        Some(false),
+        &platform2,
+        None,
+    )
+    .map_err(|m| m.key)?;
+    assert_eq!(platform2.open_read_count.get(), 1);
+    let plan2 = Planner::discover_targets(&PlanInput {
+        profile: cond_id3_profile,
+        sources: vec![obs_mp3_2],
+        existing: vec![],
+    })?;
+    let expected_album_target = dir
+        .path()
+        .join("Discovery_track.mp3")
+        .to_string_lossy()
+        .replace('\\', "/");
+    assert_eq!(
+        plan2.chains[0].steps[0].to.as_deref(),
+        Some(expected_album_target.as_str())
+    );
+
+    // 3) Template-only {exif:make}_{exif:model}_{exif:date} populates EXIF in 1 open and expands in Planner.
+    let mut exif_profile = Profile::new("p-exif", "EXIF Rename");
+    exif_profile.rules.push(Rule {
+        id: "r-exif".into(),
+        name: "Rename JPG".into(),
+        enabled: true,
+        target_kind: TargetKind::File,
+        filter_mode: FilterMode::All,
+        conditions: vec![Condition::Extension {
+            values: vec!["jpg".into()],
+            case_sensitive: false,
+        }],
+        actions: vec![ActionSpec::Rename {
+            template: "{exif:make}_{exif:model}_{exif:date}.jpg".into(),
+            conflict_policy: ConflictPolicy::RenameNew,
+            on_error: OnError::Stop,
+        }],
+        continue_matching: false,
+    });
+    let platform3 = TestFs::default();
+    let (jpg_snap, jpg_meta) = s502_snapshot(&jpg)?;
+    let obs_jpg = hajimi_core::watcher::scheduler::observe_source_with_platform(
+        jpg_snap,
+        &jpg_meta,
+        &exif_profile,
+        100,
+        Some(false),
+        &platform3,
+        None,
+    )
+    .map_err(|m| m.key)?;
+    assert_eq!(platform3.open_read_count.get(), 1);
+    assert_eq!(
+        obs_jpg.content.exif.get("Make").map(String::as_str),
+        Some("Canon")
+    );
+    assert_eq!(
+        obs_jpg.content.exif.get("Model").map(String::as_str),
+        Some("EOS R5")
+    );
+    let plan3 = Planner::discover_targets(&PlanInput {
+        profile: exif_profile,
+        sources: vec![obs_jpg],
+        existing: vec![],
+    })?;
+    // Colons in EXIF date ("2026:05:01 10:20:30") are sanitized to '_' by Template.
+    let expected_jpg_target = dir
+        .path()
+        .join("Canon_EOS R5_2026_05_01 10_20_30.jpg")
+        .to_string_lossy()
+        .replace('\\', "/");
+    assert_eq!(
+        plan3.chains[0].steps[0].to.as_deref(),
+        Some(expected_jpg_target.as_str())
+    );
+    Ok(())
+}
+
+#[test]
+fn watch_scheduler_auto_executes_docx_and_pdf_text_contains_rules(
+) -> Result<(), Box<dyn std::error::Error>> {
+    use std::io::{Cursor, Write};
+    let dir = TempDir::new("s502-auto-doc")?;
+    let out_dir = dir.path().join("invoices");
+    fs::create_dir_all(&out_dir)?;
+
+    let mut cursor = Cursor::new(Vec::new());
+    {
+        let mut w = zip::ZipWriter::new(&mut cursor);
+        let opts = zip::write::SimpleFileOptions::default()
+            .compression_method(zip::CompressionMethod::Deflated);
+        w.start_file("word/document.xml", opts)?;
+        w.write_all(
+            b"<w:document><w:body><w:p><w:r><w:t>Official Invoice #9001</w:t></w:r></w:p></w:body></w:document>",
+        )?;
+        w.finish()?;
+    }
+    let docx_src = dir.path().join("bill.docx");
+    fs::write(&docx_src, cursor.into_inner())?;
+
+    let pdf_src = dir.path().join("receipt.pdf");
+    fs::write(
+        &pdf_src,
+        b"%PDF-1.4\n1 0 obj\n<< /Length 31 >>\nstream\nBT (Official Invoice #9002) Tj ET\nendstream\nendobj\n%%EOF\n",
+    )?;
+
+    let mut p = Profile::new("profile-inbox", "Invoice Sorter");
+    p.rules.push(Rule {
+        id: "r-inv".into(),
+        name: "Sort Invoices".into(),
+        enabled: true,
+        target_kind: TargetKind::File,
+        filter_mode: FilterMode::All,
+        conditions: vec![Condition::TextContains {
+            value: "official invoice".into(),
+            case_sensitive: false,
+        }],
+        actions: vec![ActionSpec::Move {
+            destination: format!(
+                "{}/{{filename}}",
+                out_dir.to_string_lossy().replace('\\', "/")
+            ),
+            conflict_policy: ConflictPolicy::Skip,
+            on_error: OnError::Stop,
+        }],
+        continue_matching: false,
+    });
+    let profiles = HashMap::from([(p.id.clone(), p)]);
+    let platform = TestFs::default();
+    let mut ledger = open_ledger(&dir)?;
+    let events = scheduler(&dir, MonitorMode::Auto).schedule(
+        100,
+        &[
+            ready(&docx_src, MonitorMode::Auto)?,
+            ready(&pdf_src, MonitorMode::Auto)?,
+        ],
+        ScheduleContext {
+            profiles: &profiles,
+            platform: &platform,
+            ledger: &mut ledger,
+            control: &mut NoCancellation,
+        },
+    )?;
+    assert_eq!(events.len(), 2);
+    assert!(out_dir.join("bill.docx").exists());
+    assert!(out_dir.join("receipt.pdf").exists());
+    Ok(())
+}

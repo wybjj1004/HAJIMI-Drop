@@ -1,6 +1,10 @@
 //! On-demand, read-only file observations. No IO occurs until an accessor is called.
 use super::{
     basic::{config_error, BasicCondition},
+    extractors::{
+        self, MetadataExtractor, Mp3Id3Extractor, OfficeTextExtractor, PdfTextExtractor,
+        MAX_EXTRACTED_TEXT_BYTES,
+    },
     Candidate,
 };
 use crate::{
@@ -10,7 +14,7 @@ use crate::{
 use sha2::{Digest, Sha256};
 use std::{
     cell::OnceCell,
-    collections::HashSet,
+    collections::{BTreeMap, HashSet},
     fs::{File, Metadata},
     io::{self, Read, Seek, SeekFrom},
     path::Path,
@@ -56,6 +60,7 @@ pub struct LazyFileContext<'a> {
     hash: OnceCell<Option<String>>,
     text: OnceCell<Option<String>>,
     exif: OnceCell<Option<exif::Exif>>,
+    audio_tags: OnceCell<Option<BTreeMap<AudioTagField, String>>>,
 }
 
 enum OpenedFile {
@@ -112,6 +117,7 @@ impl<'a> LazyFileContext<'a> {
             hash: OnceCell::new(),
             text: OnceCell::new(),
             exif: OnceCell::new(),
+            audio_tags: OnceCell::new(),
         }
     }
 
@@ -130,6 +136,7 @@ impl<'a> LazyFileContext<'a> {
             hash: OnceCell::new(),
             text: OnceCell::new(),
             exif: OnceCell::new(),
+            audio_tags: OnceCell::new(),
         }
     }
 
@@ -160,12 +167,38 @@ impl<'a> LazyFileContext<'a> {
         self.exif.get().is_some_and(Option::is_some)
     }
 
-    pub fn audio_tag(&self, tag: AudioTagField) -> Option<String> {
+    pub(crate) fn cached_audio_tags(&self) -> Option<&BTreeMap<AudioTagField, String>> {
+        self.audio_tags.get().and_then(Option::as_ref)
+    }
+
+    /// Lazily extract and cache all audio ID3 tags for supported audio files (`.mp3`).
+    pub fn audio_tags(&self) -> Option<&BTreeMap<AudioTagField, String>> {
         if self.candidate.is_dir {
             return None;
         }
-        self.observations
-            .and_then(|observations| observations.audio_tags.get(&tag).cloned())
+        if let Some(observations) = self.observations {
+            return (!observations.audio_tags.is_empty()).then_some(&observations.audio_tags);
+        }
+        self.audio_tags
+            .get_or_init(|| {
+                let ext = extractors::extension_lower(self.candidate.path)?;
+                let extractor = Mp3Id3Extractor;
+                if !extractor.supports_extension(&ext) {
+                    return None;
+                }
+                let mut file = self.open()?;
+                let file_len = file.len();
+                let tags = extractor.extract_audio_tags(&mut file, file_len, &ext)?;
+                if !file.is_unchanged(self.platform, Path::new(self.candidate.path)) {
+                    return None;
+                }
+                Some(tags)
+            })
+            .as_ref()
+    }
+
+    pub fn audio_tag(&self, tag: AudioTagField) -> Option<String> {
+        self.audio_tags()?.get(&tag).cloned()
     }
 
     /// Lowercase 64-digit SHA-256, suitable for TemplateContext.hash. Fixed 64 KiB buffer.
@@ -209,6 +242,32 @@ impl<'a> LazyFileContext<'a> {
         }
         self.text
             .get_or_init(|| {
+                if self.candidate.is_dir {
+                    return None;
+                }
+                if let Some(ext) = extractors::extension_lower(self.candidate.path) {
+                    let max_text = self.text_limit_bytes.min(MAX_EXTRACTED_TEXT_BYTES) as usize;
+                    let office = OfficeTextExtractor;
+                    if office.supports_extension(&ext) {
+                        let mut file = self.open()?;
+                        let file_len = file.len();
+                        let extracted = office.extract_text(&mut file, file_len, &ext, max_text)?;
+                        if !file.is_unchanged(self.platform, Path::new(self.candidate.path)) {
+                            return None;
+                        }
+                        return Some(extracted);
+                    }
+                    let pdf = PdfTextExtractor;
+                    if pdf.supports_extension(&ext) {
+                        let mut file = self.open()?;
+                        let file_len = file.len();
+                        let extracted = pdf.extract_text(&mut file, file_len, &ext, max_text)?;
+                        if !file.is_unchanged(self.platform, Path::new(self.candidate.path)) {
+                            return None;
+                        }
+                        return Some(extracted);
+                    }
+                }
                 let bytes = self.read_bytes(self.text_limit_bytes)?;
                 let text = String::from_utf8(bytes).ok()?;
                 if text

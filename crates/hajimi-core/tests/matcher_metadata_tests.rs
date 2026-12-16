@@ -16,6 +16,9 @@ static NEXT: AtomicU64 = AtomicU64::new(0);
 struct Fixture(PathBuf);
 impl Fixture {
     fn new(bytes: &[u8]) -> Result<Self, std::io::Error> {
+        Self::named("input", bytes)
+    }
+    fn named(filename: &str, bytes: &[u8]) -> Result<Self, std::io::Error> {
         let root = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
             .join("../../target/s1-05-tests")
             .join(format!(
@@ -24,7 +27,7 @@ impl Fixture {
                 NEXT.fetch_add(1, Ordering::Relaxed)
             ));
         fs::create_dir_all(&root)?;
-        let fixture = Self(root.join("input"));
+        let fixture = Self(root.join(filename));
         fs::write(&fixture.0, bytes)?;
         Ok(fixture)
     }
@@ -787,5 +790,894 @@ fn audio_tag_condition_matches_case_sensitivity_and_unknown_fails_closed() -> Te
         err.message.params["condition_type"],
         serde_json::json!("future_probe")
     );
+    Ok(())
+}
+
+// ---------------------------------------------------------------------------
+// S5-02: Office (.docx/.xlsx/.pptx), PDF (.pdf), and Audio ID3 (.mp3) tests
+// ---------------------------------------------------------------------------
+
+fn build_zip(entries: &[(&str, &[u8])]) -> Result<Vec<u8>, Box<dyn std::error::Error>> {
+    use std::io::{Cursor, Write};
+    let mut cursor = Cursor::new(Vec::new());
+    {
+        let mut writer = zip::ZipWriter::new(&mut cursor);
+        let options = zip::write::SimpleFileOptions::default()
+            .compression_method(zip::CompressionMethod::Deflated);
+        for (name, data) in entries {
+            writer.start_file(*name, options)?;
+            writer.write_all(data)?;
+        }
+        writer.finish()?;
+    }
+    Ok(cursor.into_inner())
+}
+
+fn zlib_compress(data: &[u8]) -> Result<Vec<u8>, std::io::Error> {
+    use std::io::Write;
+    let mut encoder = flate2::write::ZlibEncoder::new(Vec::new(), flate2::Compression::best());
+    encoder.write_all(data)?;
+    encoder.finish()
+}
+
+fn build_pdf(objects: &[(u32, Vec<u8>)]) -> Vec<u8> {
+    let mut pdf = b"%PDF-1.4\n".to_vec();
+    for (num, body) in objects {
+        pdf.extend_from_slice(format!("{num} 0 obj\n").as_bytes());
+        pdf.extend_from_slice(body);
+        pdf.extend_from_slice(b"\nendobj\n");
+    }
+    pdf.extend_from_slice(b"trailer\n<< /Size 10 >>\n%%EOF\n");
+    pdf
+}
+
+fn pdf_stream_obj(dict_extra: &str, payload: &[u8]) -> Vec<u8> {
+    let mut obj = format!("<< /Length {} {} >>\nstream\n", payload.len(), dict_extra).into_bytes();
+    obj.extend_from_slice(payload);
+    obj.extend_from_slice(b"\nendstream");
+    obj
+}
+
+fn encode_synchsafe(val: u32) -> [u8; 4] {
+    [
+        ((val >> 21) & 0x7F) as u8,
+        ((val >> 14) & 0x7F) as u8,
+        ((val >> 7) & 0x7F) as u8,
+        (val & 0x7F) as u8,
+    ]
+}
+
+fn build_id3v1(
+    title: &str,
+    artist: &str,
+    album: &str,
+    year: &str,
+    track: Option<u8>,
+    genre: u8,
+) -> [u8; 128] {
+    let mut tag = [0u8; 128];
+    tag[0..3].copy_from_slice(b"TAG");
+    let put = |dst: &mut [u8], text: &str| {
+        let bytes = text.as_bytes();
+        let n = bytes.len().min(dst.len());
+        dst[..n].copy_from_slice(&bytes[..n]);
+    };
+    put(&mut tag[3..33], title);
+    put(&mut tag[33..63], artist);
+    put(&mut tag[63..93], album);
+    put(&mut tag[93..97], year);
+    if let Some(tr) = track {
+        tag[125] = 0;
+        tag[126] = tr;
+    }
+    tag[127] = genre;
+    tag
+}
+
+fn id3v23_frame(id: &[u8; 4], encoding: u8, data: &[u8]) -> Vec<u8> {
+    let mut out = Vec::new();
+    out.extend_from_slice(id);
+    out.extend_from_slice(&((1 + data.len()) as u32).to_be_bytes());
+    out.extend_from_slice(&[0, 0]);
+    out.push(encoding);
+    out.extend_from_slice(data);
+    out
+}
+
+fn id3v24_frame(id: &[u8; 4], encoding: u8, data: &[u8]) -> Vec<u8> {
+    let mut out = Vec::new();
+    out.extend_from_slice(id);
+    out.extend_from_slice(&encode_synchsafe((1 + data.len()) as u32));
+    out.extend_from_slice(&[0, 0]);
+    out.push(encoding);
+    out.extend_from_slice(data);
+    out
+}
+
+fn id3v22_frame(id: &[u8; 3], encoding: u8, data: &[u8]) -> Vec<u8> {
+    let size = (1 + data.len()) as u32;
+    let mut out = Vec::new();
+    out.extend_from_slice(id);
+    out.push(((size >> 16) & 0xFF) as u8);
+    out.push(((size >> 8) & 0xFF) as u8);
+    out.push((size & 0xFF) as u8);
+    out.push(encoding);
+    out.extend_from_slice(data);
+    out
+}
+
+fn encode_utf16_le_bom(text: &str) -> Vec<u8> {
+    let mut out = vec![0xFF, 0xFE];
+    for u in text.encode_utf16() {
+        out.extend_from_slice(&u.to_le_bytes());
+    }
+    out.extend_from_slice(&[0, 0]);
+    out
+}
+
+fn encode_utf16_be_bom(text: &str) -> Vec<u8> {
+    let mut out = vec![0xFE, 0xFF];
+    for u in text.encode_utf16() {
+        out.extend_from_slice(&u.to_be_bytes());
+    }
+    out.extend_from_slice(&[0, 0]);
+    out
+}
+
+fn wrap_id3v2(major: u8, flags: u8, body: &[u8]) -> Vec<u8> {
+    let mut out = vec![b'I', b'D', b'3', major, 0, flags];
+    out.extend_from_slice(&encode_synchsafe(body.len() as u32));
+    out.extend_from_slice(body);
+    out
+}
+
+#[test]
+fn office_docx_xlsx_pptx_extract_body_text_and_match_text_contains() -> TestResult {
+    // 1) DOCX: split runs, entities, tab/br, and decoy media/macros ignored.
+    let docx_bytes = build_zip(&[
+        (
+            "word/document.xml",
+            br#"<?xml version="1.0" encoding="UTF-8"?>
+            <w:document xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main">
+              <w:body>
+                <w:p>
+                  <w:r><w:t>Quar</w:t></w:r>
+                  <w:r><w:t>terly Report &amp; Summary &#x4E2D;&#x6587;</w:t></w:r>
+                </w:p>
+                <w:p>
+                  <w:r><w:t>Alpha</w:t><w:tab/><w:t>Beta</w:t><w:br/><w:t>Gamma</w:t></w:r>
+                </w:p>
+              </w:body>
+            </w:document>"#,
+        ),
+        ("word/media/ignored.txt", b"SECRET_MEDIA_SHOULD_NOT_APPEAR"),
+        ("word/vbaProject.bin", b"SECRET_MACRO_SHOULD_NOT_APPEAR"),
+    ])?;
+    let docx = Fixture::named("report.DOCX", &docx_bytes)?;
+    let ctx = LazyFileContext::new(candidate(docx.path()?), 1024 * 1024);
+    let extracted = ctx.text().ok_or("docx text missing")?;
+    assert!(extracted.contains("Quarterly Report & Summary 中文"));
+    assert!(extracted.contains("Alpha\tBeta\nGamma"));
+    assert!(!extracted.contains("SECRET_MEDIA"));
+    assert!(!extracted.contains("SECRET_MACRO"));
+    assert!(matches(
+        FilterMode::All,
+        vec![text("Quarterly Report & Summary", true)],
+        &ctx
+    )?);
+    assert!(matches(
+        FilterMode::All,
+        vec![text("quarterly report & summary", false)],
+        &ctx
+    )?);
+    assert!(!matches(
+        FilterMode::All,
+        vec![text("quarterly report & summary", true)],
+        &ctx
+    )?);
+    // Cached after file deletion.
+    fs::remove_file(&docx.0)?;
+    assert_eq!(ctx.text(), Some(extracted));
+
+    // Caller text_limit_bytes still caps extracted Office text without unsound prefix matching.
+    let docx_small = Fixture::named("small.docx", &docx_bytes)?;
+    let ctx_tiny = LazyFileContext::new(candidate(docx_small.path()?), 8);
+    assert_eq!(ctx_tiny.text(), None);
+
+    // 2) XLSX: sharedStrings (skipping rPh phonetic ruby) + worksheets (inlineStr + numeric + skipping t="s" indices) + natural sheet sort.
+    let xlsx_bytes = build_zip(&[
+        (
+            "xl/sharedStrings.xml",
+            br#"<?xml version="1.0" encoding="UTF-8"?>
+            <sst>
+              <si><t>Budget 2026</t><rPh sb="0" eb="1"><t>RUBY_SKIP</t></rPh></si>
+              <si><r><t>Net </t></r><r><t>Revenue</t></r></si>
+            </sst>"#,
+        ),
+        (
+            "xl/worksheets/sheet10.xml",
+            br#"<worksheet><sheetData><row><c r="A1" t="inlineStr"><is><t>SheetTenMarker</t></is></c></row></sheetData></worksheet>"#,
+        ),
+        (
+            "xl/worksheets/sheet1.xml",
+            br#"<worksheet><sheetData>
+              <row>
+                <c r="A1" t="s"><v>0</v></c>
+                <c r="B1"><v>98765</v></c>
+                <c r="C1" t="inlineStr"><is><r><t>Appr</t></r><r><t>oved</t></r></is></c>
+              </row>
+            </sheetData></worksheet>"#,
+        ),
+        (
+            "xl/worksheets/sheet2.xml",
+            br#"<worksheet><sheetData><row><c r="A1" t="inlineStr"><is><t>SheetTwoMarker</t></is></c></row></sheetData></worksheet>"#,
+        ),
+    ])?;
+    let xlsx = Fixture::named("finance.xlsx", &xlsx_bytes)?;
+    let ctx = LazyFileContext::new(candidate(xlsx.path()?), 1024 * 1024);
+    let extracted = ctx.text().ok_or("xlsx text missing")?;
+    assert!(extracted.contains("Budget 2026"));
+    assert!(extracted.contains("Net Revenue"));
+    assert!(extracted.contains("98765"));
+    assert!(extracted.contains("Approved"));
+    assert!(!extracted.contains("RUBY_SKIP"));
+    let pos2 = extracted.find("SheetTwoMarker").ok_or("sheet2 missing")?;
+    let pos10 = extracted.find("SheetTenMarker").ok_or("sheet10 missing")?;
+    assert!(pos2 < pos10, "sheet2 must precede sheet10");
+    assert!(matches(
+        FilterMode::All,
+        vec![text("budget 2026", false), text("Approved", true)],
+        &ctx
+    )?);
+
+    // 3) PPTX: slides sorted naturally, extracting <a:t>.
+    let pptx_bytes = build_zip(&[
+        (
+            "ppt/slides/slide2.xml",
+            br#"<p:sld xmlns:p="http://schemas.openxmlformats.org/presentationml/2006/main" xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main">
+              <p:cSld><p:spTree><p:sp><p:txBody><a:p><a:r><a:t>Conclusion Slide</a:t></a:r></a:p></p:txBody></p:sp></p:spTree></p:cSld>
+            </p:sld>"#,
+        ),
+        (
+            "ppt/slides/slide1.xml",
+            br#"<p:sld xmlns:p="http://schemas.openxmlformats.org/presentationml/2006/main" xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main">
+              <p:cSld><p:spTree><p:sp><p:txBody><a:p><a:r><a:t>Roadmap Q4</a:t></a:r><a:br/><a:r><a:t>Milestone &lt;M2&gt;</a:t></a:r></a:p></p:txBody></p:sp></p:spTree></p:cSld>
+            </p:sld>"#,
+        ),
+    ])?;
+    let pptx = Fixture::named("deck.Pptx", &pptx_bytes)?;
+    let ctx = LazyFileContext::new(candidate(pptx.path()?), 1024 * 1024);
+    let extracted = ctx.text().ok_or("pptx text missing")?;
+    let p1 = extracted.find("Roadmap Q4").ok_or("slide1 missing")?;
+    let p2 = extracted.find("Conclusion Slide").ok_or("slide2 missing")?;
+    assert!(p1 < p2);
+    assert!(extracted.contains("Milestone <M2>"));
+    assert!(matches(
+        FilterMode::All,
+        vec![text("conclusion slide", false)],
+        &ctx
+    )?);
+    Ok(())
+}
+
+#[test]
+fn pdf_uncompressed_flatedecode_utf16be_and_tounicode_cmap_extract_text() -> TestResult {
+    // 1) Uncompressed PDF with Tj, TJ, ', ", literal escapes, nested parens, octal, hex.
+    let content = concat!(
+        "BT\n",
+        "/F1 12 Tf\n",
+        "(Hello \\(World\\) \\101 (nest) \\\\slash) Tj\n",
+        "[(Auto) -10 (mate) -250 (Files)] TJ\n",
+        "(LineQuote) '\n",
+        "0 0 (DoubleQuote) \"\n",
+        "<504446> Tj\n",
+        "ET\n"
+    );
+    let plain_pdf = build_pdf(&[(1, pdf_stream_obj("", content.as_bytes()))]);
+    let f_plain = Fixture::named("plain.pdf", &plain_pdf)?;
+    let ctx = LazyFileContext::new(candidate(f_plain.path()?), 1024 * 1024);
+    let extracted = ctx.text().ok_or("plain pdf text missing")?;
+    assert!(extracted.contains("Hello (World) A (nest) \\slash"));
+    assert!(extracted.contains("Automate Files"));
+    assert!(extracted.contains("LineQuote"));
+    assert!(extracted.contains("DoubleQuote"));
+    assert!(extracted.contains("PDF"));
+    assert!(matches(
+        FilterMode::All,
+        vec![text("automate files", false), text("DoubleQuote", true)],
+        &ctx
+    )?);
+
+    // 2) FlateDecode PDF (both direct name and array filter) + skipped DCTDecode Image XObject.
+    let flate_stream = zlib_compress(b"BT /F1 12 Tf (Compressed Invoice 2026) Tj ET")?;
+    let flate_pdf = build_pdf(&[
+        (1, pdf_stream_obj("/Filter /FlateDecode", &flate_stream)),
+        (
+            2,
+            pdf_stream_obj("/Subtype /Image /Filter /DCTDecode", b"\xff\xd8\xff\xd9"),
+        ),
+        (
+            3,
+            pdf_stream_obj(
+                "/Filter [/FlateDecode]",
+                &zlib_compress(b"BT (Second Stream OK) Tj ET")?,
+            ),
+        ),
+    ]);
+    let f_flate = Fixture::named("invoice.PDF", &flate_pdf)?;
+    let ctx = LazyFileContext::new(candidate(f_flate.path()?), 1024 * 1024);
+    assert!(matches(
+        FilterMode::All,
+        vec![
+            text("Compressed Invoice 2026", true),
+            text("second stream ok", false)
+        ],
+        &ctx
+    )?);
+
+    // 3) UTF-16BE BOM string + ToUnicode CMap (bfchar + bfrange increment + bfrange array).
+    let cmap_stream = zlib_compress(
+        br#"/CIDInit /ProcSet findresource begin
+        12 dict begin
+        begincmap
+        1 begincodespacerange
+        <0000> <FFFF>
+        endcodespacerange
+        2 beginbfchar
+        <0001> <4E2D>
+        <0002> <6587>
+        endbfchar
+        2 beginbfrange
+        <0010> <0012> <0041>
+        <0020> <0021> [<6587> <6863>]
+        endbfrange
+        endcmap"#,
+    )?;
+    let unicode_content =
+        b"BT /F1 12 Tf <00010002> Tj <001000110012> Tj <00200021> Tj <FEFF4F60597D> Tj ET";
+    let cmap_pdf = build_pdf(&[
+        (
+            1,
+            b"<< /Type /Page /Resources << /Font << /F1 2 0 R >> >> >>".to_vec(),
+        ),
+        (
+            2,
+            b"<< /Type /Font /Subtype /Type0 /ToUnicode 3 0 R >>".to_vec(),
+        ),
+        (3, pdf_stream_obj("/Filter /FlateDecode", &cmap_stream)),
+        (4, pdf_stream_obj("", unicode_content)),
+    ]);
+    let f_cmap = Fixture::named("cjk.pdf", &cmap_pdf)?;
+    let ctx = LazyFileContext::new(candidate(f_cmap.path()?), 1024 * 1024);
+    let extracted = ctx.text().ok_or("cmap pdf text missing")?;
+    assert!(extracted.contains("中文"), "got: {extracted:?}");
+    assert!(extracted.contains("ABC"), "got: {extracted:?}");
+    assert!(extracted.contains("文档"), "got: {extracted:?}");
+    assert!(extracted.contains("你好"), "got: {extracted:?}");
+    assert!(matches(
+        FilterMode::All,
+        vec![text("中文", true), text("文档", true), text("你好", true)],
+        &ctx
+    )?);
+    Ok(())
+}
+
+#[test]
+fn mp3_id3v1_v22_v23_v24_match_all_six_audio_tag_fields() -> TestResult {
+    use hajimi_core::AudioTagField;
+    let audio_cond = |tag: AudioTagField, value: &str, case_sensitive: bool| Condition::AudioTag {
+        tag,
+        value: value.into(),
+        case_sensitive,
+    };
+
+    // 1) ID3v1.1 only (after 64 KiB dummy audio payload)
+    let mut mp3_v1 = vec![0xAAu8; 64 * 1024];
+    mp3_v1.extend_from_slice(&build_id3v1(
+        "Bohemian",
+        "Queen",
+        "Night Opera",
+        "1975",
+        Some(11),
+        17, // Rock
+    ));
+    let f1 = Fixture::named("classic.mp3", &mp3_v1)?;
+    let ctx1 = LazyFileContext::new(candidate(f1.path()?), 64);
+    assert!(matches(
+        FilterMode::All,
+        vec![
+            audio_cond(AudioTagField::Title, "Bohemian", true),
+            audio_cond(AudioTagField::Artist, "queen", false),
+            audio_cond(AudioTagField::Album, "Night Opera", true),
+            audio_cond(AudioTagField::Year, "1975", true),
+            audio_cond(AudioTagField::Genre, "Rock", true),
+            audio_cond(AudioTagField::Track, "11", true),
+        ],
+        &ctx1
+    )?);
+
+    // 2) ID3v2.2 (3-char frame IDs, ISO-8859-1)
+    let mut body22 = Vec::new();
+    body22.extend(id3v22_frame(b"TT2", 0, b"Aerodynamic"));
+    body22.extend(id3v22_frame(b"TP1", 0, b"Daft Punk"));
+    body22.extend(id3v22_frame(b"TAL", 0, b"Discovery"));
+    body22.extend(id3v22_frame(b"TYE", 0, b"2001"));
+    body22.extend(id3v22_frame(b"TCO", 0, b"(52)")); // Electronic
+    body22.extend(id3v22_frame(b"TRK", 0, b"02/14"));
+    let mut mp3_v22 = wrap_id3v2(2, 0, &body22);
+    mp3_v22.extend_from_slice(&[0xFF, 0xFB, 0x90, 0x00]);
+    let f22 = Fixture::named("v22.MP3", &mp3_v22)?;
+    let ctx22 = LazyFileContext::new(candidate(f22.path()?), 64);
+    assert_eq!(
+        ctx22.audio_tag(AudioTagField::Title).as_deref(),
+        Some("Aerodynamic")
+    );
+    assert_eq!(
+        ctx22.audio_tag(AudioTagField::Artist).as_deref(),
+        Some("Daft Punk")
+    );
+    assert_eq!(
+        ctx22.audio_tag(AudioTagField::Album).as_deref(),
+        Some("Discovery")
+    );
+    assert_eq!(
+        ctx22.audio_tag(AudioTagField::Year).as_deref(),
+        Some("2001")
+    );
+    assert_eq!(
+        ctx22.audio_tag(AudioTagField::Genre).as_deref(),
+        Some("Electronic")
+    );
+    assert_eq!(
+        ctx22.audio_tag(AudioTagField::Track).as_deref(),
+        Some("02/14")
+    );
+
+    // 3) ID3v2.3 with UTF-16 BOM (LE + BE), extended header, and ID3v1 fallback for missing Album/Year.
+    let mut body23 = Vec::new();
+    // v2.3 extended header: 4-byte size (6) + 6 bytes payload = 10 bytes total.
+    body23.extend_from_slice(&6u32.to_be_bytes());
+    body23.extend_from_slice(&[0u8; 6]);
+    body23.extend(id3v23_frame(
+        b"TIT2",
+        1,
+        &encode_utf16_le_bom("夜曲 Nocturne"),
+    ));
+    body23.extend(id3v23_frame(b"TPE1", 1, &encode_utf16_be_bom("周杰伦")));
+    body23.extend(id3v23_frame(b"TCON", 0, b"(13)")); // Pop
+    body23.extend(id3v23_frame(b"TRCK", 0, b"01"));
+    let mut mp3_v23 = wrap_id3v2(3, 0x40, &body23);
+    mp3_v23.extend_from_slice(&[0u8; 256]);
+    mp3_v23.extend_from_slice(&build_id3v1(
+        "IgnoredTitle",
+        "IgnoredArtist",
+        "November Chopin",
+        "2005",
+        Some(9),
+        17,
+    ));
+    let f23 = Fixture::named("v23.mp3", &mp3_v23)?;
+    let ctx23 = LazyFileContext::new(candidate(f23.path()?), 64);
+    assert_eq!(
+        ctx23.audio_tag(AudioTagField::Title).as_deref(),
+        Some("夜曲 Nocturne")
+    );
+    assert_eq!(
+        ctx23.audio_tag(AudioTagField::Artist).as_deref(),
+        Some("周杰伦")
+    );
+    assert_eq!(
+        ctx23.audio_tag(AudioTagField::Album).as_deref(),
+        Some("November Chopin")
+    );
+    assert_eq!(
+        ctx23.audio_tag(AudioTagField::Year).as_deref(),
+        Some("2005")
+    );
+    assert_eq!(
+        ctx23.audio_tag(AudioTagField::Genre).as_deref(),
+        Some("Pop")
+    );
+    assert_eq!(ctx23.audio_tag(AudioTagField::Track).as_deref(), Some("01"));
+
+    // 4) ID3v2.4 with UTF-8 encoding, synchsafe frame sizes, v2.4 extended header, and ISO timestamp TDRC.
+    let mut body24 = Vec::new();
+    // v2.4 extended header: synchsafe size = 6 (includes the 4 size bytes).
+    body24.extend_from_slice(&encode_synchsafe(6));
+    body24.extend_from_slice(&[1, 0]);
+    body24.extend(id3v24_frame(b"TIT2", 3, "星辰大海\0".as_bytes()));
+    body24.extend(id3v24_frame(b"TPE1", 3, "Synth Artist".as_bytes()));
+    body24.extend(id3v24_frame(b"TALB", 3, "Horizon".as_bytes()));
+    body24.extend(id3v24_frame(b"TDRC", 3, b"2026-05-01T10:00:00"));
+    body24.extend(id3v24_frame(b"TCON", 3, b"17")); // Rock
+    body24.extend(id3v24_frame(b"TRCK", 3, b"07/12"));
+    let mp3_v24 = wrap_id3v2(4, 0x40, &body24);
+    let f24 = Fixture::named("v24.mp3", &mp3_v24)?;
+    let ctx24 = LazyFileContext::new(candidate(f24.path()?), 64);
+    assert!(matches(
+        FilterMode::All,
+        vec![
+            audio_cond(AudioTagField::Title, "星辰大海", true),
+            audio_cond(AudioTagField::Artist, "synth artist", false),
+            audio_cond(AudioTagField::Album, "Horizon", true),
+            audio_cond(AudioTagField::Year, "2026", true),
+            audio_cond(AudioTagField::Genre, "Rock", true),
+            audio_cond(AudioTagField::Track, "07/12", true),
+        ],
+        &ctx24
+    )?);
+    Ok(())
+}
+
+#[test]
+fn adversarial_corrupt_bombs_dtd_and_oversized_headers_fail_closed_safely() -> TestResult {
+    use hajimi_core::AudioTagField;
+
+    // 1) Corrupt / truncated / wrong-magic Office, PDF, and MP3 files fail closed (even FilterMode::None).
+    let empty_zip_without_doc = build_zip(&[("other/file.txt", b"hello")])?;
+    let corrupt_text_cases: [(&str, Vec<u8>); 9] = [
+        ("bad.docx", b"not a zip archive".to_vec()),
+        ("trunc.docx", b"PK\x03\x04truncated".to_vec()),
+        ("nodoc.docx", empty_zip_without_doc),
+        ("bad.xlsx", b"PK\x05\x06\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0".to_vec()),
+        ("bad.pdf", b"not a pdf file at all".to_vec()),
+        ("trunc.pdf", b"%PDF-1.4\n1 0 obj\n<< /Length 10 >>\nstream\nBT (Hi) Tj".to_vec()),
+        (
+            "encrypted.pdf",
+            b"%PDF-1.4\n1 0 obj\n<< /Length 15 >>\nstream\nBT (Secret) Tj ET\nendstream\nendobj\ntrailer\n<< /Encrypt 2 0 R >>\n%%EOF\n".to_vec(),
+        ),
+        (
+            "badflate.pdf",
+            build_pdf(&[(1, pdf_stream_obj("/Filter /FlateDecode", b"not valid zlib"))]),
+        ),
+        (
+            "deepnest.pdf",
+            build_pdf(&[(
+                1,
+                pdf_stream_obj("", b"BT (((((((((((((((((((((deep))))))))))))))))))))) Tj ET"),
+            )]),
+        ),
+    ];
+    for (filename, payload) in corrupt_text_cases {
+        let f = Fixture::named(filename, &payload)?;
+        let ctx = LazyFileContext::new(candidate(f.path()?), 1024 * 1024);
+        assert_eq!(ctx.text(), None, "{filename} must fail closed");
+        assert!(!matches(
+            FilterMode::None,
+            vec![text("Secret", false)],
+            &ctx
+        )?);
+    }
+
+    // Corrupt / truncated MP3 files.
+    for (filename, payload) in [
+        (
+            "trunc.mp3",
+            b"ID3\x03\x00\x00\x00\x00\x01\x00short".to_vec(),
+        ),
+        (
+            "badsync.mp3",
+            b"ID3\x03\x00\x00\x80\x00\x00\x10payloadpayload12".to_vec(),
+        ),
+        ("garbage.mp3", vec![0x11u8; 200]),
+    ] {
+        let f = Fixture::named(filename, &payload)?;
+        let ctx = LazyFileContext::new(candidate(f.path()?), 64);
+        assert_eq!(
+            ctx.audio_tag(AudioTagField::Title),
+            None,
+            "{filename} must fail closed"
+        );
+        assert!(!matches(
+            FilterMode::None,
+            vec![Condition::AudioTag {
+                tag: AudioTagField::Title,
+                value: "any".into(),
+                case_sensitive: false,
+            }],
+            &ctx
+        )?);
+    }
+
+    // 2) Office high expansion-ratio ZIP bomb (> 100x) rejected cleanly.
+    let mut bomb_xml = String::from("<w:document><w:body><w:p><w:r><w:t>");
+    bomb_xml.push_str(&" ".repeat(400 * 1024));
+    bomb_xml.push_str("hidden</w:t></w:r></w:p></w:body></w:document>");
+    let honest_bomb = build_zip(&[("word/document.xml", bomb_xml.as_bytes())])?;
+    assert!(
+        bomb_xml.len() > honest_bomb.len() * 100,
+        "fixture must exceed 100x compression ratio"
+    );
+    let f_bomb = Fixture::named("bomb.docx", &honest_bomb)?;
+    let ctx_bomb = LazyFileContext::new(candidate(f_bomb.path()?), 1024 * 1024);
+    assert_eq!(ctx_bomb.text(), None);
+
+    // Forged-header ZIP bomb: patch local header & central directory uncompressed_size to 64 bytes
+    // while keeping the >100x compressed deflate stream intact.
+    let mut forged = honest_bomb;
+    let fake_uncomp = 64u32.to_le_bytes();
+    // Local file header uncompressed_size is at offset 22..26.
+    forged[22..26].copy_from_slice(&fake_uncomp);
+    // Central directory header uncompressed_size is at CD_offset + 24..28.
+    let cd_pos = forged
+        .windows(4)
+        .position(|w| w == b"PK\x01\x02")
+        .ok_or("CD header missing")?;
+    forged[cd_pos + 24..cd_pos + 28].copy_from_slice(&fake_uncomp);
+    let f_forged = Fixture::named("forged_bomb.docx", &forged)?;
+    let ctx_forged = LazyFileContext::new(candidate(f_forged.path()?), 1024 * 1024);
+    assert_eq!(ctx_forged.text(), None);
+
+    // 3) Office XML <!DOCTYPE / <!ENTITY Billion Laughs bomb rejected cleanly.
+    let dtd_docx = build_zip(&[(
+        "word/document.xml",
+        br#"<?xml version="1.0"?>
+        <!DOCTYPE lolz [
+          <!ENTITY lol "lol">
+          <!ENTITY lol2 "&lol;&lol;&lol;&lol;">
+        ]>
+        <w:document><w:body><w:p><w:r><w:t>&lol2;</w:t></w:r></w:p></w:body></w:document>"#,
+    )])?;
+    let f_dtd = Fixture::named("dtd.docx", &dtd_docx)?;
+    assert_eq!(
+        LazyFileContext::new(candidate(f_dtd.path()?), 1024 * 1024).text(),
+        None
+    );
+
+    // Undeclared custom entity without DOCTYPE also rejected cleanly.
+    let custom_ent_docx = build_zip(&[(
+        "word/document.xml",
+        br#"<w:document><w:body><w:p><w:r><w:t>&custom_entity;</w:t></w:r></w:p></w:body></w:document>"#,
+    )])?;
+    let f_ent = Fixture::named("custom_entity.docx", &custom_ent_docx)?;
+    assert_eq!(
+        LazyFileContext::new(candidate(f_ent.path()?), 1024 * 1024).text(),
+        None
+    );
+
+    // 4) PDF FlateDecode expansion-ratio bomb (> 100x) rejected cleanly.
+    let zero_payload = vec![b' '; 512 * 1024];
+    let bomb_compressed = zlib_compress(&zero_payload)?;
+    assert!(
+        zero_payload.len() > bomb_compressed.len() * 100,
+        "PDF bomb fixture must exceed 100x ratio"
+    );
+    let pdf_bomb = build_pdf(&[(1, pdf_stream_obj("/Filter /FlateDecode", &bomb_compressed))]);
+    let f_pdf_bomb = Fixture::named("bomb.pdf", &pdf_bomb)?;
+    let ctx_pdf_bomb = LazyFileContext::new(candidate(f_pdf_bomb.path()?), 1024 * 1024);
+    assert_eq!(ctx_pdf_bomb.text(), None);
+
+    // 5) Oversized ID3v2 header (> 256 KiB) rejected cleanly without reading whole file.
+    use hajimi_core::matcher::{MetadataExtractor, Mp3Id3Extractor};
+    use std::io::{Cursor, Read, Seek, SeekFrom};
+    struct CountingReader<R> {
+        inner: R,
+        bytes_read: usize,
+    }
+    impl<R: Read> Read for CountingReader<R> {
+        fn read(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
+            let n = self.inner.read(buf)?;
+            self.bytes_read += n;
+            Ok(n)
+        }
+    }
+    impl<R: Seek> Seek for CountingReader<R> {
+        fn seek(&mut self, pos: SeekFrom) -> std::io::Result<u64> {
+            self.inner.seek(pos)
+        }
+    }
+
+    let mut big_mp3 = vec![b'I', b'D', b'3', 4, 0, 0];
+    big_mp3.extend_from_slice(&encode_synchsafe(300 * 1024));
+    big_mp3.resize(400 * 1024, 0);
+    let mut big_reader = CountingReader {
+        inner: Cursor::new(&big_mp3),
+        bytes_read: 0,
+    };
+    assert_eq!(
+        Mp3Id3Extractor.extract_audio_tags(&mut big_reader, big_mp3.len() as u64, "mp3"),
+        None
+    );
+    assert_eq!(
+        big_reader.bytes_read, 10,
+        "oversized ID3v2 header must stop immediately after 10-byte header"
+    );
+    let f_big_mp3 = Fixture::named("oversized_id3.mp3", &big_mp3)?;
+    assert_eq!(
+        LazyFileContext::new(candidate(f_big_mp3.path()?), 64).audio_tag(AudioTagField::Title),
+        None
+    );
+
+    // 6) Large ID3v1-only MP3 reads only 10-byte head probe + 128-byte tail (never audio payload).
+    let mut large_v1 = vec![0x55u8; 2 * 1024 * 1024];
+    large_v1.extend_from_slice(&build_id3v1(
+        "BigTrack",
+        "BigArtist",
+        "BigAlbum",
+        "2026",
+        Some(3),
+        17,
+    ));
+    let mut v1_reader = CountingReader {
+        inner: Cursor::new(&large_v1),
+        bytes_read: 0,
+    };
+    let tags = Mp3Id3Extractor
+        .extract_audio_tags(&mut v1_reader, large_v1.len() as u64, "mp3")
+        .ok_or("large v1 tags missing")?;
+    assert_eq!(
+        tags.get(&AudioTagField::Title).map(String::as_str),
+        Some("BigTrack")
+    );
+    assert_eq!(
+        v1_reader.bytes_read, 138,
+        "ID3v1 extraction must never read the MP3 audio payload"
+    );
+
+    // 7) ID3v2.3 unsynchronisation flag (0x80) decodes 0xFF 0x00 sequences cleanly.
+    let mut unsync_raw = id3v23_frame(b"TIT2", 1, &encode_utf16_le_bom("SyncTest"));
+    // Insert unsync 0x00 after the 0xFF byte of UTF-16LE BOM [0xFF, 0xFE].
+    let mut unsync_body = Vec::new();
+    for b in unsync_raw.drain(..) {
+        unsync_body.push(b);
+        if b == 0xFF {
+            unsync_body.push(0x00);
+        }
+    }
+    let unsync_mp3 = wrap_id3v2(3, 0x80, &unsync_body);
+    let mut unsync_reader = Cursor::new(&unsync_mp3);
+    let unsync_tags = Mp3Id3Extractor
+        .extract_audio_tags(&mut unsync_reader, unsync_mp3.len() as u64, "mp3")
+        .ok_or("unsync v2.3 tags missing")?;
+    assert_eq!(
+        unsync_tags.get(&AudioTagField::Title).map(String::as_str),
+        Some("SyncTest")
+    );
+    Ok(())
+}
+
+#[test]
+fn extractors_route_all_reads_through_fs_platform_and_cache_single_open() -> TestResult {
+    use hajimi_core::{
+        fs_ops::{BoundFile, Entry, FsPlatform, Manifest, NodeKind, NodeMetadata},
+        AudioTagField,
+    };
+    use std::cell::Cell;
+    use std::io;
+    use std::path::{Path, PathBuf};
+    use std::time::SystemTime;
+
+    struct AuditFs {
+        open_calls: Cell<usize>,
+        reject_open: bool,
+    }
+    impl FsPlatform for AuditFs {
+        fn inspect(&self, path: &Path) -> io::Result<NodeMetadata> {
+            let meta = fs::symlink_metadata(path)?;
+            Ok(NodeMetadata {
+                identity: path.to_string_lossy().as_bytes().to_vec(),
+                kind: if meta.is_file() {
+                    NodeKind::File
+                } else {
+                    NodeKind::Unsupported
+                },
+                size: meta.len(),
+                modified: meta.modified()?,
+                hidden: None,
+            })
+        }
+        fn children(&self, _: &Path) -> io::Result<Vec<PathBuf>> {
+            Err(io::ErrorKind::Unsupported.into())
+        }
+        fn open_read(&self, path: &Path, _: &NodeMetadata) -> io::Result<BoundFile> {
+            self.open_calls.set(self.open_calls.get() + 1);
+            if self.reject_open {
+                return Err(io::ErrorKind::PermissionDenied.into());
+            }
+            fs::File::open(path).map(Into::into)
+        }
+        fn create_file(&self, _: &Path) -> io::Result<(BoundFile, NodeMetadata)> {
+            Err(io::ErrorKind::Unsupported.into())
+        }
+        fn create_dir(&self, _: &Path) -> io::Result<NodeMetadata> {
+            Err(io::ErrorKind::Unsupported.into())
+        }
+        fn rename_noreplace(&self, _: &Path, _: &Path, _: &Manifest) -> io::Result<()> {
+            Err(io::ErrorKind::Unsupported.into())
+        }
+        fn remove_file_checked(&self, _: &Path, _: &Entry) -> io::Result<()> {
+            Err(io::ErrorKind::Unsupported.into())
+        }
+        fn remove_source_file_checked(
+            &self,
+            _: &Path,
+            _: &Entry,
+            _: &Path,
+            _: &Entry,
+        ) -> io::Result<()> {
+            Err(io::ErrorKind::Unsupported.into())
+        }
+        fn set_directory_modified(
+            &self,
+            _: &Path,
+            _: &NodeMetadata,
+            _: SystemTime,
+        ) -> io::Result<()> {
+            Err(io::ErrorKind::Unsupported.into())
+        }
+        fn remove_empty_dir_checked(&self, _: &Path, _: &[u8]) -> io::Result<()> {
+            Err(io::ErrorKind::Unsupported.into())
+        }
+    }
+
+    let docx_bytes = build_zip(&[(
+        "word/document.xml",
+        b"<w:document><w:body><w:p><w:r><w:t>PlatformDocx</w:t></w:r></w:p></w:body></w:document>",
+    )])?;
+    let pdf_bytes = build_pdf(&[(1, pdf_stream_obj("", b"BT (PlatformPdf) Tj ET"))]);
+    let mut body = Vec::new();
+    body.extend(id3v24_frame(b"TIT2", 3, b"Song"));
+    body.extend(id3v24_frame(b"TPE1", 3, b"Band"));
+    let mp3_bytes = wrap_id3v2(4, 0, &body);
+
+    let f_docx = Fixture::named("a.docx", &docx_bytes)?;
+    let f_pdf = Fixture::named("b.pdf", &pdf_bytes)?;
+    let f_mp3 = Fixture::named("c.mp3", &mp3_bytes)?;
+    let f_txt = Fixture::named("d.txt", b"plain")?;
+
+    // 1) Allowed FsPlatform opens each file at most once even across repeated queries.
+    let fs_ok = AuditFs {
+        open_calls: Cell::new(0),
+        reject_open: false,
+    };
+    let ctx_docx = LazyFileContext::with_platform(candidate(f_docx.path()?), 1024 * 1024, &fs_ok);
+    assert_eq!(ctx_docx.text(), Some("PlatformDocx"));
+    assert_eq!(ctx_docx.text(), Some("PlatformDocx"));
+    assert_eq!(fs_ok.open_calls.get(), 1);
+
+    let ctx_pdf = LazyFileContext::with_platform(candidate(f_pdf.path()?), 1024 * 1024, &fs_ok);
+    assert_eq!(ctx_pdf.text(), Some("PlatformPdf"));
+    assert_eq!(fs_ok.open_calls.get(), 2);
+
+    let ctx_mp3 = LazyFileContext::with_platform(candidate(f_mp3.path()?), 1024 * 1024, &fs_ok);
+    assert_eq!(
+        ctx_mp3.audio_tag(AudioTagField::Title).as_deref(),
+        Some("Song")
+    );
+    assert_eq!(
+        ctx_mp3.audio_tag(AudioTagField::Artist).as_deref(),
+        Some("Band")
+    );
+    assert_eq!(ctx_mp3.audio_tag(AudioTagField::Album), None);
+    assert_eq!(
+        fs_ok.open_calls.get(),
+        3,
+        "multiple ID3 queries must open the MP3 only once"
+    );
+
+    // Non-.mp3 audio_tag query performs zero opens.
+    let ctx_txt = LazyFileContext::with_platform(candidate(f_txt.path()?), 64, &fs_ok);
+    assert_eq!(ctx_txt.audio_tag(AudioTagField::Artist), None);
+    assert_eq!(fs_ok.open_calls.get(), 3);
+
+    // 2) Denied FsPlatform fails closed without std::fs fallback.
+    let fs_deny = AuditFs {
+        open_calls: Cell::new(0),
+        reject_open: true,
+    };
+    assert_eq!(
+        LazyFileContext::with_platform(candidate(f_docx.path()?), 1024 * 1024, &fs_deny).text(),
+        None
+    );
+    assert_eq!(
+        LazyFileContext::with_platform(candidate(f_pdf.path()?), 1024 * 1024, &fs_deny).text(),
+        None
+    );
+    assert_eq!(
+        LazyFileContext::with_platform(candidate(f_mp3.path()?), 1024 * 1024, &fs_deny)
+            .audio_tag(AudioTagField::Title),
+        None
+    );
+    assert_eq!(fs_deny.open_calls.get(), 3);
     Ok(())
 }

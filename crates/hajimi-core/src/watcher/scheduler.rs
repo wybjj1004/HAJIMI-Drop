@@ -17,6 +17,13 @@ use std::path::{Path, PathBuf};
 use std::time::Instant;
 
 const TEXT_OBSERVATION_LIMIT: u64 = 1_048_576;
+const EXIF_TEMPLATE_TAGS: &[&str] = &[
+    "Make",
+    "Model",
+    "DateTimeOriginal",
+    "DateTimeDigitized",
+    "DateTime",
+];
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum SchedulerErrorKind {
@@ -627,14 +634,17 @@ fn observe_source_internal(
         .filter(|rule| rule.enabled && rule.target_kind != excluded)
     {
         if path_mutated {
-            let (wants_hash, wants_text, exif_tags) = rule_observation_needs(rule, hidden)?;
-            if wants_hash {
+            let needs = rule_observation_needs(rule, hidden)?;
+            if needs.wants_hash {
                 let _ = context.sha256();
             }
-            if wants_text {
+            if needs.wants_text {
                 let _ = context.text();
             }
-            for tag in exif_tags {
+            if needs.wants_audio_tags {
+                let _ = context.audio_tags();
+            }
+            for tag in needs.exif_tags {
                 let _ = context.exif_value(&tag);
                 touched_exif.insert(tag);
             }
@@ -657,8 +667,18 @@ fn observe_source_internal(
         };
 
         if matched {
-            if rule_actions_use_hash(rule) {
+            let template_needs = rule_action_template_needs(rule);
+            if template_needs.uses_hash {
                 let _ = context.sha256();
+            }
+            if template_needs.uses_id3 {
+                let _ = context.audio_tags();
+            }
+            if template_needs.uses_exif {
+                for tag in EXIF_TEMPLATE_TAGS {
+                    let _ = context.exif_value(tag);
+                    touched_exif.insert((*tag).to_owned());
+                }
             }
             if !rule.continue_matching {
                 break;
@@ -678,9 +698,14 @@ fn observe_source_internal(
     if context.has_cached_exif() {
         for tag in touched_exif {
             if let Some(value) = context.exif_value(&tag) {
-                content.exif.insert(tag, value);
+                if value.len() <= 8192 {
+                    content.exif.insert(tag, value);
+                }
             }
         }
+    }
+    if let Some(audio_tags) = context.cached_audio_tags() {
+        content.audio_tags = audio_tags.clone();
     }
 
     Ok(PlanSource {
@@ -787,13 +812,37 @@ fn evaluate_cheap_conditions(
     }
 }
 
+#[derive(Default)]
+struct RuleObservationNeeds {
+    wants_hash: bool,
+    wants_text: bool,
+    wants_audio_tags: bool,
+    exif_tags: BTreeSet<String>,
+}
+
+#[derive(Default)]
+struct ActionTemplateNeeds {
+    uses_hash: bool,
+    uses_id3: bool,
+    uses_exif: bool,
+}
+
 fn rule_observation_needs(
     rule: &Rule,
     hidden: Option<bool>,
-) -> Result<(bool, bool, BTreeSet<String>), LocalizedMessage> {
-    let mut wants_hash = rule_actions_use_hash(rule);
-    let mut wants_text = false;
-    let mut exif = BTreeSet::new();
+) -> Result<RuleObservationNeeds, LocalizedMessage> {
+    let template_needs = rule_action_template_needs(rule);
+    let mut needs = RuleObservationNeeds {
+        wants_hash: template_needs.uses_hash,
+        wants_text: false,
+        wants_audio_tags: template_needs.uses_id3,
+        exif_tags: BTreeSet::new(),
+    };
+    if template_needs.uses_exif {
+        for tag in EXIF_TEMPLATE_TAGS {
+            needs.exif_tags.insert((*tag).to_owned());
+        }
+    }
     for condition in &rule.conditions {
         match condition {
             Condition::Attribute {
@@ -802,19 +851,21 @@ fn rule_observation_needs(
             } if hidden.is_none() => {
                 return Err(LocalizedMessage::new("watch.hidden_unavailable"));
             }
-            Condition::HashSha256 { .. } => wants_hash = true,
-            Condition::TextContains { .. } => wants_text = true,
+            Condition::HashSha256 { .. } => needs.wants_hash = true,
+            Condition::TextContains { .. } => needs.wants_text = true,
+            Condition::AudioTag { .. } => needs.wants_audio_tags = true,
             Condition::Exif { tag, .. } => {
-                exif.insert(tag.clone());
+                needs.exif_tags.insert(tag.clone());
             }
             _ => {}
         }
     }
-    Ok((wants_hash, wants_text, exif))
+    Ok(needs)
 }
 
-fn rule_actions_use_hash(rule: &Rule) -> bool {
-    rule.actions.iter().any(|action| {
+fn rule_action_template_needs(rule: &Rule) -> ActionTemplateNeeds {
+    let mut needs = ActionTemplateNeeds::default();
+    for action in &rule.actions {
         let template = match action {
             ActionSpec::Move { destination, .. }
             | ActionSpec::Copy { destination, .. }
@@ -838,11 +889,16 @@ fn rule_actions_use_hash(rule: &Rule) -> bool {
             | ActionSpec::Print { .. }
             | ActionSpec::OpenWith { .. }
             | ActionSpec::Unknown(_) => {
-                return false;
+                continue;
             }
         };
-        Template::parse(template).is_ok_and(|parsed| parsed.uses_hash())
-    })
+        if let Ok(parsed) = Template::parse(template) {
+            needs.uses_hash |= parsed.uses_hash();
+            needs.uses_id3 |= parsed.uses_id3();
+            needs.uses_exif |= parsed.uses_exif();
+        }
+    }
+    needs
 }
 
 fn rule_mutates_path(rule: &Rule) -> bool {
