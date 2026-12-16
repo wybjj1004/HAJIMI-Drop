@@ -253,28 +253,44 @@ fn field_value(context: &TemplateContext<'_>, field: &str) -> Result<String, Cor
     Ok(value.to_owned())
 }
 
-fn illegal(ch: char) -> bool {
-    ch.is_control() || "<>:\"/\\|?*".contains(ch)
+pub(crate) fn is_bidi_control(ch: char) -> bool {
+    matches!(
+        ch,
+        '\u{061C}' | '\u{200E}'..='\u{200F}' | '\u{202A}'..='\u{202E}' | '\u{2066}'..='\u{2069}'
+    )
 }
 
-fn reserved(component: &str) -> bool {
+/// Canonical Windows reserved device-name check shared across template, archive, and platform layers.
+pub fn is_windows_reserved_name(component: &str) -> bool {
     let stem = component
         .split('.')
         .next()
-        .unwrap_or_default()
-        .trim_end_matches(' ')
-        .to_uppercase();
-    matches!(
-        stem.as_str(),
-        "CON" | "PRN" | "AUX" | "NUL" | "CONIN$" | "CONOUT$"
-    ) || ["COM", "LPT"].iter().any(|prefix| {
-        stem.strip_prefix(prefix).is_some_and(|suffix| {
-            matches!(
+        .unwrap_or(component)
+        .trim_end_matches(' ');
+    if stem.eq_ignore_ascii_case("CON")
+        || stem.eq_ignore_ascii_case("PRN")
+        || stem.eq_ignore_ascii_case("AUX")
+        || stem.eq_ignore_ascii_case("NUL")
+        || stem.eq_ignore_ascii_case("CONIN$")
+        || stem.eq_ignore_ascii_case("CONOUT$")
+        || stem.eq_ignore_ascii_case("CLOCK$")
+    {
+        return true;
+    }
+    if stem.len() > 3 && stem.is_char_boundary(3) {
+        let (prefix, suffix) = stem.split_at(3);
+        if prefix.eq_ignore_ascii_case("COM") || prefix.eq_ignore_ascii_case("LPT") {
+            return matches!(
                 suffix,
-                "1" | "2" | "3" | "4" | "5" | "6" | "7" | "8" | "9" | "¹" | "²" | "³"
-            )
-        })
-    })
+                "0" | "1" | "2" | "3" | "4" | "5" | "6" | "7" | "8" | "9" | "¹" | "²" | "³"
+            );
+        }
+    }
+    false
+}
+
+fn illegal(ch: char) -> bool {
+    ch.is_control() || is_bidi_control(ch) || "<>:\"/\\|?*".contains(ch)
 }
 
 fn sanitize(raw: &str, allow_empty: bool) -> String {
@@ -289,7 +305,7 @@ fn sanitize(raw: &str, allow_empty: bool) -> String {
     if trimmed.is_empty() {
         return "_".into();
     }
-    if reserved(trimmed) {
+    if is_windows_reserved_name(trimmed) {
         return format!("_{trimmed}");
     }
     trimmed.to_owned()
@@ -324,7 +340,7 @@ fn validate_component(component: &str) -> Result<(), CoreError> {
     if component.ends_with(['.', ' ']) {
         return Err(path_error("trailing_dot_or_space"));
     }
-    if reserved(component) {
+    if is_windows_reserved_name(component) {
         return Err(path_error("reserved_name"));
     }
     Ok(())

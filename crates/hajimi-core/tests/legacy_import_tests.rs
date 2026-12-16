@@ -58,19 +58,66 @@ fn synthetic_ini_keeps_single_actions_or_patterns_and_directory_mode() -> TestRe
 }
 #[test]
 fn dangerous_missing_unknown_fields_never_default_to_authorized_actions() -> TestResult {
-    for body in [
-        "Rules=*.txt\nAction=Delete",
-        "Rules=*.txt\nAction=Open With\nDestination=evil",
-        "Rules=*.txt\nAction=999\nDestination=x",
-        "Rules=*.txt",
-        "Action=Copy\nDestination=C:\\x",
-        "Rules=*.txt\nAction=Copy",
-        "Rules=*.txt\nAction=Move\nDestination=C:\\x\nOverwrite=True",
-        "Rules=*.txt\nAction=Copy\nDestination=C:\\x\nFilters=Size>10",
-    ] {
+    let cases: &[(&str, &[&str])] = &[
+        (
+            "Rules=*.txt\nAction=Delete",
+            &["unsafe_unknown_or_incomplete_action"],
+        ),
+        (
+            "Rules=*.txt\nAction=Open With\nDestination=evil",
+            &["unsafe_unknown_or_incomplete_action"],
+        ),
+        (
+            "Rules=*.txt\nAction=999\nDestination=x",
+            &["unsafe_unknown_or_incomplete_action"],
+        ),
+        ("Rules=*.txt", &["unsafe_unknown_or_incomplete_action"]),
+        (
+            "Action=Copy\nDestination=C:\\x",
+            &[
+                "unsupported_or_missing_rules",
+                "unsafe_unknown_or_incomplete_action",
+            ],
+        ),
+        (
+            "Rules=*.txt\nAction=Copy",
+            &["unsafe_unknown_or_incomplete_action"],
+        ),
+        (
+            "Rules=*.txt\nAction=Move\nDestination=C:\\x\nOverwrite=True",
+            &["unsupported_field", "unsafe_unknown_or_incomplete_action"],
+        ),
+        (
+            "Rules=*.txt\nAction=Copy\nDestination=C:\\x\nFilters=Size>10",
+            &["unsupported_field", "unsafe_unknown_or_incomplete_action"],
+        ),
+    ];
+    for (body, expected_reasons) in cases {
         let r = import_legacy_dropit_ini(&format!("[x]\n{body}"))?;
-        assert!(!r.profile.rules[0].enabled, "{body}");
-        assert!(!r.warnings.is_empty());
+        let rule = &r.profile.rules[0];
+        assert!(!rule.enabled, "{body}");
+        assert!(
+            matches!(rule.actions.as_slice(), [ActionSpec::Unknown(_)]),
+            "expected ActionSpec::Unknown for {body}, got {:?}",
+            rule.actions
+        );
+        assert!(rule.actions[0].ensure_supported().is_err(), "{body}");
+        let reasons: Vec<&str> = r
+            .warnings
+            .iter()
+            .filter_map(|w| {
+                w.message
+                    .params
+                    .get("reason")
+                    .and_then(serde_json::Value::as_str)
+            })
+            .collect();
+        for expected in *expected_reasons {
+            assert!(
+                reasons.contains(expected),
+                "missing expected reason {expected} for {body}; got {reasons:?}"
+            );
+        }
     }
     Ok(())
 }
@@ -84,12 +131,34 @@ fn special_legacy_rules_are_disabled_not_reinterpreted_as_and_or_plain_globs() -
         "%FileExt%",
         "regex:.*",
         "a**b",
+        "***",
+        "**a**b**",
         "*.txt;",
         "*.txt||*.png",
     ] {
         let r = import_legacy_dropit_ini(&format!("[x]\nRules={pattern}\nAction=Ignore"))?;
-        assert!(!r.profile.rules[0].enabled, "{pattern}");
-        assert!(!r.warnings.is_empty());
+        let rule = &r.profile.rules[0];
+        assert!(!rule.enabled, "{pattern}");
+        assert!(
+            rule.conditions.is_empty(),
+            "expected empty conditions for rejected pattern {pattern}, got {:?}",
+            rule.conditions
+        );
+        let reasons: Vec<&str> = r
+            .warnings
+            .iter()
+            .filter_map(|w| {
+                w.message
+                    .params
+                    .get("reason")
+                    .and_then(serde_json::Value::as_str)
+            })
+            .collect();
+        assert!(
+            reasons.contains(&"unsupported_or_missing_rules")
+                || reasons.contains(&"unsupported_rules"),
+            "missing rule rejection warning for {pattern}; got {reasons:?}"
+        );
     }
     let r = import_legacy_dropit_ini("[x]\nRules=*.txt|*.pdf\nAction=Ignore")?;
     assert_eq!(r.profile.rules[0].filter_mode, FilterMode::Any);

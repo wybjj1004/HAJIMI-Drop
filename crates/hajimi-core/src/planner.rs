@@ -180,7 +180,13 @@ impl Planner {
                     && matches!(step.status, StepStatus::Planned)
                 {
                     crate::archive::preview_extract(platform, Path::new(&chain.source.path))
-                        .map_err(|_| CoreError::from(problem("archive_manifest_invalid")))?;
+                        .map_err(|err| {
+                            if err.message.key == "archive.bomb_suspected" {
+                                CoreError::from(err.message)
+                            } else {
+                                CoreError::from(problem("archive_manifest_invalid"))
+                            }
+                        })?;
                 }
                 let target = if let Some(to) = &step.to {
                     match platform.inspect(Path::new(to)) {
@@ -299,7 +305,7 @@ impl Planner {
             {
                 return Err(problem("content_observation_invalid").into());
             }
-            let path = checked_path(&source.snapshot.path)?;
+            let path = checked_path(&source.snapshot.path, true)?;
             let key = identity(&path);
             if !protected.insert(key.clone()) {
                 return Err(problem("duplicate_source").into());
@@ -326,7 +332,7 @@ impl Planner {
             }
         }
         for entry in &input.existing {
-            let path = checked_path(&entry.path)?;
+            let path = checked_path(&entry.path, true)?;
             let key = identity(&path);
             if let Some(old) = namespace.get(&key) {
                 if old.is_dir != entry.is_dir || !old.source {
@@ -350,7 +356,7 @@ impl Planner {
         };
         for source in sources {
             let mut chain_namespace = namespace.clone();
-            let mut current = checked_path(&source.snapshot.path)?;
+            let mut current = checked_path(&source.snapshot.path, true)?;
             let modified = i64::try_from(source.snapshot.mtime_nanos.div_euclid(1_000_000_000))
                 .map_err(|_| CoreError::from(problem("mtime_range")))?;
             let mut chain = PlanChain {
@@ -449,7 +455,9 @@ impl Planner {
                             }
                         }
                     }
-                    if step.to.as_deref().is_some_and(deceptive) {
+                    if !matches!(action, ActionSpec::Delete { .. })
+                        && step.to.as_deref().is_some_and(deceptive)
+                    {
                         risk(&mut chain, "risk.deceptive_executable");
                     }
                     if step.conflict.is_some() {
@@ -563,11 +571,13 @@ fn plan_action(
                 let (parent, name) = current
                     .rsplit_once('/')
                     .ok_or_else(|| problem("source_path"))?;
-                let token = std::time::SystemTime::now()
-                    .duration_since(std::time::UNIX_EPOCH)
-                    .map_err(|_| problem("mtime_range"))?
-                    .as_nanos();
-                let isolation = format!("{parent}/.hajimi-quarantine-{token}-{name}");
+                let component = quarantine_component(current, name, &source.snapshot);
+                let component_literal = component.replace('{', "{{").replace('}', "}}");
+                Template::parse(&component_literal)
+                    .and_then(|t| t.expand(&TemplateContext::default(), TemplateMode::Rename))
+                    .map_err(|e| e.message)?;
+                let isolation =
+                    checked_path(&format!("{parent}/{component}"), true).map_err(|e| e.message)?;
                 if namespace.contains_key(&identity(&isolation)) {
                     return Err(problem("quarantine_conflict"));
                 }
@@ -608,7 +618,7 @@ fn plan_action(
     } else {
         expanded.value
     };
-    let mut target = checked_path(&path).map_err(|e| e.message)?;
+    let mut target = checked_path(&path, false).map_err(|e| e.message)?;
     step.to = Some(target.clone());
     let from_key = identity(current);
     let key = identity(&target);
@@ -662,7 +672,7 @@ fn plan_action(
                     }
                 }
                 target = replacement.ok_or_else(|| problem("rename_limit"))?;
-                target = checked_path(&target).map_err(|e| e.message)?;
+                target = checked_path(&target, false).map_err(|e| e.message)?;
                 step.to = Some(target.clone());
             }
             ConflictPolicy::Overwrite | ConflictPolicy::TrashExisting => {
@@ -706,7 +716,7 @@ fn identity(path: &str) -> String {
 fn related(a: &str, b: &str) -> bool {
     a == b || a.starts_with(&format!("{b}/")) || b.starts_with(&format!("{a}/"))
 }
-fn checked_path(path: &str) -> Result<String, CoreError> {
+fn checked_path(path: &str, allow_bidi: bool) -> Result<String, CoreError> {
     // shortcut: only normalized POSIX/drive-absolute paths, add UNC after executor identity support.
     let path = path.replace('\\', "/");
     let bytes = path.as_bytes();
@@ -718,16 +728,75 @@ fn checked_path(path: &str) -> Result<String, CoreError> {
     if rest.is_empty() || rest.split('/').any(|p| p.is_empty()) {
         return Err(problem("normalized_leaf_path_required").into());
     }
+    // Existing source/namespace paths may contain BiDi control chars on disk; allow inspecting
+    // them so deceptive() flags risk.deceptive_executable, while rejecting BiDi in generated targets.
+    let validated = if allow_bidi {
+        path.chars()
+            .map(|ch| {
+                if crate::template::is_bidi_control(ch) {
+                    '_'
+                } else {
+                    ch
+                }
+            })
+            .collect::<String>()
+    } else {
+        path.clone()
+    };
     // Escape braces so existing template validation checks literal components without interpolation.
-    let literal = path.replace('{', "{{").replace('}', "}}");
+    let literal = validated.replace('{', "{{").replace('}', "}}");
     crate::Template::parse(&literal)?.expand(
         &crate::TemplateContext::default(),
         crate::TemplateMode::Destination,
     )?;
     Ok(path)
 }
+fn quarantine_component(current: &str, name: &str, snapshot: &SourceSnapshot) -> String {
+    use sha2::{Digest, Sha256};
+    use std::fmt::Write;
+    let mut hasher = Sha256::new();
+    hasher.update(current.as_bytes());
+    hasher.update([0]);
+    hasher.update(snapshot.size.to_le_bytes());
+    hasher.update(snapshot.mtime_nanos.to_le_bytes());
+    let digest = hasher.finalize();
+    let mut prefix = String::from(".hajimi-q-");
+    for byte in &digest[..8] {
+        let _ = write!(&mut prefix, "{byte:02x}");
+    }
+    // ".hajimi-q-" (10) + 16 hex = 26 UTF-16 units; reserve 1 for '-' -> 228 remaining <= 255.
+    const MAX_SUFFIX_UTF16: usize = 255 - 27;
+    let mut suffix = String::new();
+    let mut utf16_len = 0usize;
+    for ch in name.chars() {
+        let safe = if ch.is_control()
+            || crate::template::is_bidi_control(ch)
+            || "<>:\"/\\|?*".contains(ch)
+        {
+            '_'
+        } else {
+            ch
+        };
+        let units = safe.len_utf16();
+        if utf16_len + units > MAX_SUFFIX_UTF16 {
+            break;
+        }
+        suffix.push(safe);
+        utf16_len += units;
+    }
+    let suffix = suffix.trim_end_matches(['.', ' ']);
+    if suffix.is_empty() {
+        prefix
+    } else {
+        format!("{prefix}-{suffix}")
+    }
+}
 fn deceptive(path: &str) -> bool {
-    let name = path.rsplit('/').next().unwrap_or_default().to_lowercase();
+    let raw_name = path.rsplit(['/', '\\']).next().unwrap_or_default();
+    if raw_name.chars().any(crate::template::is_bidi_control) {
+        return true;
+    }
+    let name = raw_name.to_lowercase();
     let Some((stem, extension)) = name.rsplit_once('.') else {
         return false;
     };
@@ -746,5 +815,19 @@ fn deceptive(path: &str) -> bool {
                 | "js"
                 | "lnk"
                 | "hta"
+                | "wsf"
+                | "wsh"
+                | "jse"
+                | "vbe"
+                | "cpl"
+                | "msc"
+                | "msp"
+                | "mst"
+                | "jar"
+                | "reg"
+                | "scf"
+                | "url"
+                | "chm"
+                | "inf"
         )
 }

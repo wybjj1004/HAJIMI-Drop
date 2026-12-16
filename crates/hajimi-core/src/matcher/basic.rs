@@ -3,9 +3,33 @@ use crate::{
     Comparison, Condition, CoreError, DateField, FileAttribute, FilterMode, LocalizedMessage, Rule,
     TargetKind,
 };
-use glob::{MatchOptions, Pattern};
 use regex::{Regex, RegexBuilder};
 use serde_json::json;
+
+const REGEX_SIZE_LIMIT: usize = 256 * 1024;
+
+/// Linear-time glob compiled to a bounded `regex::Regex`, replacing `glob::Pattern`'s
+/// exponential backtracking while preserving `*`, `?`, `[...]`/`[!...]`, and `**` rules.
+#[derive(Debug, Clone)]
+pub(crate) struct GlobPattern {
+    regex: Regex,
+}
+
+impl GlobPattern {
+    pub(crate) fn compile(pattern: &str, require_literal_separator: bool) -> Result<Self, ()> {
+        let source = glob_to_regex(pattern, require_literal_separator)?;
+        let regex = RegexBuilder::new(&source)
+            .dot_matches_new_line(true)
+            .size_limit(REGEX_SIZE_LIMIT)
+            .build()
+            .map_err(|_| ())?;
+        Ok(Self { regex })
+    }
+
+    pub(crate) fn is_match(&self, text: &str) -> bool {
+        self.regex.is_match(text)
+    }
+}
 
 /// Validated basic conditions for repeated, deterministic matching of supplied snapshots.
 /// Does not inspect enabled/actions/continue_matching (the rule evaluator owns those).
@@ -19,12 +43,12 @@ pub struct BasicMatcher {
 #[derive(Debug)]
 pub(super) enum BasicCondition {
     NameGlob {
-        includes: Vec<Pattern>,
-        excludes: Vec<Pattern>,
+        includes: Vec<GlobPattern>,
+        excludes: Vec<GlobPattern>,
         sensitive: bool,
     },
     PathGlob {
-        pattern: Pattern,
+        pattern: GlobPattern,
         sensitive: bool,
     },
     Regex(Regex),
@@ -99,6 +123,7 @@ impl BasicCondition {
             } => Self::Regex(
                 RegexBuilder::new(pattern)
                     .case_insensitive(!case_sensitive)
+                    .size_limit(REGEX_SIZE_LIMIT)
                     .build()
                     .map_err(|_| config_error("matcher.regex_invalid", index, "name_regex"))?,
             ),
@@ -152,25 +177,13 @@ impl BasicCondition {
                 sensitive,
             } => {
                 let folded = fold(name, *sensitive);
-                let options = MatchOptions {
-                    case_sensitive: true,
-                    require_literal_separator: true,
-                    require_literal_leading_dot: false,
-                };
-                if excludes.iter().any(|p| p.matches_with(&folded, options)) {
+                if excludes.iter().any(|p| p.is_match(&folded)) {
                     false
                 } else {
-                    includes.is_empty() || includes.iter().any(|p| p.matches_with(&folded, options))
+                    includes.is_empty() || includes.iter().any(|p| p.is_match(&folded))
                 }
             }
-            Self::PathGlob { pattern, sensitive } => pattern.matches_with(
-                &fold(path, *sensitive),
-                MatchOptions {
-                    case_sensitive: true,
-                    require_literal_separator: true,
-                    require_literal_leading_dot: false,
-                },
-            ),
+            Self::PathGlob { pattern, sensitive } => pattern.is_match(&fold(path, *sensitive)),
             Self::Regex(regex) => regex.is_match(name),
             Self::Extension { values, sensitive } => {
                 let extension = match name.rsplit_once('.') {
@@ -239,9 +252,174 @@ fn compile_glob(
     sensitive: bool,
     index: usize,
     kind: &str,
-) -> Result<Pattern, CoreError> {
-    Pattern::new(&fold(&pattern.replace('\\', "/"), sensitive))
-        .map_err(|_| config_error("matcher.glob_invalid", index, kind))
+) -> Result<GlobPattern, CoreError> {
+    GlobPattern::compile(&fold(&pattern.replace('\\', "/"), sensitive), true)
+        .map_err(|()| config_error("matcher.glob_invalid", index, kind))
+}
+
+fn push_regex_literal(out: &mut String, ch: char) {
+    if matches!(
+        ch,
+        '\\' | '.' | '+' | '*' | '?' | '(' | ')' | '|' | '[' | ']' | '{' | '}' | '^' | '$'
+    ) {
+        out.push('\\');
+    }
+    out.push(ch);
+}
+
+fn push_class_char(out: &mut String, ch: char) {
+    if matches!(ch, '\\' | '-' | '[' | ']' | '^' | '&' | '~' | '|') {
+        out.push('\\');
+    }
+    out.push(ch);
+}
+
+fn glob_to_regex(pattern: &str, require_literal_separator: bool) -> Result<String, ()> {
+    enum ClassItem {
+        Single(char),
+        Range(char, char),
+    }
+    let chars: Vec<char> = pattern.chars().collect();
+    let mut re = String::with_capacity(pattern.len().saturating_mul(2) + 4);
+    re.push_str(r"\A");
+    let mut i = 0usize;
+    while i < chars.len() {
+        match chars[i] {
+            '*' => {
+                let mut stars = 0usize;
+                while i + stars < chars.len() && chars[i + stars] == '*' {
+                    stars += 1;
+                }
+                if stars >= 3 {
+                    return Err(());
+                }
+                if stars == 2 {
+                    let left_ok = i == 0 || chars[i - 1] == '/';
+                    let right_ok = i + 2 == chars.len() || chars[i + 2] == '/';
+                    if !left_ok || !right_ok {
+                        return Err(());
+                    }
+                    if i + 2 < chars.len() {
+                        re.push_str("(?:.*/)?");
+                        i += 3;
+                    } else {
+                        re.push_str(".*");
+                        i += 2;
+                    }
+                } else {
+                    if require_literal_separator {
+                        re.push_str("[^/]*");
+                    } else {
+                        re.push_str(".*");
+                    }
+                    i += 1;
+                }
+            }
+            '?' => {
+                if require_literal_separator {
+                    re.push_str("[^/]");
+                } else {
+                    re.push('.');
+                }
+                i += 1;
+            }
+            '[' => {
+                i += 1;
+                let negated = if i < chars.len() && chars[i] == '!' {
+                    i += 1;
+                    true
+                } else {
+                    false
+                };
+                let mut items = Vec::new();
+                let mut closed = false;
+                while i < chars.len() {
+                    if chars[i] == ']' {
+                        closed = true;
+                        i += 1;
+                        break;
+                    }
+                    let start = chars[i];
+                    if i + 2 < chars.len() && chars[i + 1] == '-' && chars[i + 2] != ']' {
+                        let end = chars[i + 2];
+                        if start > end {
+                            return Err(());
+                        }
+                        items.push(ClassItem::Range(start, end));
+                        i += 3;
+                    } else {
+                        items.push(ClassItem::Single(start));
+                        i += 1;
+                    }
+                }
+                if !closed || items.is_empty() {
+                    return Err(());
+                }
+                if negated {
+                    re.push_str("[^");
+                    if require_literal_separator {
+                        re.push('/');
+                    }
+                    for item in items {
+                        match item {
+                            ClassItem::Single(ch) => push_class_char(&mut re, ch),
+                            ClassItem::Range(s, e) => {
+                                push_class_char(&mut re, s);
+                                re.push('-');
+                                push_class_char(&mut re, e);
+                            }
+                        }
+                    }
+                    re.push(']');
+                } else {
+                    let mut filtered = Vec::with_capacity(items.len());
+                    for item in items {
+                        match item {
+                            ClassItem::Single(ch) => {
+                                if !require_literal_separator || ch != '/' {
+                                    filtered.push(ClassItem::Single(ch));
+                                }
+                            }
+                            ClassItem::Range(s, e) => {
+                                if !require_literal_separator || e < '/' || s > '/' {
+                                    filtered.push(ClassItem::Range(s, e));
+                                } else {
+                                    if s < '/' {
+                                        filtered.push(ClassItem::Range(s, '.'));
+                                    }
+                                    if e > '/' {
+                                        filtered.push(ClassItem::Range('0', e));
+                                    }
+                                }
+                            }
+                        }
+                    }
+                    if filtered.is_empty() {
+                        re.push_str(r"[^\s\S]");
+                    } else {
+                        re.push('[');
+                        for item in filtered {
+                            match item {
+                                ClassItem::Single(ch) => push_class_char(&mut re, ch),
+                                ClassItem::Range(s, e) => {
+                                    push_class_char(&mut re, s);
+                                    re.push('-');
+                                    push_class_char(&mut re, e);
+                                }
+                            }
+                        }
+                        re.push(']');
+                    }
+                }
+            }
+            ch => {
+                push_regex_literal(&mut re, ch);
+                i += 1;
+            }
+        }
+    }
+    re.push_str(r"\z");
+    Ok(re)
 }
 
 fn fold(value: &str, sensitive: bool) -> String {

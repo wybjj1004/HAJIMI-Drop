@@ -710,3 +710,127 @@ fn virtual_copy_metadata_is_not_inherited_as_observed_target_attributes() -> Tes
     }
     Ok(())
 }
+
+#[test]
+fn deceptive_bidi_rtlo_and_expanded_script_extensions_flag_risk() -> TestResult {
+    let cases = [
+        "/in/invoice_\u{202E}fdp.exe",
+        "/in/report_\u{2066}pdf.txt",
+        "/in/payload.pdf.wsf",
+        "/in/payload.pdf.wsh",
+        "/in/payload.pdf.jse",
+        "/in/payload.pdf.vbe",
+        "/in/payload.pdf.cpl",
+        "/in/payload.pdf.msc",
+        "/in/payload.pdf.msp",
+        "/in/payload.pdf.mst",
+        "/in/payload.pdf.jar",
+        "/in/payload.pdf.reg",
+        "/in/payload.pdf.scf",
+        "/in/payload.pdf.url",
+        "/in/payload.pdf.chm",
+        "/in/payload.pdf.inf",
+    ];
+    for path in cases {
+        let p = Planner::build_plan(&input(
+            vec![rule(vec![ActionSpec::Move {
+                destination: "/out/{filename}".into(),
+                conflict_policy: ConflictPolicy::RenameNew,
+                on_error: OnError::Stop,
+            }])],
+            vec![source(path)],
+        ))?;
+        assert!(
+            p.chains[0]
+                .risks
+                .iter()
+                .any(|r| r.key == "risk.deceptive_executable"),
+            "expected risk.deceptive_executable for {path}"
+        );
+        assert!(!p.chains[0].default_selected, "{path}");
+    }
+    // Moving an RTLO source through {filename} must sanitize BiDi from step.to while retaining risk.
+    let rtlo = Planner::build_plan(&input(
+        vec![rule(vec![ActionSpec::Move {
+            destination: "/out/{filename}".into(),
+            conflict_policy: ConflictPolicy::RenameNew,
+            on_error: OnError::Stop,
+        }])],
+        vec![source("/in/invoice_\u{202E}fdp.exe")],
+    ))?;
+    assert_eq!(
+        rtlo.chains[0].steps[0].to.as_deref(),
+        Some("/out/invoice__fdp.exe")
+    );
+    assert!(!rtlo.chains[0].steps[0].warnings.is_empty());
+
+    // Literal BiDi in a destination template is rejected directly.
+    let literal_bidi = Planner::build_plan(&input(
+        vec![rule(vec![ActionSpec::Move {
+            destination: "/out/report_\u{202E}fdp.exe".into(),
+            conflict_policy: ConflictPolicy::RenameNew,
+            on_error: OnError::Stop,
+        }])],
+        vec![source("/in/plain.txt")],
+    ))?;
+    assert!(matches!(
+        literal_bidi.chains[0].steps[0].status,
+        StepStatus::Rejected(_)
+    ));
+    Ok(())
+}
+
+#[test]
+fn soft_delete_quarantine_is_deterministic_bounded_and_not_deceptive_for_normal_exe() -> TestResult
+{
+    let delete_rule = rule(vec![ActionSpec::Delete {
+        permanent: false,
+        on_error: OnError::Stop,
+    }]);
+
+    // Normal single-extension .exe soft-delete must NOT falsely trigger risk.deceptive_executable.
+    let data = input(vec![delete_rule.clone()], vec![source("/in/tool.exe")]);
+    let first = Planner::discover_targets(&data)?;
+    let second = Planner::discover_targets(&data)?;
+    assert_eq!(first, second);
+    assert!(first.chains[0].risks.is_empty());
+    assert!(first.chains[0].default_selected);
+    let q_path = first.chains[0].steps[0]
+        .to
+        .as_deref()
+        .ok_or("missing soft-delete quarantine target")?;
+    let q_leaf = q_path.rsplit('/').next().ok_or("missing leaf")?;
+    assert!(q_leaf.starts_with(".hajimi-q-"));
+    assert!(q_leaf.encode_utf16().count() <= 255);
+
+    // 240-character filename (and astral Unicode) soft-delete stays strictly <= 255 UTF-16 units.
+    let long_ascii = format!("/in/{}.txt", "a".repeat(236));
+    let long_emoji = format!("/in/{}.txt", "😀".repeat(120));
+    for path in [long_ascii, long_emoji] {
+        let p = Planner::discover_targets(&input(vec![delete_rule.clone()], vec![source(&path)]))?;
+        assert!(matches!(p.chains[0].steps[0].status, StepStatus::Planned));
+        assert!(p.chains[0].risks.is_empty());
+        let leaf = p.chains[0].steps[0]
+            .to
+            .as_deref()
+            .and_then(|s| s.rsplit('/').next())
+            .ok_or("missing quarantine leaf")?;
+        assert!(
+            leaf.encode_utf16().count() <= 255,
+            "quarantine leaf exceeded 255 UTF-16 units: {}",
+            leaf.encode_utf16().count()
+        );
+    }
+
+    // Genuinely deceptive source still triggers risk.deceptive_executable on soft-delete.
+    let deceptive_del = Planner::discover_targets(&input(
+        vec![delete_rule],
+        vec![source("/in/invoice.pdf.exe")],
+    ))?;
+    assert!(deceptive_del.chains[0]
+        .risks
+        .iter()
+        .any(|r| r.key == "risk.deceptive_executable"));
+    assert!(!deceptive_del.chains[0].default_selected);
+    Ok(())
+}

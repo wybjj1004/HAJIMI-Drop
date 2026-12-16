@@ -751,3 +751,35 @@ fn name_glob_supports_semicolon_multi_wildcards_and_slash_exclusions() -> TestRe
     )?);
     Ok(())
 }
+
+#[test]
+fn overlapping_star_glob_runs_in_linear_time_without_backtracking() -> TestResult {
+    let pattern = format!("{}*b", "*a".repeat(18));
+    let input = "a".repeat(40);
+    let name_matcher = BasicMatcher::compile(&rule(
+        TargetKind::File,
+        FilterMode::All,
+        vec![Condition::NameGlob {
+            pattern: pattern.clone(),
+            case_sensitive: true,
+        }],
+    ))?;
+    let path_matcher = BasicMatcher::compile(&rule(
+        TargetKind::File,
+        FilterMode::All,
+        vec![Condition::PathGlob {
+            pattern,
+            case_sensitive: true,
+        }],
+    ))?;
+    let cand = candidate(&input, false);
+    let start = std::time::Instant::now();
+    assert!(!name_matcher.matches(&cand));
+    assert!(!path_matcher.matches(&cand));
+    assert!(
+        start.elapsed() < std::time::Duration::from_millis(50),
+        "linear-time glob took {:?}",
+        start.elapsed()
+    );
+    Ok(())
+}

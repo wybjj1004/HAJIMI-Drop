@@ -657,5 +657,8 @@
     "starter_photo_title": "Sort Photos by Date",
     "starter_photo_desc": "Sort common photo formats into YYYY-MM folders by modified date, excluding thumbnails.",
     "starter_photo_rule_name": "Sort Photos by Month"
+  },
+  "archive": {
+    "bomb_suspected": "Archive rejected: abnormal decompression expansion ratio detected."
   }
 }

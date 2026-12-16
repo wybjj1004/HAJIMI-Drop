@@ -7,11 +7,21 @@ use crate::{Condition, CoreError, FilterMode, Rule, TargetKind};
 use sha2::{Digest, Sha256};
 use std::{
     cell::OnceCell,
+    collections::HashSet,
     fs::{File, Metadata},
-    io::{self, Cursor, Read},
+    io::{self, Read, Seek, SeekFrom},
 };
 
 const EXIF_LIMIT_BYTES: u64 = 16 * 1024 * 1024;
+const JPEG_APP1_MAX_BYTES: usize = 64 * 1024;
+const JPEG_MAX_MARKERS: usize = 128;
+const JPEG_MAX_HEADER_SCAN_BYTES: u64 = 1024 * 1024;
+const JPEG_MAX_FILL_BYTES: usize = 64;
+const MAX_TIFF_IFDS: usize = 16;
+const MAX_TIFF_ENTRIES: usize = 4096;
+const TAG_EXIF_IFD: u16 = 0x8769;
+const TAG_GPS_IFD: u16 = 0x8825;
+const TAG_INTEROP_IFD: u16 = 0xa005;
 
 /// Explicit source observations for virtual planning; None is unavailable, never a disk fallback.
 #[derive(Debug, Clone, Default, PartialEq)]
@@ -25,7 +35,8 @@ pub struct FileObservations {
 /// Recreate the context to observe changes. Construction does no IO; directories never read.
 /// Text is whole-file UTF-8 with no controls except tab/CR/LF, limited by caller bytes
 /// (not characters). Oversized/invalid/binary data is unavailable, never a prefix match.
-/// EXIF accepts JPEG/TIFF magic only, bounded to 16 MiB of container bytes.
+/// EXIF accepts JPEG/TIFF magic only: JPEG stream-scans only the APP1 Exif header (<= 64 KiB),
+/// TIFF is bounded to 16 MiB, and TIFF IFD tables are pre-validated before parsing.
 /// Reads check regular-file size and same-handle size/mtime before and after; growth is
 /// bounded during IO too. SHA streams at most the initial file length + one probe byte.
 /// This is NOT an atomic snapshot: same-size writes with unchanged/coarse mtime, symlinks,
@@ -123,16 +134,11 @@ impl<'a> LazyFileContext<'a> {
         let parsed = self
             .exif
             .get_or_init(|| {
-                let bytes = self.read_bytes(EXIF_LIMIT_BYTES)?;
-                if !(bytes.starts_with(b"II\x2a\0")
-                    || bytes.starts_with(b"MM\0\x2a")
-                    || bytes.starts_with(&[0xff, 0xd8]))
-                {
+                let tiff = self.read_exif_tiff_bytes()?;
+                if !validate_tiff_ifds(&tiff) {
                     return None;
                 }
-                exif::Reader::new()
-                    .read_from_container(&mut Cursor::new(bytes))
-                    .ok()
+                exif::Reader::new().read_raw(tiff).ok()
             })
             .as_ref()?;
         let field = parsed.get_field(tag, exif::In::PRIMARY)?;
@@ -167,6 +173,209 @@ impl<'a> LazyFileContext<'a> {
         }
         Some(bytes)
     }
+
+    fn read_exif_tiff_bytes(&self) -> Option<Vec<u8>> {
+        let (mut file, before) = self.open()?;
+        let mut magic2 = [0u8; 2];
+        file.read_exact(&mut magic2).ok()?;
+        if magic2 == [0xff, 0xd8] {
+            let tiff = extract_jpeg_app1_tiff(&mut file, before.len())?;
+            if !unchanged(&before, &file.metadata().ok()?) {
+                return None;
+            }
+            return Some(tiff);
+        }
+        let mut magic_rest = [0u8; 2];
+        file.read_exact(&mut magic_rest).ok()?;
+        let magic4 = [magic2[0], magic2[1], magic_rest[0], magic_rest[1]];
+        if &magic4 != b"II\x2a\0" && &magic4 != b"MM\0\x2a" {
+            return None;
+        }
+        if before.len() > EXIF_LIMIT_BYTES {
+            return None;
+        }
+        let rest = read_bounded(&mut file, EXIF_LIMIT_BYTES - 4).ok()??;
+        let mut bytes = Vec::with_capacity(4 + rest.len());
+        bytes.extend_from_slice(&magic4);
+        bytes.extend_from_slice(&rest);
+        if bytes.len() as u64 != before.len() || !unchanged(&before, &file.metadata().ok()?) {
+            return None;
+        }
+        Some(bytes)
+    }
+}
+
+fn extract_jpeg_app1_tiff(file: &mut File, file_len: u64) -> Option<Vec<u8>> {
+    let mut pos = 2u64;
+    for _ in 0..JPEG_MAX_MARKERS {
+        if pos > JPEG_MAX_HEADER_SCAN_BYTES || pos >= file_len {
+            return None;
+        }
+        let mut byte = [0u8; 1];
+        file.read_exact(&mut byte).ok()?;
+        pos = pos.checked_add(1)?;
+        if byte[0] != 0xff {
+            return None;
+        }
+        let mut marker = 0xffu8;
+        let mut fills = 0usize;
+        while marker == 0xff {
+            if fills >= JPEG_MAX_FILL_BYTES {
+                return None;
+            }
+            file.read_exact(&mut byte).ok()?;
+            pos = pos.checked_add(1)?;
+            marker = byte[0];
+            fills += 1;
+        }
+        // Stop at entropy-coded scan data (SOS), EOI, or invalid stuffed byte.
+        if matches!(marker, 0x00 | 0xd9 | 0xda) {
+            return None;
+        }
+        if matches!(marker, 0x01 | 0xd0..=0xd8) {
+            continue;
+        }
+        let mut len_bytes = [0u8; 2];
+        file.read_exact(&mut len_bytes).ok()?;
+        pos = pos.checked_add(2)?;
+        let seg_len = u16::from_be_bytes(len_bytes);
+        if seg_len < 2 {
+            return None;
+        }
+        let payload_len = usize::from(seg_len) - 2;
+        let payload_end = pos.checked_add(payload_len as u64)?;
+        if payload_end > file_len {
+            return None;
+        }
+        if marker == 0xe1 && (6..=JPEG_APP1_MAX_BYTES).contains(&payload_len) {
+            let mut prefix = [0u8; 6];
+            file.read_exact(&mut prefix).ok()?;
+            if &prefix == b"Exif\0\0" {
+                let mut tiff = vec![0u8; payload_len - 6];
+                file.read_exact(&mut tiff).ok()?;
+                return Some(tiff);
+            }
+            let skip = (payload_len - 6) as i64;
+            file.seek(SeekFrom::Current(skip)).ok()?;
+            pos = payload_end;
+        } else {
+            file.seek(SeekFrom::Current(payload_len as i64)).ok()?;
+            pos = payload_end;
+        }
+    }
+    None
+}
+
+fn read_u16(bytes: &[u8], offset: usize, little: bool) -> Option<u16> {
+    let slice = bytes.get(offset..offset.checked_add(2)?)?;
+    let arr: [u8; 2] = slice.try_into().ok()?;
+    Some(if little {
+        u16::from_le_bytes(arr)
+    } else {
+        u16::from_be_bytes(arr)
+    })
+}
+
+fn read_u32(bytes: &[u8], offset: usize, little: bool) -> Option<u32> {
+    let slice = bytes.get(offset..offset.checked_add(4)?)?;
+    let arr: [u8; 4] = slice.try_into().ok()?;
+    Some(if little {
+        u32::from_le_bytes(arr)
+    } else {
+        u32::from_be_bytes(arr)
+    })
+}
+
+// Block kamadak-exif sub-IFD DAG/cycle OOM bombs before invoking the parser.
+fn validate_tiff_ifds(tiff: &[u8]) -> bool {
+    if tiff.len() < 8 {
+        return false;
+    }
+    let little = match &tiff[..4] {
+        b"II\x2a\0" => true,
+        b"MM\0\x2a" => false,
+        _ => return false,
+    };
+    let Some(ifd0) = read_u32(tiff, 4, little).map(|v| v as usize) else {
+        return false;
+    };
+    if ifd0 == 0 {
+        return false;
+    }
+    let mut stack = vec![ifd0];
+    let mut visited = HashSet::new();
+    let mut total_ifds = 0usize;
+    let mut total_entries = 0usize;
+    while let Some(offset) = stack.pop() {
+        if !visited.insert(offset) || offset < 8 {
+            return false;
+        }
+        total_ifds += 1;
+        if total_ifds > MAX_TIFF_IFDS {
+            return false;
+        }
+        let Some(entry_count) = read_u16(tiff, offset, little).map(usize::from) else {
+            return false;
+        };
+        total_entries = total_entries.saturating_add(entry_count);
+        if total_entries > MAX_TIFF_ENTRIES {
+            return false;
+        }
+        let Some(entries_start) = offset.checked_add(2) else {
+            return false;
+        };
+        let Some(entries_bytes) = entry_count.checked_mul(12) else {
+            return false;
+        };
+        let Some(entries_end) = entries_start
+            .checked_add(entries_bytes)
+            .filter(|end| *end <= tiff.len())
+        else {
+            return false;
+        };
+        let (mut seen_exif, mut seen_gps, mut seen_interop) = (false, false, false);
+        for idx in 0..entry_count {
+            let pos = entries_start + idx * 12;
+            let (Some(tag), Some(field_type), Some(count), Some(value_or_offset)) = (
+                read_u16(tiff, pos, little),
+                read_u16(tiff, pos + 2, little),
+                read_u32(tiff, pos + 4, little),
+                read_u32(tiff, pos + 8, little),
+            ) else {
+                return false;
+            };
+            match tag {
+                TAG_EXIF_IFD => {
+                    if seen_exif || count != 1 || !matches!(field_type, 4 | 13) {
+                        return false;
+                    }
+                    seen_exif = true;
+                    stack.push(value_or_offset as usize);
+                }
+                TAG_GPS_IFD => {
+                    if seen_gps || count != 1 || !matches!(field_type, 4 | 13) {
+                        return false;
+                    }
+                    seen_gps = true;
+                    stack.push(value_or_offset as usize);
+                }
+                TAG_INTEROP_IFD => {
+                    if seen_interop || count != 1 || !matches!(field_type, 4 | 13) {
+                        return false;
+                    }
+                    seen_interop = true;
+                    stack.push(value_or_offset as usize);
+                }
+                _ => {}
+            }
+        }
+        if let Some(next_ifd) = read_u32(tiff, entries_end, little) {
+            if next_ifd != 0 {
+                stack.push(next_ifd as usize);
+            }
+        }
+    }
+    true
 }
 
 fn unchanged(before: &Metadata, after: &Metadata) -> bool {

@@ -1,6 +1,6 @@
 #![allow(clippy::unwrap_used, clippy::expect_used)]
 use hajimi_core::{
-    archive::{compress, extract},
+    archive::{compress, compress_verified, extract, extract_verified, preview_extract},
     fs_ops::*,
     ArchiveFormat,
 };
@@ -1135,10 +1135,20 @@ fn zip_preallocation_uses_both_eocd_counts_and_rejects_zip64() -> TestResult {
         let f = Fixture::new();
         crafted(&f, ArchiveFormat::Zip, &[("file", b'0', b"data")])?;
         let mut bytes = fs::read(f.p("bad"))?;
+        let i = bytes.windows(4).position(|p| p == b"PK\x05\x06").unwrap();
         if zip64 {
-            bytes.extend_from_slice(b"PK\x06\x06");
+            // Insert a 56-byte ZIP64 EOCD record (PK\x06\x06) + 20-byte ZIP64 EOCD locator
+            // (PK\x06\x07) immediately before the EOCD per APPNOTE.TXT.
+            let mut z64 = Vec::with_capacity(56 + 20);
+            z64.extend_from_slice(b"PK\x06\x06");
+            z64.extend_from_slice(&44u64.to_le_bytes());
+            z64.extend_from_slice(&[0u8; 44]);
+            z64.extend_from_slice(b"PK\x06\x07");
+            z64.extend_from_slice(&0u32.to_le_bytes());
+            z64.extend_from_slice(&(i as u64).to_le_bytes());
+            z64.extend_from_slice(&1u32.to_le_bytes());
+            bytes.splice(i..i, z64);
         } else {
-            let i = bytes.windows(4).position(|p| p == b"PK\x05\x06").unwrap();
             bytes[i + 8..i + 10].copy_from_slice(&4097u16.to_le_bytes());
             bytes[i + 10..i + 12].copy_from_slice(&0u16.to_le_bytes());
         }
@@ -1152,5 +1162,371 @@ fn zip_preallocation_uses_both_eocd_counts_and_rejects_zip64() -> TestResult {
         assert!(!f.p("out").exists());
         f.no_temps();
     }
+    Ok(())
+}
+
+#[test]
+fn every_format_rejects_windows_reserved_device_name_variants() -> TestResult {
+    for format in FORMATS {
+        for bad_name in [
+            "CON .txt",
+            "NUL .pdf",
+            "CONIN$.txt",
+            "COM¹",
+            "LPT0",
+            "CLOCK$.bin",
+            "dir/CON .txt",
+            "invoice_\u{202E}fdp.exe",
+        ] {
+            let f = Fixture::new();
+            crafted(&f, format, &[(bad_name, b'0', b"bad")])?;
+            let err = extract(&f, &f.p("bad"), &f.p("out"), &mut NoCancellation).unwrap_err();
+            assert_eq!(err.kind, FsErrorKind::InvalidPath, "{format:?} {bad_name}");
+            assert!(!f.p("out").exists());
+            f.no_temps();
+        }
+    }
+    Ok(())
+}
+
+#[test]
+fn store_mode_nested_zip_and_docx_roundtrip_without_preflight_false_positive() -> TestResult {
+    // Build a genuine inner ZIP and an inner Office-style .docx (ZIP containing XML + embedded PK signatures).
+    let mut inner_zip = Vec::new();
+    {
+        let mut z = zip::ZipWriter::new(io::Cursor::new(&mut inner_zip));
+        z.start_file("hello.txt", zip::write::SimpleFileOptions::default())?;
+        z.write_all(b"nested payload")?;
+        z.finish()?;
+    }
+    assert!(inner_zip.windows(4).any(|w| w == b"PK\x05\x06"));
+
+    let mut inner_docx = Vec::new();
+    {
+        let mut z = zip::ZipWriter::new(io::Cursor::new(&mut inner_docx));
+        let stored = zip::write::SimpleFileOptions::default()
+            .compression_method(zip::CompressionMethod::Stored);
+        z.start_file("[Content_Types].xml", stored)?;
+        z.write_all(b"<Types/>")?;
+        // Include literal PK\x06\x06, PK\x06\x07, and forged PK\x05\x06 with high counts inside payload.
+        let mut fake_sig_payload = Vec::new();
+        fake_sig_payload.extend_from_slice(b"PK\x06\x06PK\x06\x07PK\x05\x06");
+        fake_sig_payload.extend_from_slice(&[0xffu8; 18]);
+        z.start_file("word/media/sigs.bin", stored)?;
+        z.write_all(&fake_sig_payload)?;
+        z.finish()?;
+    }
+    assert!(inner_docx.windows(4).any(|w| w == b"PK\x06\x06"));
+    assert!(inner_docx.windows(4).any(|w| w == b"PK\x06\x07"));
+    assert!(inner_docx.windows(4).any(|w| w == b"PK\x05\x06"));
+
+    // 1) Round-trip folder containing nested .zip and .docx via compress_verified + extract_verified.
+    let f = Fixture::new();
+    let folder = f.p("bundle");
+    fs::create_dir(&folder)?;
+    fs::write(folder.join("nested.zip"), &inner_zip)?;
+    fs::write(folder.join("report.docx"), &inner_docx)?;
+    let source_manifest = manifest(&f, &folder).unwrap();
+    let archive_path = f.p("bundle.zip");
+    compress_verified(
+        &f,
+        &folder,
+        &archive_path,
+        ArchiveFormat::Zip,
+        &source_manifest,
+        &mut NoCancellation,
+    )?;
+    preview_extract(&f, &archive_path)?;
+    let archive_snap = manifest(&f, &archive_path).unwrap();
+    extract_verified(
+        &f,
+        &archive_path,
+        &f.p("out_deflated"),
+        &archive_snap,
+        &mut NoCancellation,
+    )?;
+    assert_eq!(fs::read(f.p("out_deflated/bundle/nested.zip"))?, inner_zip);
+    assert_eq!(
+        fs::read(f.p("out_deflated/bundle/report.docx"))?,
+        inner_docx
+    );
+
+    // 2) Store-mode outer ZIP containing verbatim nested .zip and .docx (uncompressed PK signatures!).
+    let stored_path = f.p("stored_outer.zip");
+    {
+        let file = OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .open(&stored_path)?;
+        let mut z = zip::ZipWriter::new(file);
+        let opts = zip::write::SimpleFileOptions::default()
+            .compression_method(zip::CompressionMethod::Stored);
+        z.start_file("nested.zip", opts)?;
+        z.write_all(&inner_zip)?;
+        z.start_file("report.docx", opts)?;
+        z.write_all(&inner_docx)?;
+        z.finish()?;
+    }
+    preview_extract(&f, &stored_path)?;
+    let stored_snap = manifest(&f, &stored_path).unwrap();
+    extract_verified(
+        &f,
+        &stored_path,
+        &f.p("out_stored"),
+        &stored_snap,
+        &mut NoCancellation,
+    )?;
+    assert_eq!(fs::read(f.p("out_stored/nested.zip"))?, inner_zip);
+    assert_eq!(fs::read(f.p("out_stored/report.docx"))?, inner_docx);
+    f.no_temps();
+    Ok(())
+}
+
+#[test]
+fn zip_preflight_rejects_trailing_bytes_and_appended_polyglot() -> TestResult {
+    let f = Fixture::new();
+    crafted(&f, ArchiveFormat::Zip, &[("a.txt", b'0', b"one")])?;
+    let base = fs::read(f.p("bad"))?;
+
+    let mut second_zip = Vec::new();
+    {
+        let mut z = zip::ZipWriter::new(io::Cursor::new(&mut second_zip));
+        z.start_file("b.txt", zip::write::SimpleFileOptions::default())?;
+        z.write_all(b"two")?;
+        z.finish()?;
+    }
+
+    for suffix in [b"trailing".as_slice(), b"PK\x06\x06", second_zip.as_slice()] {
+        let mut tampered = base.clone();
+        tampered.extend_from_slice(suffix);
+        fs::write(f.p("bad"), &tampered)?;
+        assert_eq!(
+            preview_extract(&f, &f.p("bad")).unwrap_err().kind,
+            FsErrorKind::Verification
+        );
+        assert_eq!(
+            extract(&f, &f.p("bad"), &f.p("out"), &mut NoCancellation)
+                .unwrap_err()
+                .kind,
+            FsErrorKind::Verification
+        );
+        assert!(!f.p("out").exists());
+        f.no_temps();
+    }
+    Ok(())
+}
+
+#[test]
+fn preview_extract_and_extract_share_512mib_archive_limit() {
+    struct SizeGatePlatform {
+        archive: PathBuf,
+        size: u64,
+        open_calls: AtomicU64,
+    }
+    impl FsPlatform for SizeGatePlatform {
+        fn inspect(&self, path: &Path) -> io::Result<NodeMetadata> {
+            let kind = if path == self.archive {
+                NodeKind::File
+            } else {
+                NodeKind::Directory
+            };
+            Ok(NodeMetadata {
+                identity: vec![1, 2, 3, 4],
+                kind,
+                size: if kind == NodeKind::File { self.size } else { 0 },
+                modified: UNIX_EPOCH,
+            })
+        }
+        fn children(&self, _: &Path) -> io::Result<Vec<PathBuf>> {
+            Ok(Vec::new())
+        }
+        fn open_read(&self, _: &Path, _: &NodeMetadata) -> io::Result<BoundFile> {
+            self.open_calls.fetch_add(1, Ordering::Relaxed);
+            Err(io::ErrorKind::PermissionDenied.into())
+        }
+        fn create_file(&self, _: &Path) -> io::Result<(BoundFile, NodeMetadata)> {
+            Err(io::ErrorKind::Unsupported.into())
+        }
+        fn create_dir(&self, _: &Path) -> io::Result<NodeMetadata> {
+            Err(io::ErrorKind::Unsupported.into())
+        }
+        fn rename_noreplace(&self, _: &Path, _: &Path, _: &Manifest) -> io::Result<()> {
+            Err(io::ErrorKind::Unsupported.into())
+        }
+        fn remove_file_checked(&self, _: &Path, _: &Entry) -> io::Result<()> {
+            Err(io::ErrorKind::Unsupported.into())
+        }
+        fn remove_source_file_checked(
+            &self,
+            _: &Path,
+            _: &Entry,
+            _: &Path,
+            _: &Entry,
+        ) -> io::Result<()> {
+            Err(io::ErrorKind::Unsupported.into())
+        }
+        fn set_directory_modified(
+            &self,
+            _: &Path,
+            _: &NodeMetadata,
+            _: SystemTime,
+        ) -> io::Result<()> {
+            Err(io::ErrorKind::Unsupported.into())
+        }
+        fn remove_empty_dir_checked(&self, _: &Path, _: &[u8]) -> io::Result<()> {
+            Err(io::ErrorKind::Unsupported.into())
+        }
+    }
+
+    let archive = PathBuf::from("/virtual/big.zip");
+    let target = PathBuf::from("/virtual/out");
+
+    // 129 MiB (above old 128 MiB MAX_FILE) and exact 512 MiB both pass the size gate in BOTH APIs.
+    for size in [129 * 1024 * 1024, 512 * 1024 * 1024] {
+        let p = SizeGatePlatform {
+            archive: archive.clone(),
+            size,
+            open_calls: AtomicU64::new(0),
+        };
+        assert_eq!(
+            preview_extract(&p, &archive).unwrap_err().kind,
+            FsErrorKind::PermissionDenied
+        );
+        assert_eq!(
+            extract(&p, &archive, &target, &mut NoCancellation)
+                .unwrap_err()
+                .kind,
+            FsErrorKind::PermissionDenied
+        );
+        assert_eq!(p.open_calls.load(Ordering::Relaxed), 2);
+    }
+
+    // 512 MiB + 1 byte is rejected before open_read in BOTH preview_extract and extract.
+    let over = SizeGatePlatform {
+        archive: archive.clone(),
+        size: 512 * 1024 * 1024 + 1,
+        open_calls: AtomicU64::new(0),
+    };
+    assert_eq!(
+        preview_extract(&over, &archive).unwrap_err().kind,
+        FsErrorKind::Unsupported
+    );
+    assert_eq!(
+        extract(&over, &archive, &target, &mut NoCancellation)
+            .unwrap_err()
+            .kind,
+        FsErrorKind::Unsupported
+    );
+    assert_eq!(over.open_calls.load(Ordering::Relaxed), 0);
+}
+
+#[test]
+fn expansion_ratio_bombs_are_rejected_with_bomb_suspected_key() -> TestResult {
+    let zeros = vec![0u8; 15 * 1024 * 1024];
+    for format in FORMATS {
+        let f = Fixture::new();
+        let bomb_path = f.p("bomb");
+        match format {
+            ArchiveFormat::Zip => {
+                let file = OpenOptions::new()
+                    .write(true)
+                    .create_new(true)
+                    .open(&bomb_path)?;
+                let mut z = zip::ZipWriter::new(file);
+                z.start_file(
+                    "zeros.bin",
+                    zip::write::SimpleFileOptions::default()
+                        .compression_method(zip::CompressionMethod::Deflated),
+                )?;
+                z.write_all(&zeros)?;
+                z.finish()?;
+            }
+            ArchiveFormat::TarGz => {
+                let file = OpenOptions::new()
+                    .write(true)
+                    .create_new(true)
+                    .open(&bomb_path)?;
+                let gzip = flate2::write::GzEncoder::new(file, flate2::Compression::fast());
+                let mut tar = tar::Builder::new(gzip);
+                let mut header = tar::Header::new_ustar();
+                header.set_path("zeros.bin")?;
+                header.set_mode(0o644);
+                header.set_size(zeros.len() as u64);
+                header.set_cksum();
+                tar.append(&header, zeros.as_slice())?;
+                tar.into_inner()?.finish()?;
+            }
+            ArchiveFormat::SevenZip => {
+                let file = OpenOptions::new()
+                    .write(true)
+                    .create_new(true)
+                    .open(&bomb_path)?;
+                let mut w = sevenz_rust2::ArchiveWriter::new(file)?;
+                w.set_content_methods(vec![sevenz_rust2::EncoderConfiguration::new(
+                    sevenz_rust2::EncoderMethod::LZMA2,
+                )
+                .with_options(sevenz_rust2::encoder_options::Lzma2Options::from_level(1).into())]);
+                w.push_archive_entry(
+                    sevenz_rust2::ArchiveEntry::new_file("zeros.bin"),
+                    Some(zeros.as_slice()),
+                )?;
+                w.finish()?;
+            }
+        }
+        assert!(
+            fs::metadata(&bomb_path)?.len() < 150 * 1024,
+            "{format:?} bomb should compress tightly"
+        );
+        let start = std::time::Instant::now();
+        let preview_err = preview_extract(&f, &bomb_path).unwrap_err();
+        let extract_err = extract(&f, &bomb_path, &f.p("out"), &mut NoCancellation).unwrap_err();
+        assert!(
+            start.elapsed() < std::time::Duration::from_millis(500),
+            "{format:?} bomb rejection took {:?}",
+            start.elapsed()
+        );
+        for err in [preview_err, extract_err] {
+            assert_eq!(err.kind, FsErrorKind::Unsupported, "{format:?}");
+            assert_eq!(err.message.key, "archive.bomb_suspected", "{format:?}");
+        }
+        assert!(!f.p("out").exists());
+        f.no_temps();
+    }
+
+    // Excessive trailing zero-block padding after tar EOF is also capped immediately.
+    let f = Fixture::new();
+    let pad_path = f.p("trailing_zeros.tar.gz");
+    {
+        let file = OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .open(&pad_path)?;
+        let mut gzip = flate2::write::GzEncoder::new(file, flate2::Compression::fast());
+        let mut header = tar::Header::new_ustar();
+        header.set_path("tiny.txt")?;
+        header.set_mode(0o644);
+        header.set_size(1);
+        header.set_cksum();
+        gzip.write_all(header.as_bytes())?;
+        let mut block = [0u8; 512];
+        block[0] = b'x';
+        gzip.write_all(&block)?;
+        gzip.write_all(&zeros)?;
+        gzip.finish()?;
+    }
+    let start = std::time::Instant::now();
+    assert_eq!(
+        preview_extract(&f, &pad_path).unwrap_err().kind,
+        FsErrorKind::Unsupported
+    );
+    assert_eq!(
+        extract(&f, &pad_path, &f.p("out"), &mut NoCancellation)
+            .unwrap_err()
+            .kind,
+        FsErrorKind::Unsupported
+    );
+    assert!(start.elapsed() < std::time::Duration::from_millis(200));
+    assert!(!f.p("out").exists());
+    f.no_temps();
     Ok(())
 }

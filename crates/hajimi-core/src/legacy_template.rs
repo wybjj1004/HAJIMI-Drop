@@ -3,6 +3,10 @@
 use crate::LocalizedMessage;
 use serde_json::json;
 
+const MAX_DATE_MODIFIERS: usize = 8;
+const MAX_DATE_REPLACEMENT_LEN: usize = 4;
+const MAX_DATE_FORMAT_LEN: usize = 64;
+
 #[derive(Debug, Clone, PartialEq)]
 pub struct LegacyTemplateConversion {
     pub value: String,
@@ -92,7 +96,15 @@ fn convert_token(
     }
     let mut format = date.map(|(_, format)| format.to_owned());
     let mut unsupported = false;
-    for modifier in pieces {
+    for (modifier_count, modifier) in pieces.enumerate() {
+        if modifier_count >= MAX_DATE_MODIFIERS {
+            let mut message = warning("legacy_template.modifier_unsupported", position);
+            message.params.insert("placeholder".into(), json!(tag));
+            message.params.insert("modifier".into(), json!(modifier));
+            warnings.push(message);
+            unsupported = true;
+            break;
+        }
         if let Some(replaced) = format
             .as_deref()
             .and_then(|format| replace_date_separator(format, modifier))
@@ -145,7 +157,19 @@ fn replace_date_separator(format: &str, modifier: &str) -> Option<String> {
         .split_once(',')?;
     // Only separators commute with date rendering; digits or date letters would change meaning.
     let separators_only = |text: &str| text.chars().all(|ch| "-_. ".contains(ch));
-    if from.is_empty() || !separators_only(from) || !separators_only(to) {
+    if from.is_empty()
+        || to.len() > MAX_DATE_REPLACEMENT_LEN
+        || !separators_only(from)
+        || !separators_only(to)
+    {
+        return None;
+    }
+    let matches = format.matches(from).count();
+    let new_len = format
+        .len()
+        .checked_sub(matches.checked_mul(from.len())?)?
+        .checked_add(matches.checked_mul(to.len())?)?;
+    if new_len > MAX_DATE_FORMAT_LEN {
         return None;
     }
     Some(format.replace(from, to))
