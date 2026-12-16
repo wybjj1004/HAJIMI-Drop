@@ -274,6 +274,7 @@ fn metadata(file: &File) -> io::Result<NodeMetadata> {
         },
         size: if m.is_dir() { 0 } else { m.len() },
         modified: m.modified()?,
+        hidden: Some(basic.FileAttributes & 0x2 != 0),
     })
 }
 fn eligible(file: &File) -> io::Result<()> {

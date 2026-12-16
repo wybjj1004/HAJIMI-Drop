@@ -44,10 +44,71 @@ pub(super) fn initialize(db: &mut Connection) -> Result<()> {
         }
         tx.commit()?;
     }
+    ensure_anti_retrigger_path_key(db)?;
+    cleanup_stale_watch_intents_conn(db)?;
     db.prepare("SELECT path,fingerprint FROM watch_receipts LIMIT 0")?;
     db.prepare("SELECT record_id,path FROM watch_intents LIMIT 0")?;
     db.prepare("SELECT review_id,proof,result_run FROM review_evidence LIMIT 0")?;
+    db.prepare("SELECT path_key FROM anti_retrigger LIMIT 0")?;
     Ok(())
+}
+fn ensure_anti_retrigger_path_key(db: &mut Connection) -> Result<()> {
+    if !has_column(db, "anti_retrigger", "path_key")? || !has_index(db, "anti_retrigger_path_key")?
+    {
+        let tx = db.transaction_with_behavior(TransactionBehavior::Immediate)?;
+        if !has_column(&tx, "anti_retrigger", "path_key")? {
+            tx.execute_batch("ALTER TABLE anti_retrigger ADD COLUMN path_key TEXT;")?;
+        }
+        let mut missing =
+            tx.prepare("SELECT record_id, path FROM anti_retrigger WHERE path_key IS NULL")?;
+        let updates: Vec<(i64, String)> = missing
+            .query_map([], |row| {
+                Ok((row.get::<_, i64>(0)?, row.get::<_, String>(1)?))
+            })?
+            .collect::<std::result::Result<Vec<_>, _>>()?;
+        drop(missing);
+        for (record_id, path) in updates {
+            let normalized = key(Path::new(&path))?;
+            tx.execute(
+                "UPDATE anti_retrigger SET path_key=?2 WHERE record_id=?1",
+                params![record_id, normalized],
+            )?;
+        }
+        tx.execute_batch(
+            "CREATE INDEX IF NOT EXISTS anti_retrigger_path_key ON anti_retrigger(path_key, record_id DESC);",
+        )?;
+        tx.commit()?;
+    }
+    Ok(())
+}
+fn has_column(db: &Connection, table: &str, column: &str) -> Result<bool> {
+    let mut stmt = db.prepare(&format!("PRAGMA table_info({table})"))?;
+    let mut rows = stmt.query([])?;
+    while let Some(row) = rows.next()? {
+        if row.get::<_, String>(1)? == column {
+            return Ok(true);
+        }
+    }
+    Ok(false)
+}
+fn has_index(db: &Connection, name: &str) -> Result<bool> {
+    Ok(db.query_row(
+        "SELECT EXISTS(SELECT 1 FROM sqlite_schema WHERE type='index' AND name=?1)",
+        [name],
+        |row| row.get(0),
+    )?)
+}
+pub(super) fn cleanup_stale_watch_intents_conn(db: &mut Connection) -> Result<usize> {
+    let has_any: bool = db.query_row("SELECT EXISTS(SELECT 1 FROM watch_intents)", [], |row| {
+        row.get(0)
+    })?;
+    if !has_any {
+        return Ok(0);
+    }
+    let tx = db.transaction_with_behavior(TransactionBehavior::Immediate)?;
+    let removed = tx.execute("DELETE FROM watch_intents", [])?;
+    tx.commit()?;
+    Ok(removed)
 }
 fn installed(db: &Connection) -> Result<bool> {
     Ok(db.query_row(
@@ -73,7 +134,7 @@ fn guard_review(db: &Connection, s: &SourceSnapshot, tree: Option<&Manifest>) ->
     }
     Ok(())
 }
-fn key(path: &Path) -> Result<String> {
+pub(super) fn key(path: &Path) -> Result<String> {
     encode(&crate::watcher::normalize_components(path))
 }
 fn guard(db: &Connection, path: &Path, fp: &ContentFingerprint) -> Result<()> {
@@ -116,7 +177,12 @@ pub(super) fn record_receipts(
         RecordPhase::Undo => None,
         RecordPhase::Execution => e.target.as_deref(),
     };
-    if e.status == ActionStatus::Started && e.phase == RecordPhase::Execution {
+    // Only persist source receipts after commit or succeeded execution, never on Started,
+    // so pre-commit Cancelled/Failed attempts do not permanently swallow unprocessed files.
+    if e.status != ActionStatus::Started
+        && e.phase == RecordPhase::Execution
+        && (e.committed || e.status == ActionStatus::Succeeded)
+    {
         if let Some(tree) = source {
             guard_tree(db, &e.source.path, tree)?;
         }
@@ -127,17 +193,13 @@ pub(super) fn record_receipts(
                 "INSERT INTO watch_intents(record_id,path) VALUES(?1,?2)",
                 params![id, key(Path::new(path))?],
             )?;
-        } else if !e.committed
-            || e.verification.is_some()
-            || matches!(e.action, ActionSpec::Delete { .. })
-        {
+        } else {
             if let Some(tree) = &e.verification {
                 guard_tree(db, path, tree)?;
             }
-            db.execute(
-                "DELETE FROM watch_intents WHERE record_id=?1",
-                [e.related_record_id],
-            )?;
+            if let Some(intent_id) = e.related_record_id {
+                db.execute("DELETE FROM watch_intents WHERE record_id=?1", [intent_id])?;
+            }
         }
     }
     Ok(())
@@ -170,6 +232,45 @@ impl ReviewAuthority {
     }
 }
 impl Ledger {
+    /// Clean up stale or orphaned `watch_intents` rows left behind by crashes or finalized runs.
+    pub fn cleanup_stale_watch_intents(&mut self) -> Result<usize> {
+        cleanup_stale_watch_intents_conn(&mut self.connection)
+    }
+    pub(crate) fn watch_receipt_needs_sha256(
+        &self,
+        path: &Path,
+        size: u64,
+        mtime_nanos: i128,
+    ) -> Result<bool> {
+        for ancestor in path.ancestors() {
+            if self.connection.query_row(
+                "SELECT EXISTS(SELECT 1 FROM watch_intents WHERE path=?1)",
+                [key(ancestor)?],
+                |row| row.get::<_, bool>(0),
+            )? {
+                return Ok(false);
+            }
+        }
+        let value: Option<String> = self
+            .connection
+            .query_row(
+                "SELECT fingerprint FROM watch_receipts WHERE path=?1",
+                [key(path)?],
+                |r| r.get(0),
+            )
+            .optional()?;
+        match value {
+            None => Ok(false),
+            Some(s) => {
+                let prior: ContentFingerprint = decode(&s)?;
+                Ok(
+                    prior.size == size
+                        && prior.mtime_nanos == mtime_nanos
+                        && prior.sha256.is_some(),
+                )
+            }
+        }
+    }
     pub(crate) fn already_handled(&self, path: &Path, fp: &ContentFingerprint) -> Result<bool> {
         for ancestor in path.ancestors() {
             if self.connection.query_row(

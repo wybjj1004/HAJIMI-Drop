@@ -20,6 +20,8 @@ pub struct NodeMetadata {
     pub kind: NodeKind,
     pub size: u64,
     pub modified: SystemTime,
+    #[serde(default)]
+    pub hidden: Option<bool>,
 }
 #[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct Entry {
@@ -202,6 +204,7 @@ pub enum MoveOutcome {
 }
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Checkpoint {
+    ManifestChunk,
     CopyChunk,
     BeforeVerify,
     BeforePublish,
@@ -366,12 +369,17 @@ fn regular(metadata: &NodeMetadata) -> Result<(), FsErrorKind> {
         Ok(())
     }
 }
-fn hash(file: &mut BoundFile) -> Result<[u8; 32], FsErrorKind> {
+fn hash(
+    file: &mut BoundFile,
+    path: &Path,
+    control: &mut dyn OperationControl,
+) -> Result<[u8; 32], FsErrorKind> {
     use sha2::{Digest, Sha256};
     use std::io::Read;
     let mut digest = Sha256::new();
     let mut buffer = [0u8; 65536];
     loop {
+        control.checkpoint(Checkpoint::ManifestChunk, path, path)?;
         let n = file.read(&mut buffer).map_err(io_kind)?;
         if n == 0 {
             break;
@@ -388,22 +396,31 @@ fn at(root: &Path, rel: &Path) -> PathBuf {
     }
 }
 pub fn manifest(platform: &dyn FsPlatform, root: &Path) -> Result<Manifest, FsErrorKind> {
+    manifest_with_control(platform, root, &mut NoCancellation)
+}
+pub fn manifest_with_control(
+    platform: &dyn FsPlatform,
+    root: &Path,
+    control: &mut dyn OperationControl,
+) -> Result<Manifest, FsErrorKind> {
     fn walk(
         platform: &dyn FsPlatform,
         root: &Path,
         rel: &Path,
         entries: &mut BTreeMap<PathBuf, Entry>,
         depth: usize,
+        control: &mut dyn OperationControl,
     ) -> Result<(), FsErrorKind> {
         if depth > 128 || entries.len() >= 65536 {
             return Err(FsErrorKind::Unsupported);
         }
         let path = at(root, rel);
+        control.checkpoint(Checkpoint::ManifestChunk, &path, &path)?;
         let metadata = platform.inspect(&path).map_err(io_kind)?;
         regular(&metadata)?;
         let sha256 = if metadata.kind == NodeKind::File {
             let mut file = platform.open_read(&path, &metadata).map_err(io_kind)?;
-            let digest = hash(&mut file)?;
+            let digest = hash(&mut file, &path, control)?;
             if platform.inspect(&path).map_err(io_kind)? != metadata {
                 return Err(FsErrorKind::SourceChanged);
             }
@@ -425,7 +442,7 @@ pub fn manifest(platform: &dyn FsPlatform, root: &Path) -> Result<Manifest, FsEr
                 if entries.contains_key(&next) {
                     return Err(FsErrorKind::InvalidPath);
                 }
-                walk(platform, root, &next, entries, depth + 1)?;
+                walk(platform, root, &next, entries, depth + 1, control)?;
             }
         }
         Ok(())
@@ -433,16 +450,24 @@ pub fn manifest(platform: &dyn FsPlatform, root: &Path) -> Result<Manifest, FsEr
     let mut result = Manifest {
         entries: BTreeMap::new(),
     };
-    walk(platform, root, Path::new(""), &mut result.entries, 0)?;
+    walk(
+        platform,
+        root,
+        Path::new(""),
+        &mut result.entries,
+        0,
+        control,
+    )?;
     Ok(result)
 }
 fn unchanged(
     platform: &dyn FsPlatform,
     source: &Path,
     expected: &Manifest,
+    control: &mut dyn OperationControl,
 ) -> Result<(), FsErrorKind> {
-    if manifest(platform, source).map_err(|k| {
-        if k == FsErrorKind::Unsupported {
+    if manifest_with_control(platform, source, control).map_err(|k| {
+        if matches!(k, FsErrorKind::Unsupported | FsErrorKind::Cancelled) {
             k
         } else {
             FsErrorKind::SourceChanged
@@ -536,7 +561,7 @@ fn copy_file(
     control.checkpoint(Checkpoint::BeforeVerify, source, target)?;
     use std::io::{Seek, SeekFrom};
     output.seek(SeekFrom::Start(0)).map_err(io_kind)?;
-    if Some(hash(&mut output)?) != entry.sha256 {
+    if Some(hash(&mut output, target, control)?) != entry.sha256 {
         return Err(FsErrorKind::Verification);
     }
     if platform.inspect(source).map_err(io_kind)? != entry.metadata {
@@ -584,7 +609,7 @@ fn copy_tree(
                 .map_err(io_kind)?;
         }
     }
-    let copied = manifest(platform, temp)?;
+    let copied = manifest_with_control(platform, temp, control)?;
     if copied.entries.len() != owned.entries.len() {
         return Err(FsErrorKind::Verification);
     }
@@ -614,8 +639,8 @@ pub(crate) fn remove_source(
     copied: &Manifest,
     control: &mut dyn OperationControl,
 ) -> Result<(), FsErrorKind> {
-    unchanged(platform, source, expected)?;
-    unchanged(platform, target, copied)?;
+    unchanged(platform, source, expected, control)?;
+    unchanged(platform, target, copied, control)?;
     for (rel, entry) in expected.entries.iter().rev() {
         let path = at(source, rel);
         control.checkpoint(Checkpoint::BeforeEntryRemove, &path, target)?;
@@ -646,7 +671,7 @@ pub fn move_path(
     mode: MoveMode,
     control: &mut dyn OperationControl,
 ) -> Result<MoveOutcome, FsError> {
-    let expected = manifest(platform, source).map_err(|k| error(k, false))?;
+    let expected = manifest_with_control(platform, source, control).map_err(|k| error(k, false))?;
     move_verified(platform, source, target, mode, &expected, control)
 }
 
@@ -664,11 +689,11 @@ pub fn move_verified(
     let result = (|| {
         checked_paths(platform, source, target)?;
         let original = expected.clone();
-        unchanged(platform, source, &original)?;
+        unchanged(platform, source, &original, control)?;
         match mode {
             MoveMode::AtomicRename => {
                 control.checkpoint(Checkpoint::BeforePublish, source, target)?;
-                unchanged(platform, source, &original)?;
+                unchanged(platform, source, &original, control)?;
                 platform
                     .rename_noreplace(source, target, &original)
                     .map_err(io_kind)?;
@@ -678,7 +703,7 @@ pub fn move_verified(
                 let temp = temp_path(target)?;
                 let copied = copy_tree(platform, source, &temp, &original, &mut owned, control)?;
                 control.checkpoint(Checkpoint::BeforePublish, source, &temp)?;
-                unchanged(platform, source, &original)?;
+                unchanged(platform, source, &original, control)?;
                 platform
                     .rename_noreplace(&temp, target, &copied)
                     .map_err(io_kind)?;
@@ -708,11 +733,11 @@ pub fn copy_verified(
     let mut owned = OwnedArtifacts::new(platform);
     let result = (|| {
         checked_paths(platform, source, target)?;
-        unchanged(platform, source, expected)?;
+        unchanged(platform, source, expected, control)?;
         let temp = temp_path(target)?;
         let copied = copy_tree(platform, source, &temp, expected, &mut owned, control)?;
         control.checkpoint(Checkpoint::BeforePublish, source, &temp)?;
-        unchanged(platform, source, expected)?;
+        unchanged(platform, source, expected, control)?;
         owned.publish(&temp, target, &copied).map_err(io_kind)
     })();
     result.map_err(|kind| {

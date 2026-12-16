@@ -396,9 +396,15 @@ fn undo_failure_is_durable_and_never_promises_application_restore_for_unsupporte
     assert!(events(&l, run)
         .iter()
         .any(|e| e.data.phase == RecordPhase::Undo && e.data.status == ActionStatus::Failed));
+    // Pre-commit undo failure releases the claim so a subsequent retry can succeed cleanly.
     let r = Undo::record(&p, &mut l, id, 20, 100, &mut NoCancellation)?;
+    assert_eq!(r.results[0].status, ActionStatus::Succeeded);
+    assert_eq!(r.results[0].message.key, "undo.succeeded");
+    assert_eq!(fs::read(f.p("source"))?, b"original");
+    assert!(!f.p("target").exists());
+    // Once committed and succeeded, any further retry stays permanently claimed.
+    let r = Undo::record(&p, &mut l, id, 30, 100, &mut NoCancellation)?;
     assert_eq!(r.results[0].message.key, "undo.already_requested");
-    assert_eq!(fs::read(f.p("target"))?, b"original");
     Ok(())
 }
 
@@ -407,6 +413,12 @@ struct CopyMove<'a>(&'a WindowsFs);
 impl FsPlatform for CopyMove<'_> {
     fn same_volume(&self, _: &std::path::Path, _: &std::path::Path) -> std::io::Result<bool> {
         Ok(false)
+    }
+    fn bind_ancestors(
+        &self,
+        expected: &[(PathBuf, Vec<u8>)],
+    ) -> std::io::Result<Box<dyn std::any::Any>> {
+        self.0.bind_ancestors(expected)
     }
     fn take_publish_receipt(&self, p: &std::path::Path) -> Option<hajimi_core::fs_ops::Manifest> {
         self.0.take_publish_receipt(p)

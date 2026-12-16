@@ -45,6 +45,14 @@ pub struct Template {
 }
 
 impl Template {
+    /// Returns `true` if the parsed template AST contains a `{hash}` placeholder
+    /// (escaped literals like `{{hash}}` return `false`).
+    pub fn uses_hash(&self) -> bool {
+        self.parts
+            .iter()
+            .any(|part| matches!(part, Part::Field(field) if field == "hash"))
+    }
+
     /// Syntax errors report UTF-8 byte offsets. Path validation happens in `expand`.
     pub fn parse(input: &str) -> Result<Self, CoreError> {
         let mut parts = Vec::new();

@@ -41,7 +41,7 @@ pub struct BasicMatcher {
 }
 
 #[derive(Debug)]
-pub(super) enum BasicCondition {
+pub(crate) enum BasicCondition {
     NameGlob {
         includes: Vec<GlobPattern>,
         excludes: Vec<GlobPattern>,
@@ -104,7 +104,7 @@ impl BasicMatcher {
 }
 
 impl BasicCondition {
-    pub(super) fn compile(condition: &Condition, index: usize) -> Result<Self, CoreError> {
+    pub(crate) fn compile(condition: &Condition, index: usize) -> Result<Self, CoreError> {
         Ok(match condition {
             Condition::NameGlob {
                 pattern,
@@ -164,7 +164,7 @@ impl BasicCondition {
         })
     }
 
-    pub(super) fn matches(
+    pub(crate) fn matches(
         &self,
         candidate: &Candidate<'_>,
         path: &str,

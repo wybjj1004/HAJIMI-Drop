@@ -60,6 +60,16 @@ impl Undo {
             );
             return Ok(report);
         }
+        if !Self::recovery(ledger, record.data.run_id)?.is_empty() {
+            report.uncertain = true;
+            push(
+                &mut report,
+                id,
+                ActionStatus::Skipped,
+                "undo.recovery_required",
+            );
+            return Ok(report);
+        }
         let events = ledger.run_events(record.data.run_id)?;
         if let Some(intent) = ledger.undo_claim(id)? {
             let mut done = false;
@@ -183,6 +193,14 @@ impl Undo {
         let target = Path::new(e.target.as_deref().ok_or_else(invalid)?);
         let source = Path::new(&e.source.path);
         let copying = matches!(e.action, ActionSpec::Copy { .. });
+        let source_parent = if copying {
+            None
+        } else {
+            Some(source.parent().ok_or_else(invalid)?)
+        };
+        if expires <= now {
+            return Err(invalid());
+        }
         let reason = if !copying && !absent(platform, source) {
             Some("undo.source_occupied")
         } else if absent(platform, target) {
@@ -196,8 +214,57 @@ impl Undo {
             push(&mut report, id, ActionStatus::Skipped, reason);
             return persist_skip(ledger, &record, now, report);
         }
-        if expires <= now {
-            return Err(invalid());
+        // Bind ancestor directories against symlink/junction swaps before claiming undo_claims.
+        let mut bound = std::collections::BTreeMap::new();
+        let bind_paths: &[&Path] = if copying {
+            &[target]
+        } else {
+            &[target, source]
+        };
+        let mut ancestors_valid = true;
+        'ancestors: for path in bind_paths {
+            for parent in path.ancestors().skip(1) {
+                if bound.contains_key(parent) {
+                    continue;
+                }
+                match platform.inspect(parent) {
+                    Ok(meta) if meta.kind == NodeKind::Directory => {
+                        bound.insert(parent.to_owned(), meta.identity);
+                    }
+                    _ => {
+                        ancestors_valid = false;
+                        break 'ancestors;
+                    }
+                }
+            }
+        }
+        let ancestor_list: Vec<_> = bound.into_iter().collect();
+        let _ancestor_guard = if ancestors_valid {
+            platform.bind_ancestors(&ancestor_list).ok()
+        } else {
+            None
+        };
+        if _ancestor_guard.is_none() {
+            push(
+                &mut report,
+                id,
+                ActionStatus::Skipped,
+                "undo.target_modified",
+            );
+            return persist_skip(ledger, &record, now, report);
+        }
+        let post_bind_reason = if !copying && !absent(platform, source) {
+            Some("undo.source_occupied")
+        } else if absent(platform, target) {
+            Some("undo.target_missing")
+        } else if manifest(platform, target).as_ref() != Ok(expected) {
+            Some("undo.target_modified")
+        } else {
+            None
+        };
+        if let Some(reason) = post_bind_reason {
+            push(&mut report, id, ActionStatus::Skipped, reason);
+            return persist_skip(ledger, &record, now, report);
         }
         let mut undo = e.clone();
         undo.phase = RecordPhase::Undo;
@@ -219,7 +286,8 @@ impl Undo {
                         .map_err(|e| error(io_kind(e), false))
                 })
         } else {
-            let same = platform.same_volume(target, source.parent().ok_or_else(invalid)?);
+            let parent = source_parent.ok_or_else(invalid)?;
+            let same = platform.same_volume(target, parent);
             same.map_err(|e| error(io_kind(e), false)).and_then(|same| {
                 move_verified(
                     platform,
@@ -251,7 +319,11 @@ impl Undo {
                 "undo.succeeded"
             }
             Err(e) => {
-                undo.status = ActionStatus::Failed;
+                undo.status = if e.kind == FsErrorKind::Cancelled {
+                    ActionStatus::Cancelled
+                } else {
+                    ActionStatus::Failed
+                };
                 undo.committed = e.committed;
                 failure_message = Some(e.message);
                 report.cleanup_failures.extend(e.cleanup_failures);
@@ -277,10 +349,18 @@ impl Undo {
             rule_id: e.rule_id.clone(),
             expires_at_ms: expires,
         };
+        // Release undo_claims atomically ONLY when failure occurred strictly before OS commit,
+        // allowing safe retry while preserving durable claim retention for committed/uncertain outcomes.
+        let release_claim =
+            if !report.uncertain && !undo.committed && undo.status != ActionStatus::Succeeded {
+                Some((id, intent))
+            } else {
+                None
+            };
         // Do not manufacture a successful durable result if guard persistence fails.
         if report.uncertain
             || ledger
-                .append_engine(
+                .append_engine_releasing_claim(
                     &undo,
                     None,
                     if undo.status == ActionStatus::Succeeded {
@@ -288,7 +368,7 @@ impl Undo {
                     } else {
                         None
                     },
-                    None,
+                    release_claim,
                 )
                 .is_err()
         {

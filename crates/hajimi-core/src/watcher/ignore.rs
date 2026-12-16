@@ -112,20 +112,54 @@ impl IgnoreFilter {
     }
 
     /// Loads `.dropitignore` from `dir` if present; falls back to built-in rules when absent.
+    /// Rejects symlinks, non-regular files, and files exceeding 64 KiB.
     pub fn from_dir(dir: &Path) -> std::io::Result<Self> {
         let ignore_file = dir.join(DROPITIGNORE_FILENAME);
-        let file = match File::open(&ignore_file) {
-            Ok(file) => file,
+        let link_meta = match std::fs::symlink_metadata(&ignore_file) {
+            Ok(meta) => meta,
             Err(err) if err.kind() == std::io::ErrorKind::NotFound => {
-                return Ok(Self::builtin_only())
+                return Ok(Self::builtin_only());
             }
             Err(err) => return Err(err),
         };
+        if link_meta.file_type().is_symlink()
+            || !link_meta.is_file()
+            || link_meta.len() > MAX_IGNORE_FILE_BYTES
+        {
+            return Err(std::io::ErrorKind::InvalidData.into());
+        }
+        let file = File::open(&ignore_file)?;
         if file.metadata()?.len() > MAX_IGNORE_FILE_BYTES {
             return Err(std::io::ErrorKind::InvalidData.into());
         }
+        Self::read_bounded_ignore(file)
+    }
+
+    /// Loads `.dropitignore` from `dir` through `FsPlatform` (preserving
+    /// `FILE_FLAG_OPEN_REPARSE_POINT`, no cloud placeholder hydration, and byte caps).
+    pub fn from_dir_with_platform(
+        dir: &Path,
+        platform: &dyn crate::fs_ops::FsPlatform,
+    ) -> std::io::Result<Self> {
+        let ignore_file = dir.join(DROPITIGNORE_FILENAME);
+        let meta = match platform.inspect(&ignore_file) {
+            Ok(meta) => meta,
+            Err(err) if err.kind() == std::io::ErrorKind::NotFound => {
+                return Ok(Self::builtin_only());
+            }
+            Err(err) => return Err(err),
+        };
+        if meta.kind != crate::fs_ops::NodeKind::File || meta.size > MAX_IGNORE_FILE_BYTES {
+            return Err(std::io::ErrorKind::InvalidData.into());
+        }
+        let file = platform.open_read(&ignore_file, &meta)?;
+        Self::read_bounded_ignore(file)
+    }
+
+    fn read_bounded_ignore(reader: impl Read) -> std::io::Result<Self> {
         let mut bytes = Vec::new();
-        file.take(MAX_IGNORE_FILE_BYTES + 1)
+        reader
+            .take(MAX_IGNORE_FILE_BYTES + 1)
             .read_to_end(&mut bytes)?;
         if bytes.len() as u64 > MAX_IGNORE_FILE_BYTES {
             return Err(std::io::ErrorKind::InvalidData.into());

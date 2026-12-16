@@ -49,6 +49,8 @@ struct TestFs {
     inject_conflict_after_first_rename: Option<PathBuf>,
     stale_first_binding: Cell<bool>,
     rename_count: Cell<usize>,
+    open_read_count: Cell<usize>,
+    hidden_override: Option<bool>,
 }
 
 impl FsPlatform for TestFs {
@@ -80,6 +82,7 @@ impl FsPlatform for TestFs {
             },
             size: meta.len(),
             modified: meta.modified()?,
+            hidden: self.hidden_override,
         })
     }
 
@@ -90,6 +93,7 @@ impl FsPlatform for TestFs {
     }
 
     fn open_read(&self, path: &Path, _: &NodeMetadata) -> io::Result<BoundFile> {
+        self.open_read_count.set(self.open_read_count.get() + 1);
         File::open(path).map(Into::into)
     }
 
@@ -1120,5 +1124,262 @@ fn copy_then_late_conflict_cannot_reenter_after_restart() -> Result<(), Box<dyn 
     fs::write(&source, b"changed input")?;
     engine.push_event(&source, now);
     assert_eq!(engine.poll(now, Some(&ledger))?.len(), 1);
+    Ok(())
+}
+
+// ---------------------------------------------------------------------------
+// S4.5-R2 P1-07 / P1-08 / P1-09d regression tests
+// ---------------------------------------------------------------------------
+
+#[test]
+fn non_matching_bin_file_does_zero_content_or_exif_or_hash_reads(
+) -> Result<(), Box<dyn std::error::Error>> {
+    let dir = TempDir::new("lazy-eval")?;
+    let bin_file = dir.path().join("huge.bin");
+    fs::write(&bin_file, b"binary payload that should never be opened")?;
+
+    let mut p = Profile::new("profile-inbox", "Lazy Profile");
+    p.rules.push(Rule {
+        id: "exif-jpg".into(),
+        name: "EXIF JPEG rule".into(),
+        enabled: true,
+        target_kind: TargetKind::File,
+        filter_mode: FilterMode::All,
+        conditions: vec![
+            Condition::Exif {
+                tag: "Make".into(),
+                value: "Canon".into(),
+            },
+            Condition::Extension {
+                values: vec!["jpg".into()],
+                case_sensitive: false,
+            },
+        ],
+        actions: vec![ActionSpec::Rename {
+            template: "{hash}_{filename}".into(),
+            conflict_policy: ConflictPolicy::RenameNew,
+            on_error: OnError::Stop,
+        }],
+        continue_matching: false,
+    });
+    let mut profiles = HashMap::new();
+    profiles.insert(p.id.clone(), p);
+
+    let platform = TestFs::default();
+    let mut ledger = open_ledger(&dir)?;
+    let events = scheduler(&dir, MonitorMode::Auto).schedule(
+        100,
+        &[ready(&bin_file, MonitorMode::Auto)?],
+        ScheduleContext {
+            profiles: &profiles,
+            platform: &platform,
+            ledger: &mut ledger,
+            control: &mut NoCancellation,
+        },
+    )?;
+    assert!(events.is_empty());
+    assert_eq!(
+        platform.open_read_count.get(),
+        0,
+        "non-matching .bin file must trigger zero content/EXIF/hash reads"
+    );
+    Ok(())
+}
+
+#[test]
+fn escaped_hash_literal_template_does_not_trigger_hashing() -> Result<(), Box<dyn std::error::Error>>
+{
+    let dir = TempDir::new("escaped-hash")?;
+    let file = dir.path().join("doc.txt");
+    fs::write(&file, b"hello")?;
+    let meta = fs::symlink_metadata(&file)?;
+    let snap = hajimi_core::planner::SourceSnapshot {
+        path: file.to_string_lossy().replace('\\', "/"),
+        size: meta.len(),
+        mtime_nanos: meta
+            .modified()?
+            .duration_since(std::time::UNIX_EPOCH)?
+            .as_nanos() as i128,
+        is_dir: false,
+    };
+    let mut p = Profile::new("profile-inbox", "Escaped Hash");
+    p.rules.push(Rule {
+        id: "r-literal".into(),
+        name: "Escaped hash".into(),
+        enabled: true,
+        target_kind: TargetKind::File,
+        filter_mode: FilterMode::All,
+        conditions: vec![Condition::Extension {
+            values: vec!["txt".into()],
+            case_sensitive: false,
+        }],
+        actions: vec![ActionSpec::Rename {
+            template: "{{hash}}_{filename}".into(),
+            conflict_policy: ConflictPolicy::RenameNew,
+            on_error: OnError::Stop,
+        }],
+        continue_matching: false,
+    });
+
+    let platform = TestFs::default();
+    let observed = hajimi_core::watcher::scheduler::observe_source_with_platform(
+        snap,
+        &meta,
+        &p,
+        100,
+        Some(false),
+        &platform,
+        None,
+    )
+    .map_err(|m| m.key)?;
+    assert!(
+        observed.content.sha256.is_none(),
+        "escaped {{{{hash}}}} literal must not trigger SHA-256 computation"
+    );
+    assert_eq!(platform.open_read_count.get(), 0);
+    Ok(())
+}
+
+#[test]
+fn hidden_attribute_rule_executes_in_auto_mode_via_node_metadata_hidden(
+) -> Result<(), Box<dyn std::error::Error>> {
+    let dir = TempDir::new("hidden-auto")?;
+    let source = dir.path().join("secret.txt");
+    let dest = dir.path().join("moved.txt");
+    fs::write(&source, b"hidden content")?;
+
+    let mut p = Profile::new("profile-inbox", "Hidden Auto");
+    p.rules.push(Rule {
+        id: "r-hidden".into(),
+        name: "Move hidden".into(),
+        enabled: true,
+        target_kind: TargetKind::File,
+        filter_mode: FilterMode::All,
+        conditions: vec![Condition::Attribute {
+            attribute: FileAttribute::Hidden,
+            value: true,
+        }],
+        actions: vec![ActionSpec::Move {
+            destination: dest.to_string_lossy().replace('\\', "/"),
+            conflict_policy: ConflictPolicy::RenameNew,
+            on_error: OnError::Stop,
+        }],
+        continue_matching: false,
+    });
+    let mut profiles = HashMap::new();
+    profiles.insert(p.id.clone(), p);
+
+    let platform = TestFs {
+        hidden_override: Some(true),
+        ..Default::default()
+    };
+    let mut ledger = open_ledger(&dir)?;
+    let events = scheduler(&dir, MonitorMode::Auto).schedule(
+        100,
+        &[ready(&source, MonitorMode::Auto)?],
+        ScheduleContext {
+            profiles: &profiles,
+            platform: &platform,
+            ledger: &mut ledger,
+            control: &mut NoCancellation,
+        },
+    )?;
+    assert_eq!(events.len(), 1);
+    assert!(matches!(
+        events[0],
+        hajimi_core::watcher::SchedulerEvent::AutoExecuted {
+            failed_count: 0,
+            ..
+        }
+    ));
+    assert!(!source.exists());
+    assert_eq!(fs::read(&dest)?, b"hidden content");
+    assert_eq!(ledger.pending_review_count()?, 0);
+    Ok(())
+}
+
+#[test]
+fn pre_commit_cancelled_execution_does_not_write_watch_receipt_and_allows_reprocessing(
+) -> Result<(), Box<dyn std::error::Error>> {
+    let dir = TempDir::new("precommit-cancel")?;
+    let source = dir.path().join("pending.txt");
+    let dest = dir.path().join("done.txt");
+    fs::write(&source, b"must not be swallowed")?;
+
+    let profiles = profile(vec![ActionSpec::Move {
+        destination: dest.to_string_lossy().replace('\\', "/"),
+        conflict_policy: ConflictPolicy::RenameNew,
+        on_error: OnError::Stop,
+    }]);
+    let platform = TestFs::default();
+    let mut ledger = open_ledger(&dir)?;
+
+    // First attempt cancels strictly before publish (committed == false).
+    let mut cancel_before_publish = |point: hajimi_core::fs_ops::Checkpoint, _: &Path, _: &Path| {
+        if point == hajimi_core::fs_ops::Checkpoint::BeforePublish {
+            return Err(hajimi_core::fs_ops::FsErrorKind::Cancelled);
+        }
+        Ok(())
+    };
+    let _ = scheduler(&dir, MonitorMode::Auto).schedule(
+        100,
+        &[ready(&source, MonitorMode::Auto)?],
+        ScheduleContext {
+            profiles: &profiles,
+            platform: &platform,
+            ledger: &mut ledger,
+            control: &mut cancel_before_publish,
+        },
+    )?;
+    assert!(
+        source.exists(),
+        "source must remain untouched after pre-commit cancel"
+    );
+    assert!(!dest.exists());
+
+    // After restart, WatchEngine::poll MUST still emit the file (not swallowed by watch_receipts).
+    drop(ledger);
+    let ledger = open_ledger(&dir)?;
+    let router = WatchRouter::new(vec![WatchFolder {
+        id: "inbox".into(),
+        path: dir.path().into(),
+        profile_id: "profile-inbox".into(),
+        mode: MonitorMode::Auto,
+        recursive: false,
+    }]);
+    let mut engine = WatchEngine::with_default_probe(
+        router,
+        WatchConfig {
+            debounce_window: std::time::Duration::ZERO,
+            stability_window: std::time::Duration::ZERO,
+            ..Default::default()
+        },
+    )?;
+    let now = std::time::Instant::now();
+    engine.push_event(&source, now);
+    let emitted = engine.poll_with_platform(now, Some(&ledger), &platform)?;
+    assert_eq!(
+        emitted.len(),
+        1,
+        "pre-commit cancelled file must NOT be permanently suppressed by watch_receipts"
+    );
+    assert_eq!(emitted[0].path, source);
+    Ok(())
+}
+
+#[test]
+fn ignore_filter_from_dir_with_platform_routes_reads_through_fs_platform(
+) -> Result<(), Box<dyn std::error::Error>> {
+    let dir = TempDir::new("ignore-platform")?;
+    fs::write(dir.path().join(".dropitignore"), "*.skip\n")?;
+    let platform = TestFs::default();
+    let filter = hajimi_core::watcher::IgnoreFilter::from_dir_with_platform(dir.path(), &platform)?;
+    assert!(filter.is_ignored(Path::new("item.skip")));
+    assert!(!filter.is_ignored(Path::new("item.txt")));
+    assert_eq!(
+        platform.open_read_count.get(),
+        1,
+        "from_dir_with_platform must open .dropitignore through FsPlatform"
+    );
     Ok(())
 }

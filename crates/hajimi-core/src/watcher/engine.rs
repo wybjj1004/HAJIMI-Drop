@@ -1,14 +1,20 @@
+use crate::fs_ops::{FsPlatform, NodeKind};
 use crate::ledger::{ContentFingerprint, Ledger, LedgerError};
 use crate::model::MonitorMode;
 use crate::watcher::{normalize_components, IgnoreFilter, WatchFolder, WatchRouter};
 use notify::{EventKind, RecommendedWatcher, RecursiveMode, Watcher};
 use sha2::{Digest, Sha256};
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::fs::{self, File, OpenOptions};
 use std::io::Read;
 use std::path::{Path, PathBuf};
-use std::sync::mpsc;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{mpsc, Arc};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
+
+const EVENT_CHANNEL_CAPACITY: usize = 8192;
+const DEFAULT_MAX_TRACKED_PATHS: usize = 50_000;
+const MAX_WATCH_HASH_BYTES: u64 = 512 * 1024 * 1024;
 
 /// Configuration for `WatchEngine` debouncing, stability probing, periodic rescan, and loop suppression.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -51,7 +57,17 @@ pub struct DefaultLockProbe;
 impl LockProbe for DefaultLockProbe {
     fn is_available(&self, path: &Path) -> bool {
         // shortcut: uses std OpenOptions instead of OS exclusive handle probe; inject hajimi_platform::FileLockProbe in production.
-        OpenOptions::new().read(true).write(true).open(path).is_ok()
+        let Ok(meta) = fs::symlink_metadata(path) else {
+            return false;
+        };
+        if meta.file_type().is_symlink() || !meta.is_file() {
+            return false;
+        }
+        if meta.permissions().readonly() {
+            OpenOptions::new().read(true).open(path).is_ok()
+        } else {
+            OpenOptions::new().read(true).write(true).open(path).is_ok()
+        }
     }
 }
 
@@ -78,10 +94,18 @@ struct StabilitySample {
     sampled_at: Instant,
 }
 
-#[derive(Debug, Clone, Copy)]
+#[derive(Debug, Clone)]
 struct SelfMoveGuard {
+    path: PathBuf,
     expires_at: Instant,
     signature: Option<FileSignature>,
+}
+
+#[derive(Debug, Clone)]
+struct SeenEntry {
+    path: PathBuf,
+    signature: FileSignature,
+    seen_at: Instant,
 }
 
 #[derive(Debug, Clone)]
@@ -101,9 +125,13 @@ pub struct WatchEngine {
     lock_probe: Box<dyn LockProbe>,
     watcher: Option<RecommendedWatcher>,
     event_rx: Option<mpsc::Receiver<notify::Result<notify::Event>>>,
+    need_rescan: Arc<AtomicBool>,
+    degraded_folders: Vec<String>,
     debounce_queue: HashMap<Vec<String>, PendingEntry>,
     self_move_suppressions: HashMap<Vec<String>, SelfMoveGuard>,
-    seen_emitted: HashMap<Vec<String>, FileSignature>,
+    seen_emitted: HashMap<Vec<String>, SeenEntry>,
+    last_polled_sha256: HashMap<Vec<String>, (FileSignature, String)>,
+    max_tracked_paths: usize,
     last_rescan: Instant,
 }
 
@@ -113,6 +141,9 @@ impl WatchEngine {
     pub fn inherit_suppressions(&mut self, previous: &mut Self) {
         self.self_move_suppressions = std::mem::take(&mut previous.self_move_suppressions);
         self.seen_emitted = std::mem::take(&mut previous.seen_emitted);
+        let now = Instant::now();
+        self.purge_expired_suppressions(now);
+        self.enforce_tracking_bounds(now);
     }
     pub fn new(
         router: WatchRouter,
@@ -121,6 +152,17 @@ impl WatchEngine {
     ) -> std::io::Result<Self> {
         Self::with_filters(router, config, lock_probe, |folder| {
             IgnoreFilter::from_dir(&folder.path)
+        })
+    }
+    /// Constructs a `WatchEngine` that reads `.dropitignore` files through `FsPlatform`.
+    pub fn new_with_platform(
+        router: WatchRouter,
+        config: WatchConfig,
+        lock_probe: impl LockProbe + 'static,
+        platform: &dyn FsPlatform,
+    ) -> std::io::Result<Self> {
+        Self::with_filters(router, config, lock_probe, |folder| {
+            IgnoreFilter::from_dir_with_platform(&folder.path, platform)
         })
     }
     pub fn with_filters(
@@ -142,24 +184,57 @@ impl WatchEngine {
             lock_probe: Box::new(lock_probe),
             watcher: None,
             event_rx: None,
+            need_rescan: Arc::new(AtomicBool::new(false)),
+            degraded_folders: Vec::new(),
             debounce_queue: HashMap::new(),
             self_move_suppressions: HashMap::new(),
             seen_emitted: HashMap::new(),
+            last_polled_sha256: HashMap::new(),
+            max_tracked_paths: DEFAULT_MAX_TRACKED_PATHS,
             last_rescan: Instant::now(),
         })
+    }
+
+    /// Overrides the maximum entries retained in `self_move_suppressions` and `seen_emitted`.
+    pub fn with_max_tracked_paths(mut self, max_tracked_paths: usize) -> Self {
+        self.max_tracked_paths = max_tracked_paths.max(1);
+        self
     }
 
     pub fn with_default_probe(router: WatchRouter, config: WatchConfig) -> std::io::Result<Self> {
         Self::new(router, config, DefaultLockProbe)
     }
 
-    /// Starts OS filesystem watching via `notify` for all non-paused watch folders.
-    pub fn start(&mut self) -> notify::Result<()> {
-        let (tx, rx) = mpsc::channel();
-        let mut watcher = notify::recommended_watcher(move |res| {
-            let _ = tx.send(res);
-        })?;
+    /// Returns folder IDs that failed to attach to the OS watcher during `start()`.
+    pub fn degraded_folders(&self) -> &[String] {
+        &self.degraded_folders
+    }
 
+    /// Returns `(self_move_suppressions.len(), seen_emitted.len())` for diagnostics and bounds checks.
+    pub fn tracked_counts(&self) -> (usize, usize) {
+        (self.self_move_suppressions.len(), self.seen_emitted.len())
+    }
+
+    /// Starts OS filesystem watching via `notify` for all non-paused watch folders.
+    /// Individual missing/unavailable folders are recorded in `degraded_folders()` instead
+    /// of aborting startup for all remaining valid folders.
+    pub fn start(&mut self) -> notify::Result<()> {
+        let (tx, rx) = mpsc::sync_channel(EVENT_CHANNEL_CAPACITY);
+        let need_rescan = Arc::new(AtomicBool::new(false));
+        let need_rescan_cb = Arc::clone(&need_rescan);
+        let mut watcher =
+            notify::recommended_watcher(move |res: notify::Result<notify::Event>| {
+                if let Ok(ref event) = res {
+                    if event.need_rescan() {
+                        need_rescan_cb.store(true, Ordering::Release);
+                    }
+                }
+                if let Err(mpsc::TrySendError::Full(_)) = tx.try_send(res) {
+                    need_rescan_cb.store(true, Ordering::Release);
+                }
+            })?;
+
+        self.degraded_folders.clear();
         for folder in self.router.folders() {
             if folder.mode == MonitorMode::Paused {
                 continue;
@@ -169,9 +244,12 @@ impl WatchEngine {
             } else {
                 RecursiveMode::NonRecursive
             };
-            watcher.watch(&folder.path, mode)?;
+            if watcher.watch(&folder.path, mode).is_err() {
+                self.degraded_folders.push(folder.id.clone());
+            }
         }
 
+        self.need_rescan = need_rescan;
         self.watcher = Some(watcher);
         self.event_rx = Some(rx);
         Ok(())
@@ -193,16 +271,19 @@ impl WatchEngine {
         if self.router.route(path).is_none() {
             return;
         }
+        let now = Instant::now();
         let key = normalize_components(path);
         let signature = FileSignature { size, mtime_nanos };
         self.debounce_queue.remove(&key);
-        self.seen_emitted.insert(key.clone(), signature);
-        self.self_move_suppressions.insert(
+        self.insert_seen(key.clone(), path.to_path_buf(), signature, now);
+        self.insert_suppression(
             key,
             SelfMoveGuard {
-                expires_at: Instant::now(),
+                path: path.to_path_buf(),
+                expires_at: now,
                 signature: Some(signature),
             },
+            now,
         );
     }
 
@@ -211,16 +292,18 @@ impl WatchEngine {
         let path = target_path.as_ref();
         let key = normalize_components(path);
         let signature = read_file_signature(path);
-        self.self_move_suppressions.insert(
+        self.insert_suppression(
             key.clone(),
             SelfMoveGuard {
+                path: path.to_path_buf(),
                 expires_at: now + self.config.self_move_ttl,
                 signature,
             },
+            now,
         );
         self.debounce_queue.remove(&key);
         if let Some(sig) = signature {
-            self.seen_emitted.insert(key, sig);
+            self.insert_seen(key, path.to_path_buf(), sig, now);
         }
     }
 
@@ -252,16 +335,52 @@ impl WatchEngine {
         );
     }
 
-    /// Performs a full scan of all non-paused watch folders to catch any missed filesystem events.
+    /// Performs a full scan of all non-paused watch folders to catch any missed filesystem events,
+    /// and evicts expired suppression / `seen_emitted` entries for deleted or unrouted paths.
     pub fn rescan(&mut self, now: Instant) {
         self.last_rescan = now;
         let folders: Vec<WatchFolder> = self.router.folders().cloned().collect();
+        let mut observed_keys = HashSet::new();
+        let mut scanned_folders = HashSet::new();
         for folder in folders {
             if folder.mode == MonitorMode::Paused {
                 continue;
             }
-            self.scan_dir(&folder, &folder.path, 0, now);
+            if self.scan_dir(&folder, &folder.path, 0, now, &mut observed_keys) {
+                scanned_folders.insert(folder.id);
+            }
         }
+        let router = &self.router;
+        self.seen_emitted.retain(|key, entry| {
+            let Some(owner) = router.route(&entry.path) else {
+                return false;
+            };
+            if owner.mode == MonitorMode::Paused {
+                return false;
+            }
+            if scanned_folders.contains(&owner.id) {
+                observed_keys.contains(key)
+            } else {
+                true
+            }
+        });
+        self.self_move_suppressions.retain(|key, guard| {
+            if guard.expires_at > now {
+                return true;
+            }
+            let Some(owner) = router.route(&guard.path) else {
+                return false;
+            };
+            if owner.mode == MonitorMode::Paused || guard.signature.is_none() {
+                return false;
+            }
+            if scanned_folders.contains(&owner.id) {
+                observed_keys.contains(key)
+            } else {
+                true
+            }
+        });
+        self.enforce_tracking_bounds(now);
     }
 
     /// Drains `notify` events, runs periodic rescan when due, checks stability and anti-retrigger
@@ -271,15 +390,51 @@ impl WatchEngine {
         now: Instant,
         ledger: Option<&Ledger>,
     ) -> Result<Vec<ReadyFile>, LedgerError> {
+        self.poll_internal(now, ledger, None)
+    }
+
+    /// Same as `poll`, routing file inspection and bounded SHA-256 verification through `FsPlatform`.
+    pub fn poll_with_platform(
+        &mut self,
+        now: Instant,
+        ledger: Option<&Ledger>,
+        platform: &dyn FsPlatform,
+    ) -> Result<Vec<ReadyFile>, LedgerError> {
+        self.poll_internal(now, ledger, Some(platform))
+    }
+
+    pub(crate) fn take_polled_sha256(
+        &mut self,
+        path: &Path,
+        size: u64,
+        mtime_nanos: i128,
+    ) -> Option<String> {
+        let key = normalize_components(path);
+        let sig = FileSignature { size, mtime_nanos };
+        match self.last_polled_sha256.remove(&key) {
+            Some((cached_sig, hex)) if cached_sig == sig => Some(hex),
+            _ => None,
+        }
+    }
+
+    fn poll_internal(
+        &mut self,
+        now: Instant,
+        ledger: Option<&Ledger>,
+        platform: Option<&dyn FsPlatform>,
+    ) -> Result<Vec<ReadyFile>, LedgerError> {
         self.drain_notify_events(now);
         self.purge_expired_suppressions(now);
 
-        if now.saturating_duration_since(self.last_rescan) >= self.config.rescan_interval {
+        let forced_rescan = self.need_rescan.swap(false, Ordering::AcqRel);
+        if forced_rescan
+            || now.saturating_duration_since(self.last_rescan) >= self.config.rescan_interval
+        {
             self.rescan(now);
         }
 
         let keys: Vec<Vec<String>> = self.debounce_queue.keys().cloned().collect();
-        let mut ready = Vec::new();
+        let mut stable_candidates: Vec<(Vec<String>, PendingEntry, FileSignature)> = Vec::new();
 
         for key in keys {
             let Some(entry) = self.debounce_queue.get(&key) else {
@@ -295,8 +450,8 @@ impl WatchEngine {
                 continue;
             }
 
-            let Some(sig) = read_file_signature(&entry_path) else {
-                // File disappeared or is not a regular file.
+            let Some(link_sig) = read_file_signature(&entry_path) else {
+                // File disappeared or is a symlink / non-regular object.
                 self.debounce_queue.remove(&key);
                 self.seen_emitted.remove(&key);
                 self.self_move_suppressions.remove(&key);
@@ -309,6 +464,22 @@ impl WatchEngine {
                 }
                 continue;
             }
+
+            let sig = match inspect_signature(&entry_path, platform, link_sig) {
+                SignatureCheck::Ready(sig) => sig,
+                SignatureCheck::Busy => {
+                    if let Some(pending) = self.debounce_queue.get_mut(&key) {
+                        pending.last_sample = None;
+                    }
+                    continue;
+                }
+                SignatureCheck::Drop => {
+                    self.debounce_queue.remove(&key);
+                    self.seen_emitted.remove(&key);
+                    self.self_move_suppressions.remove(&key);
+                    continue;
+                }
+            };
 
             let last_sample = self.debounce_queue.get(&key).and_then(|e| e.last_sample);
             let is_stable = if self.config.stability_window.is_zero() {
@@ -335,33 +506,78 @@ impl WatchEngine {
                 continue;
             }
 
-            let Some(entry) = self.debounce_queue.remove(&key) else {
-                continue;
-            };
+            if let Some(entry) = self.debounce_queue.get(&key).cloned() {
+                stable_candidates.push((key, entry, sig));
+            }
+        }
 
-            if let Some(ledger) = ledger {
+        // Perform all ledger checks BEFORE removing entries from debounce_queue or writing
+        // seen_emitted, so transient SQLITE_BUSY errors never silently drop the batch.
+        struct PollDecision {
+            key: Vec<String>,
+            path: PathBuf,
+            sig: FileSignature,
+            ready: Option<(ReadyFile, Option<String>)>,
+        }
+        let mut decisions = Vec::with_capacity(stable_candidates.len());
+        for (key, entry, sig) in stable_candidates {
+            let mut cached_sha_hex = None;
+            let suppressed = if let Some(ledger) = ledger {
+                let sha256 = if ledger.needs_watch_sha256(&entry.path, sig.size, sig.mtime_nanos)? {
+                    let digest = compute_sha256_bounded(&entry.path, platform);
+                    cached_sha_hex = digest.as_ref().map(format_sha256_hex);
+                    digest
+                } else {
+                    None
+                };
                 let fingerprint = ContentFingerprint {
                     size: sig.size,
                     mtime_nanos: sig.mtime_nanos,
-                    sha256: compute_sha256(&entry.path),
+                    sha256,
                 };
-                if ledger.already_handled(&entry.path, &fingerprint)?
+                ledger.already_handled(&entry.path, &fingerprint)?
                     || ledger.is_anti_retrigger_protected(&entry.path, &fingerprint)?
-                {
-                    self.seen_emitted.insert(key, sig);
-                    continue;
-                }
-            }
+            } else {
+                false
+            };
 
-            self.seen_emitted.insert(key, sig);
-            ready.push(ReadyFile {
-                path: entry.path,
-                folder_id: entry.folder.id,
-                profile_id: entry.folder.profile_id,
-                mode: entry.folder.mode,
-                size: sig.size,
-                mtime_nanos: sig.mtime_nanos,
+            let path = entry.path.clone();
+            let ready = if suppressed {
+                None
+            } else {
+                Some((
+                    ReadyFile {
+                        path: entry.path,
+                        folder_id: entry.folder.id,
+                        profile_id: entry.folder.profile_id,
+                        mode: entry.folder.mode,
+                        size: sig.size,
+                        mtime_nanos: sig.mtime_nanos,
+                    },
+                    cached_sha_hex,
+                ))
+            };
+            decisions.push(PollDecision {
+                key,
+                path,
+                sig,
+                ready,
             });
+        }
+
+        // Commit debounce_queue removal and seen_emitted ONLY after all ledger checks succeed.
+        self.last_polled_sha256.clear();
+        let mut ready = Vec::new();
+        for decision in decisions {
+            self.debounce_queue.remove(&decision.key);
+            self.insert_seen(decision.key.clone(), decision.path, decision.sig, now);
+            if let Some((ready_file, sha_hex)) = decision.ready {
+                if let Some(hex) = sha_hex {
+                    self.last_polled_sha256
+                        .insert(decision.key, (decision.sig, hex));
+                }
+                ready.push(ready_file);
+            }
         }
 
         ready.sort_by(|a, b| a.path.cmp(&b.path));
@@ -374,6 +590,9 @@ impl WatchEngine {
         if let Some(rx) = &self.event_rx {
             while let Ok(event_res) = rx.try_recv() {
                 if let Ok(event) = event_res {
+                    if event.need_rescan() {
+                        self.need_rescan.store(true, Ordering::Release);
+                    }
                     match event.kind {
                         EventKind::Create(_) | EventKind::Modify(_) | EventKind::Any => {
                             incoming.extend(event.paths);
@@ -398,12 +617,109 @@ impl WatchEngine {
     }
 
     fn purge_expired_suppressions(&mut self, now: Instant) {
-        self.self_move_suppressions
-            .retain(|_, guard| guard.expires_at > now || guard.signature.is_some());
+        let router = &self.router;
+        self.self_move_suppressions.retain(|_, guard| {
+            if guard.expires_at > now {
+                return true;
+            }
+            guard.signature.is_some()
+                && router
+                    .route(&guard.path)
+                    .is_some_and(|folder| folder.mode != MonitorMode::Paused)
+        });
+    }
+
+    fn insert_suppression(&mut self, key: Vec<String>, guard: SelfMoveGuard, now: Instant) {
+        if !self.self_move_suppressions.contains_key(&key)
+            && self.self_move_suppressions.len() >= self.max_tracked_paths
+        {
+            self.evict_suppressions(now);
+        }
+        self.self_move_suppressions.insert(key, guard);
+    }
+
+    fn insert_seen(
+        &mut self,
+        key: Vec<String>,
+        path: PathBuf,
+        signature: FileSignature,
+        now: Instant,
+    ) {
+        if !self.seen_emitted.contains_key(&key)
+            && self.seen_emitted.len() >= self.max_tracked_paths
+        {
+            self.evict_seen();
+        }
+        self.seen_emitted.insert(
+            key,
+            SeenEntry {
+                path,
+                signature,
+                seen_at: now,
+            },
+        );
+    }
+
+    fn enforce_tracking_bounds(&mut self, now: Instant) {
+        if self.self_move_suppressions.len() > self.max_tracked_paths {
+            self.evict_suppressions(now);
+        }
+        if self.seen_emitted.len() > self.max_tracked_paths {
+            self.evict_seen();
+        }
+    }
+
+    fn evict_suppressions(&mut self, now: Instant) {
+        let router = &self.router;
+        self.self_move_suppressions.retain(|_, guard| {
+            if guard.expires_at > now {
+                return true;
+            }
+            let Some(owner) = router.route(&guard.path) else {
+                return false;
+            };
+            if owner.mode == MonitorMode::Paused {
+                return false;
+            }
+            guard.signature.is_some() && read_file_signature(&guard.path) == guard.signature
+        });
+        while self.self_move_suppressions.len() >= self.max_tracked_paths {
+            let oldest = self
+                .self_move_suppressions
+                .iter()
+                .min_by_key(|(_, g)| g.expires_at)
+                .map(|(k, _)| k.clone());
+            let Some(oldest) = oldest else {
+                break;
+            };
+            self.self_move_suppressions.remove(&oldest);
+        }
+    }
+
+    fn evict_seen(&mut self) {
+        let router = &self.router;
+        self.seen_emitted.retain(|_, entry| {
+            let Some(owner) = router.route(&entry.path) else {
+                return false;
+            };
+            owner.mode != MonitorMode::Paused
+                && read_file_signature(&entry.path) == Some(entry.signature)
+        });
+        while self.seen_emitted.len() >= self.max_tracked_paths {
+            let oldest = self
+                .seen_emitted
+                .iter()
+                .min_by_key(|(_, e)| e.seen_at)
+                .map(|(k, _)| k.clone());
+            let Some(oldest) = oldest else {
+                break;
+            };
+            self.seen_emitted.remove(&oldest);
+        }
     }
 
     fn is_self_move_suppressed(&mut self, key: &[String], path: &Path, now: Instant) -> bool {
-        let Some(&guard) = self.self_move_suppressions.get(key) else {
+        let Some(guard) = self.self_move_suppressions.get(key).cloned() else {
             return false;
         };
         if guard.expires_at > now {
@@ -412,7 +728,7 @@ impl WatchEngine {
                     if let Some(entry) = self.self_move_suppressions.get_mut(key) {
                         entry.signature = Some(sig);
                     }
-                    self.seen_emitted.insert(key.to_vec(), sig);
+                    self.insert_seen(key.to_vec(), path.to_path_buf(), sig, now);
                 }
             }
             return true;
@@ -433,12 +749,19 @@ impl WatchEngine {
             .is_some_and(|filter| filter.is_ignored(&rel))
     }
 
-    fn scan_dir(&mut self, folder: &WatchFolder, dir: &Path, depth: usize, now: Instant) {
+    fn scan_dir(
+        &mut self,
+        folder: &WatchFolder,
+        dir: &Path,
+        depth: usize,
+        now: Instant,
+        observed_keys: &mut HashSet<Vec<String>>,
+    ) -> bool {
         if depth > 128 {
-            return;
+            return true;
         }
         let Ok(entries) = fs::read_dir(dir) else {
-            return;
+            return false;
         };
         for entry in entries.flatten() {
             let path = entry.path();
@@ -449,8 +772,11 @@ impl WatchEngine {
                 continue;
             }
             if meta.is_dir() {
-                if folder.recursive && !self.is_ignored(folder, &path) {
-                    self.scan_dir(folder, &path, depth + 1, now);
+                if folder.recursive
+                    && !self.is_ignored(folder, &path)
+                    && !self.router.is_nested_watch_root(&path, &folder.id)
+                {
+                    let _ = self.scan_dir(folder, &path, depth + 1, now, observed_keys);
                 }
                 continue;
             }
@@ -467,6 +793,7 @@ impl WatchEngine {
             }
 
             let key = normalize_components(&path);
+            observed_keys.insert(key.clone());
             if self.is_self_move_suppressed(&key, &path, now)
                 || self.debounce_queue.contains_key(&key)
             {
@@ -474,7 +801,11 @@ impl WatchEngine {
             }
 
             let sig = metadata_to_signature(&meta);
-            if self.seen_emitted.get(&key).is_some_and(|prev| *prev == sig) {
+            if self
+                .seen_emitted
+                .get(&key)
+                .is_some_and(|prev| prev.signature == sig)
+            {
                 continue;
             }
 
@@ -488,6 +819,7 @@ impl WatchEngine {
                 },
             );
         }
+        true
     }
 }
 
@@ -505,6 +837,38 @@ fn relative_to_root(folder_root: &Path, path: &Path) -> PathBuf {
         return rel;
     }
     path.to_path_buf()
+}
+
+enum SignatureCheck {
+    Ready(FileSignature),
+    Busy,
+    Drop,
+}
+
+fn inspect_signature(
+    path: &Path,
+    platform: Option<&dyn FsPlatform>,
+    fallback: FileSignature,
+) -> SignatureCheck {
+    let Some(platform) = platform else {
+        return SignatureCheck::Ready(fallback);
+    };
+    match platform.inspect(path) {
+        Ok(meta) if meta.kind == NodeKind::File => SignatureCheck::Ready(FileSignature {
+            size: meta.size,
+            mtime_nanos: system_time_to_nanos(meta.modified),
+        }),
+        Ok(_) => SignatureCheck::Drop,
+        Err(err)
+            if matches!(
+                err.kind(),
+                std::io::ErrorKind::NotFound | std::io::ErrorKind::Unsupported
+            ) =>
+        {
+            SignatureCheck::Drop
+        }
+        Err(_) => SignatureCheck::Busy,
+    }
 }
 
 fn read_file_signature(path: &Path) -> Option<FileSignature> {
@@ -533,16 +897,67 @@ fn system_time_to_nanos(time: SystemTime) -> i128 {
     }
 }
 
-fn compute_sha256(path: &Path) -> Option<[u8; 32]> {
-    let mut file = File::open(path).ok()?;
-    let mut hasher = Sha256::new();
-    let mut buf = [0u8; 65536];
-    loop {
-        let n = file.read(&mut buf).ok()?;
-        if n == 0 {
-            break;
+fn format_sha256_hex(bytes: &[u8; 32]) -> String {
+    const HEX: &[u8; 16] = b"0123456789abcdef";
+    let mut out = String::with_capacity(64);
+    for &b in bytes {
+        out.push(HEX[(b >> 4) as usize] as char);
+        out.push(HEX[(b & 0x0f) as usize] as char);
+    }
+    out
+}
+
+fn compute_sha256_bounded(path: &Path, platform: Option<&dyn FsPlatform>) -> Option<[u8; 32]> {
+    if let Some(platform) = platform {
+        let meta = platform.inspect(path).ok()?;
+        if meta.kind != NodeKind::File || meta.size > MAX_WATCH_HASH_BYTES {
+            return None;
         }
-        hasher.update(&buf[..n]);
+        let mut file = platform.open_read(path, &meta).ok()?;
+        let mut hasher = Sha256::new();
+        let mut remaining = meta.size;
+        let mut buf = [0u8; 65536];
+        while remaining > 0 {
+            let count = remaining.min(buf.len() as u64) as usize;
+            file.read_exact(&mut buf[..count]).ok()?;
+            hasher.update(&buf[..count]);
+            remaining -= count as u64;
+        }
+        if file.read(&mut buf[..1]).ok()? != 0 {
+            return None;
+        }
+        if platform.inspect(path).ok().as_ref() != Some(&meta) {
+            return None;
+        }
+        return Some(hasher.finalize().into());
+    }
+    let link_meta = fs::symlink_metadata(path).ok()?;
+    if link_meta.file_type().is_symlink()
+        || !link_meta.is_file()
+        || link_meta.len() > MAX_WATCH_HASH_BYTES
+    {
+        return None;
+    }
+    let mut file = File::open(path).ok()?;
+    let before = file.metadata().ok()?;
+    if !before.is_file() || before.len() > MAX_WATCH_HASH_BYTES {
+        return None;
+    }
+    let mut hasher = Sha256::new();
+    let mut remaining = before.len();
+    let mut buf = [0u8; 65536];
+    while remaining > 0 {
+        let count = remaining.min(buf.len() as u64) as usize;
+        file.read_exact(&mut buf[..count]).ok()?;
+        hasher.update(&buf[..count]);
+        remaining -= count as u64;
+    }
+    if file.read(&mut buf[..1]).ok()? != 0 {
+        return None;
+    }
+    let after = file.metadata().ok()?;
+    if before.len() != after.len() || before.modified().ok() != after.modified().ok() {
+        return None;
     }
     Some(hasher.finalize().into())
 }

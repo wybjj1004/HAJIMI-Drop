@@ -1,12 +1,16 @@
 //! Policy boundary between ready watcher inputs, frozen plans, execution, and review.
 use crate::executor::Executor;
-use crate::fs_ops::FsPlatform;
+use crate::fs_ops::{FsPlatform, NodeKind};
 use crate::ledger::{ActionStatus, Ledger, LedgerError, ReviewDraft, RunStatus};
-use crate::matcher::{Candidate, FileObservations, LazyFileContext};
+use crate::matcher::{
+    BasicCondition, Candidate, FileObservations, LazyFileContext, MetadataMatcher,
+};
 use crate::planner::{ExecutionPlan, PlanInput, PlanSource, Planner, SourceSnapshot, StepStatus};
+use crate::template::Template;
 use crate::watcher::{normalize_components, ReadyFile, WatchEngine, WatchRouter};
 use crate::{
-    ActionSpec, Condition, FileAttribute, LocalizedMessage, MonitorMode, Profile, TargetKind,
+    ActionSpec, Condition, ContinueWith, FileAttribute, FilterMode, LocalizedMessage, MonitorMode,
+    Profile, Rule, TargetKind,
 };
 use std::collections::{BTreeSet, HashMap};
 use std::path::{Path, PathBuf};
@@ -120,6 +124,7 @@ struct Submission<'a> {
     profile_id: &'a str,
     snapshot: SourceSnapshot,
     counter: Option<u64>,
+    prefilled_sha256: Option<String>,
 }
 
 impl WatchScheduler {
@@ -138,6 +143,7 @@ impl WatchScheduler {
             profile_id,
             snapshot: source.snapshot.clone(),
             counter: source.counter,
+            prefilled_sha256: source.content.sha256.clone(),
         };
         let mut events = Vec::new();
         let result = self.process(
@@ -198,7 +204,7 @@ impl WatchScheduler {
         context: ScheduleContext<'_>,
     ) -> Result<Vec<SchedulerEvent>, SchedulerError> {
         let ready = engine
-            .poll(now, Some(&*context.ledger))
+            .poll_with_platform(now, Some(&*context.ledger), context.platform)
             .map_err(|e| error(SchedulerErrorKind::Watch, e.message))?;
         self.schedule_inner(now_ms, &ready, context, Some((engine, now)))
     }
@@ -275,11 +281,15 @@ impl WatchScheduler {
             return Err(error(SchedulerErrorKind::InvalidReadyFile, message));
         }
 
+        let prefilled_sha256 = self_move_sink.as_mut().and_then(|(engine, _)| {
+            engine.take_polled_sha256(&ready.path, ready.size, ready.mtime_nanos)
+        });
         let item = Submission {
             folder_id: &ready.folder_id,
             profile_id: &ready.profile_id,
             counter: None,
             snapshot: ready_snapshot(ready).map_err(|m| error(SchedulerErrorKind::Planning, m))?,
+            prefilled_sha256,
         };
         if ready.mode == MonitorMode::Review {
             if self.is_protected(&ready.path) {
@@ -322,10 +332,28 @@ impl WatchScheduler {
         };
         let source = match observed {
             Some(source) => Ok(source),
-            None => std::fs::symlink_metadata(&item.snapshot.path)
+            None => context
+                .platform
+                .inspect(Path::new(&item.snapshot.path))
                 .map_err(|_| LocalizedMessage::new("watch.planning_unavailable"))
-                .and_then(|meta| {
-                    observe_source(item.snapshot.clone(), &meta, profile, now_ms, None)
+                .and_then(|node| {
+                    let node_is_dir = node.kind == NodeKind::Directory;
+                    if !matches!(node.kind, NodeKind::File | NodeKind::Directory)
+                        || node_is_dir != item.snapshot.is_dir
+                    {
+                        return Err(LocalizedMessage::new("watch.planning_unavailable"));
+                    }
+                    let meta = std::fs::symlink_metadata(&item.snapshot.path)
+                        .map_err(|_| LocalizedMessage::new("watch.planning_unavailable"))?;
+                    observe_source_with_platform(
+                        item.snapshot.clone(),
+                        &meta,
+                        profile,
+                        now_ms,
+                        node.hidden,
+                        context.platform,
+                        item.prefilled_sha256.clone(),
+                    )
                 }),
         };
         let planned = source.and_then(|source| {
@@ -513,14 +541,49 @@ fn ready_snapshot(ready: &ReadyFile) -> Result<SourceSnapshot, LocalizedMessage>
     })
 }
 
-/// Collect only the metadata needed by enabled rules. The caller supplies the native
-/// snapshot and, when available, the hidden bit. Freeze the result before execution.
+/// Collect only the metadata needed by enabled rules, short-circuiting on cheap
+/// basic conditions before performing any content/EXIF/hash I/O. The caller supplies
+/// the native snapshot and, when available, the hidden bit. Freeze before execution.
 pub fn observe_source(
     snapshot: SourceSnapshot,
     metadata: &std::fs::Metadata,
     profile: &Profile,
     now_ms: i64,
     hidden: Option<bool>,
+) -> Result<PlanSource, LocalizedMessage> {
+    observe_source_internal(snapshot, metadata, profile, now_ms, hidden, None, None)
+}
+
+/// Same as `observe_source`, routing content/EXIF/hash reads through `FsPlatform` and
+/// optionally reusing an already-verified single-file SHA-256 hex digest.
+pub fn observe_source_with_platform(
+    snapshot: SourceSnapshot,
+    metadata: &std::fs::Metadata,
+    profile: &Profile,
+    now_ms: i64,
+    hidden: Option<bool>,
+    platform: &dyn FsPlatform,
+    prefilled_sha256: Option<String>,
+) -> Result<PlanSource, LocalizedMessage> {
+    observe_source_internal(
+        snapshot,
+        metadata,
+        profile,
+        now_ms,
+        hidden,
+        Some(platform),
+        prefilled_sha256,
+    )
+}
+
+fn observe_source_internal(
+    snapshot: SourceSnapshot,
+    metadata: &std::fs::Metadata,
+    profile: &Profile,
+    now_ms: i64,
+    hidden: Option<bool>,
+    platform: Option<&dyn FsPlatform>,
+    prefilled_sha256: Option<String>,
 ) -> Result<PlanSource, LocalizedMessage> {
     if metadata.file_type().is_symlink()
         || metadata.is_dir() != snapshot.is_dir
@@ -541,20 +604,85 @@ pub fn observe_source(
         read_only: Some(metadata.permissions().readonly()),
         hidden,
     };
-    let context = LazyFileContext::new(candidate, TEXT_OBSERVATION_LIMIT);
+    let context = match platform {
+        Some(platform) => {
+            LazyFileContext::with_platform(candidate, TEXT_OBSERVATION_LIMIT, platform)
+        }
+        None => LazyFileContext::new(candidate, TEXT_OBSERVATION_LIMIT),
+    }
+    .with_prefilled_sha256(prefilled_sha256);
+
     let mut content = FileObservations::default();
-    let (wants_hash, wants_text, exif_tags) = observation_needs(profile, snapshot.is_dir, hidden)?;
-    if wants_hash {
-        content.sha256 = context.sha256().map(str::to_owned);
-    }
-    if wants_text {
-        content.text = context.text().map(str::to_owned);
-    }
-    for tag in exif_tags {
-        if let Some(value) = context.exif_value(&tag) {
-            content.exif.insert(tag, value);
+    let mut touched_exif = BTreeSet::new();
+    let excluded = if snapshot.is_dir {
+        TargetKind::File
+    } else {
+        TargetKind::Directory
+    };
+    let mut path_mutated = false;
+
+    for rule in profile
+        .rules
+        .iter()
+        .filter(|rule| rule.enabled && rule.target_kind != excluded)
+    {
+        if path_mutated {
+            let (wants_hash, wants_text, exif_tags) = rule_observation_needs(rule, hidden)?;
+            if wants_hash {
+                let _ = context.sha256();
+            }
+            if wants_text {
+                let _ = context.text();
+            }
+            for tag in exif_tags {
+                let _ = context.exif_value(&tag);
+                touched_exif.insert(tag);
+            }
+            continue;
+        }
+
+        let matched = match evaluate_cheap_conditions(rule, &candidate)? {
+            Some(result) => result,
+            None => {
+                for condition in &rule.conditions {
+                    if let Condition::Exif { tag, .. } = condition {
+                        touched_exif.insert(tag.clone());
+                    }
+                }
+                match MetadataMatcher::compile(rule) {
+                    Ok(matcher) => matcher.matches(&context),
+                    Err(_) => false,
+                }
+            }
+        };
+
+        if matched {
+            if rule_actions_use_hash(rule) {
+                let _ = context.sha256();
+            }
+            if !rule.continue_matching {
+                break;
+            }
+            if rule_mutates_path(rule) {
+                path_mutated = true;
+            }
         }
     }
+
+    if let Some(hash) = context.cached_sha256() {
+        content.sha256 = Some(hash.to_owned());
+    }
+    if let Some(text) = context.cached_text() {
+        content.text = Some(text.to_owned());
+    }
+    if context.has_cached_exif() {
+        for tag in touched_exif {
+            if let Some(value) = context.exif_value(&tag) {
+                content.exif.insert(tag, value);
+            }
+        }
+    }
+
     Ok(PlanSource {
         snapshot,
         created: created_seconds,
@@ -567,57 +695,147 @@ pub fn observe_source(
     })
 }
 
-fn observation_needs(
-    profile: &Profile,
-    is_dir: bool,
-    hidden: Option<bool>,
-) -> Result<(bool, bool, BTreeSet<String>), LocalizedMessage> {
-    let mut wants_hash = false;
-    let mut wants_text = false;
-    let mut exif = BTreeSet::new();
-    let excluded = if is_dir {
-        TargetKind::File
-    } else {
-        TargetKind::Directory
-    };
-    for rule in profile
-        .rules
-        .iter()
-        .filter(|rule| rule.enabled && rule.target_kind != excluded)
-    {
-        for condition in &rule.conditions {
-            match condition {
-                // ReadyFile has no portable hidden observation. An unknown value must
-                // not turn a guarding rule into a miss and select a later action.
-                Condition::Attribute {
-                    attribute: FileAttribute::Hidden,
-                    ..
-                } if hidden.is_none() => {
-                    return Err(LocalizedMessage::new("watch.hidden_unavailable"));
+/// Evaluates cheap (non-content) conditions first to avoid unnecessary file reads,
+/// preserving exact three-valued `FilterMode` semantics and `watch.hidden_unavailable`.
+/// Returns `Ok(Some(bool))` when cheap conditions alone decide the rule, or `Ok(None)`
+/// when content conditions (`HashSha256`/`TextContains`/`Exif`) must be evaluated lazily.
+fn evaluate_cheap_conditions(
+    rule: &Rule,
+    candidate: &Candidate<'_>,
+) -> Result<Option<bool>, LocalizedMessage> {
+    if rule.conditions.is_empty() {
+        return Ok(Some(rule.filter_mode != FilterMode::Any));
+    }
+    let path = candidate.path.replace('\\', "/");
+    let name = path.trim_end_matches('/').rsplit('/').next().unwrap_or("");
+    let mut has_content = false;
+    let mut saw_hidden_none = false;
+    let mut any_false = false;
+    let mut any_true = false;
+    let mut any_none = false;
+
+    for (index, condition) in rule.conditions.iter().enumerate() {
+        match condition {
+            Condition::HashSha256 { .. }
+            | Condition::TextContains { .. }
+            | Condition::Exif { .. } => {
+                has_content = true;
+            }
+            Condition::Attribute {
+                attribute: FileAttribute::Hidden,
+                ..
+            } if candidate.hidden.is_none() => {
+                saw_hidden_none = true;
+                any_none = true;
+            }
+            _ => {
+                let Ok(compiled) = BasicCondition::compile(condition, index) else {
+                    // Defer invalid rule configuration reporting to Planner.
+                    return Ok(Some(false));
+                };
+                match compiled.matches(candidate, &path, name) {
+                    Some(true) => any_true = true,
+                    Some(false) => any_false = true,
+                    None => any_none = true,
                 }
-                Condition::HashSha256 { .. } => wants_hash = true,
-                Condition::TextContains { .. } => wants_text = true,
-                Condition::Exif { tag, .. } => {
-                    exif.insert(tag.clone());
-                }
-                _ => {}
             }
         }
-        for action in &rule.actions {
-            let template = match action {
-                ActionSpec::Move { destination, .. }
-                | ActionSpec::Copy { destination, .. }
-                | ActionSpec::Compress { destination, .. }
-                | ActionSpec::Extract { destination, .. } => destination,
-                ActionSpec::Rename { template, .. } => template,
-                ActionSpec::Delete { .. } | ActionSpec::Ignore { .. } | ActionSpec::Unknown(_) => {
-                    continue;
-                }
-            };
-            wants_hash |= template.contains("{hash}");
+    }
+
+    match rule.filter_mode {
+        FilterMode::All => {
+            if any_false {
+                return Ok(Some(false));
+            }
+            if saw_hidden_none {
+                return Err(LocalizedMessage::new("watch.hidden_unavailable"));
+            }
+            if !has_content {
+                return Ok(Some(!any_none));
+            }
+            Ok(None)
+        }
+        FilterMode::Any => {
+            if any_true {
+                return Ok(Some(true));
+            }
+            if saw_hidden_none {
+                return Err(LocalizedMessage::new("watch.hidden_unavailable"));
+            }
+            if !has_content {
+                return Ok(Some(false));
+            }
+            Ok(None)
+        }
+        FilterMode::None => {
+            if any_true {
+                return Ok(Some(false));
+            }
+            if saw_hidden_none {
+                return Err(LocalizedMessage::new("watch.hidden_unavailable"));
+            }
+            if !has_content {
+                return Ok(Some(!any_none));
+            }
+            Ok(None)
+        }
+    }
+}
+
+fn rule_observation_needs(
+    rule: &Rule,
+    hidden: Option<bool>,
+) -> Result<(bool, bool, BTreeSet<String>), LocalizedMessage> {
+    let mut wants_hash = rule_actions_use_hash(rule);
+    let mut wants_text = false;
+    let mut exif = BTreeSet::new();
+    for condition in &rule.conditions {
+        match condition {
+            Condition::Attribute {
+                attribute: FileAttribute::Hidden,
+                ..
+            } if hidden.is_none() => {
+                return Err(LocalizedMessage::new("watch.hidden_unavailable"));
+            }
+            Condition::HashSha256 { .. } => wants_hash = true,
+            Condition::TextContains { .. } => wants_text = true,
+            Condition::Exif { tag, .. } => {
+                exif.insert(tag.clone());
+            }
+            _ => {}
         }
     }
     Ok((wants_hash, wants_text, exif))
+}
+
+fn rule_actions_use_hash(rule: &Rule) -> bool {
+    rule.actions.iter().any(|action| {
+        let template = match action {
+            ActionSpec::Move { destination, .. }
+            | ActionSpec::Copy { destination, .. }
+            | ActionSpec::Compress { destination, .. }
+            | ActionSpec::Extract { destination, .. } => destination,
+            ActionSpec::Rename { template, .. } => template,
+            ActionSpec::Delete { .. } | ActionSpec::Ignore { .. } | ActionSpec::Unknown(_) => {
+                return false;
+            }
+        };
+        Template::parse(template).is_ok_and(|parsed| parsed.uses_hash())
+    })
+}
+
+fn rule_mutates_path(rule: &Rule) -> bool {
+    rule.actions.iter().any(|action| {
+        matches!(
+            action,
+            ActionSpec::Move { .. }
+                | ActionSpec::Rename { .. }
+                | ActionSpec::Copy {
+                    continue_with: ContinueWith::Copy,
+                    ..
+                }
+        )
+    })
 }
 
 fn reserved() -> SchedulerError {

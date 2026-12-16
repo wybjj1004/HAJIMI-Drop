@@ -110,6 +110,7 @@ impl FsPlatform for Fixture {
             kind,
             size: m.len(),
             modified: m.modified()?,
+            hidden: None,
         })
     }
     fn children(&self, path: &Path) -> io::Result<Vec<PathBuf>> {
@@ -972,4 +973,23 @@ fn aliased_destination_ancestor_is_rejected_by_identity() {
     assert!(s.join("a").exists());
     assert!(!f.p("target").exists());
     f.no_temps();
+}
+
+#[test]
+fn manifest_with_control_honors_cancellation_checkpoint() {
+    let f = Fixture::new();
+    let s = f.source();
+    let mut chunks = 0usize;
+    let mut cancel_on_second_chunk = |point, _: &Path, _: &Path| {
+        if point == Checkpoint::ManifestChunk {
+            chunks += 1;
+            if chunks >= 2 {
+                return Err(FsErrorKind::Cancelled);
+            }
+        }
+        Ok(())
+    };
+    let err = manifest_with_control(&f, &s, &mut cancel_on_second_chunk).unwrap_err();
+    assert_eq!(err, FsErrorKind::Cancelled);
+    assert!(chunks >= 2);
 }

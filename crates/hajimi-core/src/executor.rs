@@ -174,9 +174,15 @@ impl Executor {
             {
                 return Err(fail("approval_required"));
             }
+            for step in &chain.steps {
+                if frozen.rule_ids.get(step.rule_index).is_none() {
+                    return Err(fail("rule_binding"));
+                }
+            }
         }
+        let started_at = now();
         let run_id = ledger
-            .start(&frozen.profile_id, now())
+            .start(&frozen.profile_id, started_at)
             .map_err(|_| fail("ledger_start"))?;
         let mut report = ExecutionReport {
             run_id,
@@ -185,17 +191,13 @@ impl Executor {
             cleanup_failures: Vec::new(),
         };
         let mut failed = false;
-        for id in selected {
+        'chains: for id in selected {
             let chain = &frozen.chains[id];
             let mut known =
                 BTreeMap::from([(chain.source.path.clone(), frozen.sources[id].clone())]);
             let mut stopped = false;
             for (index, step) in chain.steps.iter().enumerate() {
-                let rule_id = frozen
-                    .rule_ids
-                    .get(step.rule_index)
-                    .ok_or_else(|| fail("rule_binding"))?
-                    .clone();
+                let rule_id = frozen.rule_ids[step.rule_index].clone();
                 let expected_source = known.get(&step.from).cloned();
                 let expected = expected_source.as_ref();
                 let source = expected
@@ -218,7 +220,7 @@ impl Executor {
                     phase: RecordPhase::Execution,
                     committed: false,
                     message: msg("started"),
-                    recorded_at_ms: now(),
+                    recorded_at_ms: now().max(started_at),
                     related_record_id: None,
                 };
                 let binding = platform.bind_ancestors(&frozen.ancestors[id]);
@@ -229,7 +231,7 @@ impl Executor {
                     Ok(id) => id,
                     Err(_) => {
                         report.uncertain = true;
-                        return Ok(report);
+                        break 'chains;
                     }
                 };
                 let mut reason = "succeeded";
@@ -248,28 +250,53 @@ impl Executor {
                     reason = "ancestor_changed";
                     Ok(())
                 } else if let Some(expected) = expected {
-                    if manifest(platform, Path::new(&step.from)).as_ref() != Ok(expected) {
-                        event.status = ActionStatus::Stale;
-                        reason = "source_changed";
-                        Ok(())
-                    } else if !target_matches(platform, step, &frozen.targets[id][index]) {
-                        event.status = ActionStatus::Conflict;
-                        reason = "target_changed";
-                        Ok(())
-                    } else {
-                        event.status = ActionStatus::Succeeded;
-                        if let Some(old) = frozen.targets[id][index].as_ref().filter(|_| {
-                            step.conflict.as_ref().is_some_and(|c| {
-                                matches!(
-                                    c.policy,
-                                    crate::ConflictPolicy::Overwrite
-                                        | crate::ConflictPolicy::TrashExisting
-                                )
-                            })
-                        }) {
-                            replace(platform, step, expected, old, control)
-                        } else {
-                            perform(platform, step, expected, control)
+                    match manifest_with_control(platform, Path::new(&step.from), control) {
+                        Err(FsErrorKind::Cancelled) => {
+                            event.status = ActionStatus::Cancelled;
+                            reason = "operation_failed";
+                            Ok(())
+                        }
+                        Ok(actual) if actual == *expected => {
+                            match target_matches(
+                                platform,
+                                step,
+                                &frozen.targets[id][index],
+                                control,
+                            ) {
+                                Err(FsErrorKind::Cancelled) => {
+                                    event.status = ActionStatus::Cancelled;
+                                    reason = "operation_failed";
+                                    Ok(())
+                                }
+                                Ok(false) | Err(_) => {
+                                    event.status = ActionStatus::Conflict;
+                                    reason = "target_changed";
+                                    Ok(())
+                                }
+                                Ok(true) => {
+                                    event.status = ActionStatus::Succeeded;
+                                    if let Some(old) =
+                                        frozen.targets[id][index].as_ref().filter(|_| {
+                                            step.conflict.as_ref().is_some_and(|c| {
+                                                matches!(
+                                                    c.policy,
+                                                    crate::ConflictPolicy::Overwrite
+                                                        | crate::ConflictPolicy::TrashExisting
+                                                )
+                                            })
+                                        })
+                                    {
+                                        replace(platform, step, expected, old, control)
+                                    } else {
+                                        perform(platform, step, expected, control)
+                                    }
+                                }
+                            }
+                        }
+                        _ => {
+                            event.status = ActionStatus::Stale;
+                            reason = "source_changed";
+                            Ok(())
                         }
                     }
                 } else {
@@ -338,7 +365,7 @@ impl Executor {
                 }
                 event.message = msg(reason);
                 event.related_record_id = Some(intent);
-                event.recorded_at_ms = now();
+                event.recorded_at_ms = now().max(started_at);
                 report.results.push(event.clone());
                 if ledger
                     .append(&ExecutionEvent {
@@ -348,23 +375,24 @@ impl Executor {
                     .is_err()
                 {
                     report.uncertain = true;
-                    return Ok(report);
+                    break 'chains;
                 }
                 if report.uncertain {
-                    return Ok(report);
+                    break 'chains;
                 }
             }
         }
+        let terminal_failed = failed || report.uncertain;
         if ledger
             .finish(
                 run_id,
-                now(),
-                if failed {
+                now().max(started_at),
+                if terminal_failed {
                     RunStatus::Failed
                 } else {
                     RunStatus::Completed
                 },
-                msg(if failed {
+                msg(if terminal_failed {
                     "partial_failure"
                 } else {
                     "completed"
@@ -377,14 +405,23 @@ impl Executor {
         Ok(report)
     }
 }
-fn target_matches(platform: &dyn FsPlatform, step: &PlanStep, expected: &Option<Manifest>) -> bool {
+fn target_matches(
+    platform: &dyn FsPlatform,
+    step: &PlanStep,
+    expected: &Option<Manifest>,
+    control: &mut dyn OperationControl,
+) -> Result<bool, FsErrorKind> {
     let Some(to) = &step.to else {
-        return true;
+        return Ok(true);
     };
     match (platform.inspect(Path::new(to)), expected) {
-        (Err(e), None) => e.kind() == std::io::ErrorKind::NotFound,
-        (Ok(_), Some(m)) => manifest(platform, Path::new(to)).as_ref() == Ok(m),
-        _ => false,
+        (Err(e), None) => Ok(e.kind() == std::io::ErrorKind::NotFound),
+        (Ok(_), Some(m)) => match manifest_with_control(platform, Path::new(to), control) {
+            Ok(actual) => Ok(actual == *m),
+            Err(FsErrorKind::Cancelled) => Err(FsErrorKind::Cancelled),
+            Err(_) => Ok(false),
+        },
+        _ => Ok(false),
     }
 }
 fn snapshot(path: &str, m: &NodeMetadata) -> SourceSnapshot {
@@ -523,25 +560,23 @@ fn replace(
         };
     }
     perform(platform, &staged, source, control)?;
-    let new = platform.take_publish_receipt(&stage).ok_or_else(|| {
-        let mut e = error(FsErrorKind::Verification, false);
-        e.cleanup_failures.push(CleanupFailure {
-            path: stage.clone(),
-            kind: FsErrorKind::Verification,
-        });
-        e
-    })?;
+    let new = platform.take_publish_receipt(&stage);
     let result = (|| {
+        let new = new
+            .as_ref()
+            .ok_or_else(|| error(FsErrorKind::Verification, false))?;
         control
             .checkpoint(Checkpoint::BeforePublish, from, target)
             .map_err(|k| error(k, false))?;
-        if manifest(platform, from).as_ref() != Ok(source) {
-            return Err(error(FsErrorKind::SourceChanged, false));
+        match manifest_with_control(platform, from, control) {
+            Ok(actual) if actual == *source => {}
+            Err(FsErrorKind::Cancelled) => return Err(error(FsErrorKind::Cancelled, false)),
+            _ => return Err(error(FsErrorKind::SourceChanged, false)),
         }
         platform.replace_verified(
             &stage,
             target,
-            &new,
+            new,
             old,
             step.conflict
                 .as_ref()
@@ -551,21 +586,32 @@ fn replace(
             control
                 .checkpoint(Checkpoint::BeforeSourceRemove, from, target)
                 .map_err(|k| error(k, true))?;
-            remove_source(platform, from, target, source, &new, control)
+            remove_source(platform, from, target, source, new, control)
                 .map_err(|k| error(k, true))?;
         }
         Ok(())
     })();
     result.map_err(|mut e: FsError| {
-        // Never remove an unverified replacement or a foreign object left at the staging path.
+        // Unified staging cleanup: never leave owned temp behind even when publish receipt is missing.
         match platform.inspect(&stage) {
             Err(x) if x.kind() == std::io::ErrorKind::NotFound => {}
             Ok(_) => {
-                if let Err(x) = platform.delete_verified(&stage, &new) {
-                    e.cleanup_failures.push(CleanupFailure {
+                let verified_stage = new
+                    .clone()
+                    .or_else(|| manifest_with_control(platform, &stage, &mut NoCancellation).ok());
+                match verified_stage {
+                    Some(manifest) => {
+                        if let Err(x) = platform.delete_verified(&stage, &manifest) {
+                            e.cleanup_failures.push(CleanupFailure {
+                                path: stage,
+                                kind: io_kind(x),
+                            });
+                        }
+                    }
+                    None => e.cleanup_failures.push(CleanupFailure {
                         path: stage,
-                        kind: io_kind(x),
-                    });
+                        kind: FsErrorKind::Verification,
+                    }),
                 }
             }
             Err(x) => e.cleanup_failures.push(CleanupFailure {

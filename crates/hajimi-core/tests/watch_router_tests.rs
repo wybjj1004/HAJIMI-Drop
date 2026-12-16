@@ -262,3 +262,38 @@ fn oversized_dropitignore_file_rules_and_patterns_are_bounded(
     fs::remove_dir_all(&dir)?;
     Ok(())
 }
+
+#[test]
+fn nested_paused_or_non_recursive_child_blocks_fallthrough_to_parent_auto() {
+    let mut parent = folder("parent-auto", r"C:\Inbox", true);
+    parent.mode = MonitorMode::Auto;
+    let mut paused_child = folder("child-paused", r"C:\Inbox\Private", false);
+    paused_child.mode = MonitorMode::Paused;
+    let mut flat_child = folder("child-flat", r"C:\Inbox\Flat", false);
+    flat_child.mode = MonitorMode::Review;
+
+    let router = WatchRouter::new(vec![parent, paused_child, flat_child]);
+
+    // Direct child of Paused folder resolves to Paused (not parent Auto).
+    assert_eq!(
+        router
+            .route(Path::new(r"C:\Inbox\Private\secret.pdf"))
+            .map(|f| (f.id.as_str(), f.mode)),
+        Some(("child-paused", MonitorMode::Paused))
+    );
+    // Deep descendant under non-recursive Paused child MUST NOT fall through to parent Auto.
+    assert!(router
+        .route(Path::new(r"C:\Inbox\Private\sub\deep\secret.pdf"))
+        .is_none());
+    // Deep descendant under non-recursive Review child MUST NOT fall through to parent Auto.
+    assert!(router
+        .route(Path::new(r"C:\Inbox\Flat\nested\doc.txt"))
+        .is_none());
+    // Sibling subtree outside the child boundary still routes to parent Auto.
+    assert_eq!(
+        router
+            .route(Path::new(r"C:\Inbox\Public\sub\ok.txt"))
+            .map(|f| f.id.as_str()),
+        Some("parent-auto")
+    );
+}

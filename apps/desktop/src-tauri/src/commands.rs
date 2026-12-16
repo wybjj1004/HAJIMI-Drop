@@ -5,9 +5,7 @@ use hajimi_core::{
     fs_ops::{FsPlatform, NoCancellation, NodeKind},
     ledger::ActionStatus,
     ledger::Ledger,
-    planner::{
-        ExecutionPlan, NamespaceEntry, PlanInput, PlanSource, Planner, SourceSnapshot, StepStatus,
-    },
+    planner::{ExecutionPlan, PlanInput, PlanSource, Planner, SourceSnapshot, StepStatus},
     watcher::{
         normalize_components, scheduler::observe_source, ScheduleContext, SchedulerError,
         SchedulerEvent, WatchConfig, WatchEngine, WatchFolder, WatchRouter, WatchScheduler,
@@ -609,27 +607,19 @@ impl Host {
             sources,
             existing: vec![],
         };
-        let discovered = Planner::discover_targets(&input).map_err(io::Error::other)?;
-        for path in discovered
+        let fs = WindowsFs::new();
+        let discovered =
+            hajimi_core::discover_targets_fixed_point(&mut input, &fs).map_err(io::Error::other)?;
+        if discovered
             .chains
             .iter()
             .flat_map(|chain| chain.steps.iter().filter_map(|step| step.to.as_deref()))
+            .chain(input.existing.iter().map(|entry| entry.path.as_str()))
+            .any(|path| self.config.scheduler.is_protected(Path::new(path)))
         {
-            if self.config.scheduler.is_protected(Path::new(path)) {
-                return Err(invalid());
-            }
-            if let Ok(node) = WindowsFs::new().inspect(Path::new(path)) {
-                input.existing.push(NamespaceEntry {
-                    path: path.to_owned(),
-                    is_dir: node.kind == NodeKind::Directory,
-                });
-            }
+            return Err(invalid());
         }
-        input.existing.sort_by(|a, b| a.path.cmp(&b.path));
-        input
-            .existing
-            .dedup_by(|a, b| a.path.eq_ignore_ascii_case(&b.path));
-        Planner::build_verified(&input, &WindowsFs::new()).map_err(io::Error::other)
+        Planner::build_verified(&input, &fs).map_err(io::Error::other)
     }
     // One result per input, even when paths cannot enter the core String model.
     fn apply(&mut self, id: &str, inputs: &[PathBuf], notes: &mut Notices) -> Vec<Outcome> {

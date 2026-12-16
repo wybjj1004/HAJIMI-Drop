@@ -605,3 +605,104 @@ fn valid_jpeg_over_16mib_extracts_exif_from_streaming_app1_header() -> TestResul
     );
     Ok(())
 }
+
+#[test]
+fn lazy_file_context_with_platform_routes_reads_through_fs_platform() -> TestResult {
+    use hajimi_core::fs_ops::{BoundFile, Entry, FsPlatform, Manifest, NodeKind, NodeMetadata};
+    use std::cell::Cell;
+    use std::io;
+    use std::path::{Path, PathBuf};
+    use std::time::SystemTime;
+
+    struct CountingFs {
+        inspect_calls: Cell<usize>,
+        open_calls: Cell<usize>,
+        reject_open: bool,
+    }
+    impl FsPlatform for CountingFs {
+        fn inspect(&self, path: &Path) -> io::Result<NodeMetadata> {
+            self.inspect_calls.set(self.inspect_calls.get() + 1);
+            let meta = fs::symlink_metadata(path)?;
+            Ok(NodeMetadata {
+                identity: path.to_string_lossy().as_bytes().to_vec(),
+                kind: if meta.is_file() {
+                    NodeKind::File
+                } else {
+                    NodeKind::Unsupported
+                },
+                size: meta.len(),
+                modified: meta.modified()?,
+                hidden: None,
+            })
+        }
+        fn children(&self, _: &Path) -> io::Result<Vec<PathBuf>> {
+            Err(io::ErrorKind::Unsupported.into())
+        }
+        fn open_read(&self, path: &Path, _: &NodeMetadata) -> io::Result<BoundFile> {
+            self.open_calls.set(self.open_calls.get() + 1);
+            if self.reject_open {
+                return Err(io::ErrorKind::Unsupported.into());
+            }
+            fs::File::open(path).map(Into::into)
+        }
+        fn create_file(&self, _: &Path) -> io::Result<(BoundFile, NodeMetadata)> {
+            Err(io::ErrorKind::Unsupported.into())
+        }
+        fn create_dir(&self, _: &Path) -> io::Result<NodeMetadata> {
+            Err(io::ErrorKind::Unsupported.into())
+        }
+        fn rename_noreplace(&self, _: &Path, _: &Path, _: &Manifest) -> io::Result<()> {
+            Err(io::ErrorKind::Unsupported.into())
+        }
+        fn remove_file_checked(&self, _: &Path, _: &Entry) -> io::Result<()> {
+            Err(io::ErrorKind::Unsupported.into())
+        }
+        fn remove_source_file_checked(
+            &self,
+            _: &Path,
+            _: &Entry,
+            _: &Path,
+            _: &Entry,
+        ) -> io::Result<()> {
+            Err(io::ErrorKind::Unsupported.into())
+        }
+        fn set_directory_modified(
+            &self,
+            _: &Path,
+            _: &NodeMetadata,
+            _: SystemTime,
+        ) -> io::Result<()> {
+            Err(io::ErrorKind::Unsupported.into())
+        }
+        fn remove_empty_dir_checked(&self, _: &Path, _: &[u8]) -> io::Result<()> {
+            Err(io::ErrorKind::Unsupported.into())
+        }
+    }
+
+    let fixture = Fixture::new(b"hello world")?;
+    let fs_ok = CountingFs {
+        inspect_calls: Cell::new(0),
+        open_calls: Cell::new(0),
+        reject_open: false,
+    };
+    let ctx = LazyFileContext::with_platform(candidate(fixture.path()?), 64, &fs_ok);
+    assert_eq!(ctx.text(), Some("hello world"));
+    assert_eq!(
+        ctx.sha256(),
+        Some("b94d27b9934d3e08a52e52d7da7dabfac484efe37a5380ee9088f7ace2efcde9")
+    );
+    assert_eq!(fs_ok.open_calls.get(), 2);
+    assert!(fs_ok.inspect_calls.get() >= 4);
+
+    // When FsPlatform refuses (e.g. reparse point / cloud placeholder), LazyFileContext returns None without falling back to std::fs.
+    let fs_deny = CountingFs {
+        inspect_calls: Cell::new(0),
+        open_calls: Cell::new(0),
+        reject_open: true,
+    };
+    let ctx_deny = LazyFileContext::with_platform(candidate(fixture.path()?), 64, &fs_deny);
+    assert_eq!(ctx_deny.text(), None);
+    assert_eq!(ctx_deny.sha256(), None);
+    assert_eq!(fs_deny.open_calls.get(), 2);
+    Ok(())
+}

@@ -147,6 +147,15 @@ impl Planner {
         Self::build(input, true)
     }
 
+    /// Iteratively discover occupied destination leaves (including `RenameNew` suffixes
+    /// and multi-step chains) until a fixed point is reached.
+    pub fn discover_targets_fixed_point(
+        input: &mut PlanInput,
+        platform: &dyn crate::fs_ops::FsPlatform,
+    ) -> Result<ExecutionPlan, CoreError> {
+        discover_targets_fixed_point(input, platform)
+    }
+
     /// Capture native content/identity and freeze rule IDs plus the entire preview.
     /// Mutable display fields are not execution authority; Executor compares them to this seal.
     pub fn build_verified(
@@ -156,6 +165,21 @@ impl Planner {
         use crate::fs_ops::{manifest, NodeKind};
         use std::path::Path;
         let mut plan = Self::build(input, true)?;
+        let source_sha256: std::collections::BTreeMap<String, &str> = input
+            .sources
+            .iter()
+            .filter_map(|s| {
+                s.content
+                    .sha256
+                    .as_deref()
+                    .map(|hash| (identity(&s.snapshot.path), hash))
+            })
+            .collect();
+        let existing_map: std::collections::BTreeMap<String, bool> = input
+            .existing
+            .iter()
+            .map(|entry| (identity(&entry.path), entry.is_dir))
+            .collect();
         let mut sources = Vec::new();
         let mut targets = Vec::new();
         let mut ancestors = Vec::new();
@@ -173,6 +197,18 @@ impl Planner {
                 || (root.kind == NodeKind::Directory) != chain.source.is_dir
             {
                 return Err(problem("source_snapshot_changed").into());
+            }
+            if let Some(expected_hex) = source_sha256.get(&identity(&chain.source.path)) {
+                let actual_matches =
+                    source.entries[Path::new("")]
+                        .sha256
+                        .as_ref()
+                        .is_some_and(|bytes| {
+                            format_sha256_hex(bytes).eq_ignore_ascii_case(expected_hex)
+                        });
+                if !actual_matches {
+                    return Err(problem("source_snapshot_changed").into());
+                }
             }
             let mut observed = Vec::new();
             for step in &chain.steps {
@@ -201,15 +237,42 @@ impl Planner {
                     None
                 };
                 // The supplied namespace must agree with native observations; never silently replan.
-                if let Some(conflict) = &step.conflict {
-                    if !conflict.within_plan
-                        && conflict.policy != ConflictPolicy::RenameNew
-                        && target.is_none()
-                    {
-                        return Err(problem("namespace_changed").into());
+                if let Some(to) = &step.to {
+                    let expected_existing = existing_map.get(&identity(to));
+                    match (&step.conflict, &step.status) {
+                        (Some(conflict), StepStatus::Planned)
+                            if conflict.policy == ConflictPolicy::RenameNew =>
+                        {
+                            if target.is_some() {
+                                return Err(problem("namespace_changed").into());
+                            }
+                        }
+                        (Some(conflict), _) => {
+                            if conflict.within_plan {
+                                if target.is_some() != expected_existing.is_some() {
+                                    return Err(problem("namespace_changed").into());
+                                }
+                            } else if conflict.policy != ConflictPolicy::RenameNew
+                                && target.is_none()
+                            {
+                                return Err(problem("namespace_changed").into());
+                            }
+                        }
+                        (None, _) => {
+                            if target.is_some() {
+                                return Err(problem("namespace_changed").into());
+                            }
+                        }
                     }
-                } else if target.is_some() {
-                    return Err(problem("namespace_changed").into());
+                    if let (Some(target_manifest), Some(&expected_is_dir)) =
+                        (&target, expected_existing)
+                    {
+                        let actual_is_dir = target_manifest.entries[Path::new("")].metadata.kind
+                            == NodeKind::Directory;
+                        if actual_is_dir != expected_is_dir {
+                            return Err(problem("namespace_changed").into());
+                        }
+                    }
                 }
                 observed.push(target);
             }
@@ -629,10 +692,15 @@ fn plan_action(
     if protected.iter().any(|p| related(p, &key)) {
         return Err(problem("protected_source"));
     }
+    let produces_dir = match action {
+        ActionSpec::Extract { .. } => true,
+        ActionSpec::Compress { .. } => false,
+        _ => source.snapshot.is_dir,
+    };
     for (path, occupied) in namespace.iter() {
         if path != &key
             && related(path, &key)
-            && !(key.starts_with(&format!("{path}/")) && occupied.is_dir)
+            && !(key.starts_with(&format!("{path}/")) && occupied.is_dir && !occupied.planned)
         {
             return Err(problem("namespace_ancestor_conflict"));
         }
@@ -642,9 +710,6 @@ fn plan_action(
             policy,
             within_plan: occupied.planned,
         });
-        if occupied.is_dir {
-            return Err(problem("target_is_directory"));
-        }
         match policy {
             ConflictPolicy::Skip => {
                 step.status = StepStatus::Skipped;
@@ -654,17 +719,23 @@ fn plan_action(
                 let (parent, name) = target
                     .rsplit_once('/')
                     .ok_or_else(|| problem("target_path"))?;
-                let split = name.rsplit_once('.').filter(|(stem, _)| !stem.is_empty());
-                let (stem, extension) = split.map_or((name, String::new()), |(stem, ext)| {
-                    (stem, format!(".{ext}"))
-                });
+                let (stem, extension) = if produces_dir {
+                    (name, String::new())
+                } else {
+                    let split = name.rsplit_once('.').filter(|(stem, _)| !stem.is_empty());
+                    split.map_or((name, String::new()), |(stem, ext)| {
+                        (stem, format!(".{ext}"))
+                    })
+                };
                 let mut replacement = None;
                 for number in 1..=16384 {
                     let candidate = format!("{parent}/{stem} ({number}){extension}");
                     let candidate_key = identity(&candidate);
                     if !namespace.keys().any(|p| {
                         related(p, &candidate_key)
-                            && !(candidate_key.starts_with(&format!("{p}/")) && namespace[p].is_dir)
+                            && !(candidate_key.starts_with(&format!("{p}/"))
+                                && namespace[p].is_dir
+                                && !namespace[p].planned)
                     }) && !protected.iter().any(|p| related(p, &candidate_key))
                     {
                         replacement = Some(candidate);
@@ -679,6 +750,9 @@ fn plan_action(
                 if occupied.planned || occupied.source {
                     return Err(problem("planned_target_protected"));
                 }
+                if occupied.is_dir {
+                    return Err(problem("target_is_directory"));
+                }
             }
         }
     }
@@ -689,7 +763,7 @@ fn plan_action(
     namespace.insert(
         identity(&target),
         Occupant {
-            is_dir: false,
+            is_dir: produces_dir,
             planned: true,
             source: false,
         },
@@ -707,6 +781,72 @@ fn plan_action(
     } else {
         Ok(Effect::Unchanged)
     }
+}
+
+/// Iteratively discover occupied destination leaves (including `RenameNew` suffixes
+/// and multi-step chains) until a fixed point is reached. Populates `input.existing`
+/// with every newly discovered occupied path without introducing duplicates.
+pub fn discover_targets_fixed_point(
+    input: &mut PlanInput,
+    platform: &dyn crate::fs_ops::FsPlatform,
+) -> Result<ExecutionPlan, CoreError> {
+    use crate::fs_ops::NodeKind;
+    use std::collections::HashSet;
+    use std::io;
+    use std::path::Path;
+
+    let mut seen: HashSet<String> = input
+        .existing
+        .iter()
+        .map(|entry| identity(&entry.path))
+        .chain(input.sources.iter().map(|s| identity(&s.snapshot.path)))
+        .collect();
+    let mut probed: HashSet<String> = seen.clone();
+    loop {
+        let preview = Planner::discover_targets(input)?;
+        let mut changed = false;
+        for target in preview
+            .chains
+            .iter()
+            .flat_map(|chain| &chain.steps)
+            .filter_map(|step| step.to.as_deref())
+        {
+            let key = identity(target);
+            if !probed.insert(key.clone()) {
+                continue;
+            }
+            match platform.inspect(Path::new(target)) {
+                Ok(node) => {
+                    if seen.insert(key) {
+                        input.existing.push(NamespaceEntry {
+                            path: target.to_owned(),
+                            is_dir: node.kind == NodeKind::Directory,
+                        });
+                        changed = true;
+                    }
+                }
+                Err(e) if e.kind() == io::ErrorKind::NotFound => {}
+                Err(_) => {
+                    return Err(CoreError::from(LocalizedMessage::new(
+                        "watch.namespace_unavailable",
+                    )));
+                }
+            }
+        }
+        if !changed {
+            return Ok(preview);
+        }
+    }
+}
+
+fn format_sha256_hex(bytes: &[u8; 32]) -> String {
+    const HEX: &[u8; 16] = b"0123456789abcdef";
+    let mut out = String::with_capacity(64);
+    for &b in bytes {
+        out.push(HEX[(b >> 4) as usize] as char);
+        out.push(HEX[(b & 0x0f) as usize] as char);
+    }
+    out
 }
 
 // Conservative case-insensitive identity on ALL hosts: may over-report collisions, never authorizes aliases.

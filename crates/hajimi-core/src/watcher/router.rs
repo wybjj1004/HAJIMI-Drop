@@ -66,7 +66,8 @@ impl WatchRouter {
     }
 
     /// Returns the most specific `WatchFolder` that owns `path`, or `None` if
-    /// `path` is outside all watched folders (or is a watch root itself).
+    /// `path` is outside all watched folders (or is a watch root itself, or lies
+    /// below a more-specific non-recursive / `Paused` boundary).
     pub fn route(&self, path: &Path) -> Option<&WatchFolder> {
         let target = normalize_components(path);
         for entry in &self.entries {
@@ -81,8 +82,23 @@ impl WatchRouter {
             if entry.folder.recursive || depth == 1 {
                 return Some(&entry.folder);
             }
+            // A more specific watch folder acts as a hard boundary; do not fall
+            // through to an outer recursive Auto/Review parent folder.
+            return None;
         }
         None
+    }
+
+    /// Returns `true` if `dir` is itself the root of another configured watch folder
+    /// (such as a nested `Paused` child), preventing a parent recursive scan from
+    /// descending across that boundary.
+    pub(crate) fn is_nested_watch_root(&self, dir: &Path, owner_folder_id: &str) -> bool {
+        let target = normalize_components(dir);
+        self.entries.iter().any(|entry| {
+            entry.folder.id != owner_folder_id
+                && !entry.normalized_components.is_empty()
+                && entry.normalized_components == target
+        })
     }
 }
 

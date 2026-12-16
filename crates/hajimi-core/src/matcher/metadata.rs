@@ -3,16 +3,21 @@ use super::{
     basic::{config_error, BasicCondition},
     Candidate,
 };
-use crate::{Condition, CoreError, FilterMode, Rule, TargetKind};
+use crate::{
+    fs_ops::{BoundFile, FsPlatform, NodeKind, NodeMetadata},
+    Condition, CoreError, FilterMode, Rule, TargetKind,
+};
 use sha2::{Digest, Sha256};
 use std::{
     cell::OnceCell,
     collections::HashSet,
     fs::{File, Metadata},
     io::{self, Read, Seek, SeekFrom},
+    path::Path,
 };
 
 const EXIF_LIMIT_BYTES: u64 = 16 * 1024 * 1024;
+const MAX_HASH_BYTES: u64 = 512 * 1024 * 1024;
 const JPEG_APP1_MAX_BYTES: usize = 64 * 1024;
 const JPEG_MAX_MARKERS: usize = 128;
 const JPEG_MAX_HEADER_SCAN_BYTES: u64 = 1024 * 1024;
@@ -45,10 +50,55 @@ pub struct FileObservations {
 pub struct LazyFileContext<'a> {
     candidate: Candidate<'a>,
     observations: Option<&'a FileObservations>,
+    platform: Option<&'a dyn FsPlatform>,
     text_limit_bytes: u64,
     hash: OnceCell<Option<String>>,
     text: OnceCell<Option<String>>,
     exif: OnceCell<Option<exif::Exif>>,
+}
+
+enum OpenedFile {
+    Platform { file: BoundFile, meta: NodeMetadata },
+    Std { file: File, meta: Metadata },
+}
+
+impl OpenedFile {
+    fn len(&self) -> u64 {
+        match self {
+            Self::Platform { meta, .. } => meta.size,
+            Self::Std { meta, .. } => meta.len(),
+        }
+    }
+
+    fn is_unchanged(&self, platform: Option<&dyn FsPlatform>, path: &Path) -> bool {
+        match self {
+            Self::Platform { meta, .. } => platform
+                .and_then(|p| p.inspect(path).ok())
+                .is_some_and(|after| after == *meta),
+            Self::Std { file, meta } => file
+                .metadata()
+                .ok()
+                .is_some_and(|after| unchanged(meta, &after)),
+        }
+    }
+}
+
+impl Read for OpenedFile {
+    fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
+        match self {
+            Self::Platform { file, .. } => file.read(buf),
+            Self::Std { file, .. } => file.read(buf),
+        }
+    }
+}
+
+impl Seek for OpenedFile {
+    fn seek(&mut self, pos: SeekFrom) -> io::Result<u64> {
+        match self {
+            Self::Platform { file, .. } => file.seek(pos),
+            Self::Std { file, .. } => file.seek(pos),
+        }
+    }
 }
 
 impl<'a> LazyFileContext<'a> {
@@ -56,6 +106,7 @@ impl<'a> LazyFileContext<'a> {
         Self {
             candidate,
             observations: None,
+            platform: None,
             text_limit_bytes,
             hash: OnceCell::new(),
             text: OnceCell::new(),
@@ -63,11 +114,49 @@ impl<'a> LazyFileContext<'a> {
         }
     }
 
+    /// Construct a context that routes all file reads through `FsPlatform` (preserving
+    /// reparse-point refusal, no cloud placeholder hydration, and ancestor binding).
+    pub fn with_platform(
+        candidate: Candidate<'a>,
+        text_limit_bytes: u64,
+        platform: &'a dyn FsPlatform,
+    ) -> Self {
+        Self {
+            candidate,
+            observations: None,
+            platform: Some(platform),
+            text_limit_bytes,
+            hash: OnceCell::new(),
+            text: OnceCell::new(),
+            exif: OnceCell::new(),
+        }
+    }
+
+    /// Pre-populate an already-verified single-file SHA-256 hex digest to avoid redundant hashing.
+    pub fn with_prefilled_sha256(self, sha256: Option<String>) -> Self {
+        if let Some(hex) = sha256 {
+            let _ = self.hash.set(Some(hex));
+        }
+        self
+    }
+
     /// No IO, including when an observation is missing. The path is only for matching.
     pub fn from_observations(candidate: Candidate<'a>, observations: &'a FileObservations) -> Self {
         let mut context = Self::new(candidate, 0);
         context.observations = Some(observations);
         context
+    }
+
+    pub(crate) fn cached_sha256(&self) -> Option<&str> {
+        self.hash.get().and_then(|v| v.as_deref())
+    }
+
+    pub(crate) fn cached_text(&self) -> Option<&str> {
+        self.text.get().and_then(|v| v.as_deref())
+    }
+
+    pub(crate) fn has_cached_exif(&self) -> bool {
+        self.exif.get().is_some_and(Option::is_some)
     }
 
     /// Lowercase 64-digit SHA-256, suitable for TemplateContext.hash. Fixed 64 KiB buffer.
@@ -79,8 +168,12 @@ impl<'a> LazyFileContext<'a> {
         }
         self.hash
             .get_or_init(|| {
-                let (mut file, before) = self.open()?;
-                let mut remaining = before.len();
+                let mut file = self.open()?;
+                let total = file.len();
+                if total > MAX_HASH_BYTES {
+                    return None;
+                }
+                let mut remaining = total;
                 let mut digest = Sha256::new();
                 let mut buffer = [0; 64 * 1024];
                 while remaining > 0 {
@@ -90,7 +183,7 @@ impl<'a> LazyFileContext<'a> {
                     remaining -= count as u64;
                 }
                 if file.read(&mut buffer[..1]).ok()? != 0
-                    || !unchanged(&before, &file.metadata().ok()?)
+                    || !file.is_unchanged(self.platform, Path::new(self.candidate.path))
                 {
                     return None;
                 }
@@ -153,34 +246,51 @@ impl<'a> LazyFileContext<'a> {
         }
     }
 
-    fn open(&self) -> Option<(File, Metadata)> {
+    fn open(&self) -> Option<OpenedFile> {
         if self.candidate.is_dir {
             return None;
         }
-        let file = File::open(self.candidate.path).ok()?;
-        let metadata = file.metadata().ok()?;
-        metadata.is_file().then_some((file, metadata))
+        let path = Path::new(self.candidate.path);
+        if let Some(platform) = self.platform {
+            let meta = platform.inspect(path).ok()?;
+            if meta.kind != NodeKind::File {
+                return None;
+            }
+            let file = platform.open_read(path, &meta).ok()?;
+            return Some(OpenedFile::Platform { file, meta });
+        }
+        let link_meta = std::fs::symlink_metadata(path).ok()?;
+        if link_meta.file_type().is_symlink() || !link_meta.is_file() {
+            return None;
+        }
+        let file = File::open(path).ok()?;
+        let meta = file.metadata().ok()?;
+        meta.is_file().then_some(OpenedFile::Std { file, meta })
     }
 
     fn read_bytes(&self, limit: u64) -> Option<Vec<u8>> {
-        let (mut file, before) = self.open()?;
-        if before.len() > limit {
+        let mut file = self.open()?;
+        let expected_len = file.len();
+        if expected_len > limit {
             return None;
         }
         let bytes = read_bounded(&mut file, limit).ok()??;
-        if bytes.len() as u64 != before.len() || !unchanged(&before, &file.metadata().ok()?) {
+        if bytes.len() as u64 != expected_len
+            || !file.is_unchanged(self.platform, Path::new(self.candidate.path))
+        {
             return None;
         }
         Some(bytes)
     }
 
     fn read_exif_tiff_bytes(&self) -> Option<Vec<u8>> {
-        let (mut file, before) = self.open()?;
+        let mut file = self.open()?;
+        let expected_len = file.len();
         let mut magic2 = [0u8; 2];
         file.read_exact(&mut magic2).ok()?;
         if magic2 == [0xff, 0xd8] {
-            let tiff = extract_jpeg_app1_tiff(&mut file, before.len())?;
-            if !unchanged(&before, &file.metadata().ok()?) {
+            let tiff = extract_jpeg_app1_tiff(&mut file, expected_len)?;
+            if !file.is_unchanged(self.platform, Path::new(self.candidate.path)) {
                 return None;
             }
             return Some(tiff);
@@ -191,21 +301,23 @@ impl<'a> LazyFileContext<'a> {
         if &magic4 != b"II\x2a\0" && &magic4 != b"MM\0\x2a" {
             return None;
         }
-        if before.len() > EXIF_LIMIT_BYTES {
+        if expected_len > EXIF_LIMIT_BYTES {
             return None;
         }
         let rest = read_bounded(&mut file, EXIF_LIMIT_BYTES - 4).ok()??;
         let mut bytes = Vec::with_capacity(4 + rest.len());
         bytes.extend_from_slice(&magic4);
         bytes.extend_from_slice(&rest);
-        if bytes.len() as u64 != before.len() || !unchanged(&before, &file.metadata().ok()?) {
+        if bytes.len() as u64 != expected_len
+            || !file.is_unchanged(self.platform, Path::new(self.candidate.path))
+        {
             return None;
         }
         Some(bytes)
     }
 }
 
-fn extract_jpeg_app1_tiff(file: &mut File, file_len: u64) -> Option<Vec<u8>> {
+fn extract_jpeg_app1_tiff(file: &mut (impl Read + Seek), file_len: u64) -> Option<Vec<u8>> {
     let mut pos = 2u64;
     for _ in 0..JPEG_MAX_MARKERS {
         if pos > JPEG_MAX_HEADER_SCAN_BYTES || pos >= file_len {

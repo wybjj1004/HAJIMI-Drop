@@ -110,6 +110,7 @@ impl FsPlatform for Fixture {
             kind,
             size: m.len(),
             modified: m.modified()?,
+            hidden: None,
         })
     }
     fn children(&self, path: &Path) -> io::Result<Vec<PathBuf>> {
@@ -1335,6 +1336,7 @@ fn preview_extract_and_extract_share_512mib_archive_limit() {
                 kind,
                 size: if kind == NodeKind::File { self.size } else { 0 },
                 modified: UNIX_EPOCH,
+                hidden: None,
             })
         }
         fn children(&self, _: &Path) -> io::Result<Vec<PathBuf>> {
