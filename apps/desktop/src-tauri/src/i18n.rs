@@ -6,7 +6,10 @@ use std::{
     fs,
     io::{self, Read, Write},
     path::Path,
-    sync::{LazyLock, Mutex},
+    sync::{
+        atomic::{AtomicU64, Ordering},
+        LazyLock, Mutex,
+    },
 };
 use tauri::{Runtime, State, WebviewWindow};
 
@@ -14,6 +17,7 @@ const MAX_PACK: u64 = 1024 * 1024;
 const PREFERENCE: &str = "language.txt";
 const UNAVAILABLE: &str = "settings.unavailable";
 const SAVE_FAILED: &str = "settings.save_failed";
+static SAVE_SEQ: AtomicU64 = AtomicU64::new(1);
 
 #[derive(Clone, Deserialize, Serialize)]
 pub struct Meta {
@@ -225,9 +229,11 @@ fn save(paths: &DataPaths, code: &str) -> io::Result<()> {
     {
         return Err(io::ErrorKind::InvalidInput.into());
     }
-    let tmp = paths
-        .root
-        .join(format!(".language-{}.tmp", std::process::id()));
+    let tmp = paths.root.join(format!(
+        ".language-{}-{}.tmp",
+        std::process::id(),
+        SAVE_SEQ.fetch_add(1, Ordering::Relaxed)
+    ));
     let mut file = fs::File::create_new(&tmp)?;
     let result = file.write_all(code.as_bytes());
     drop(file);
@@ -249,19 +255,24 @@ pub(crate) fn saved_code(paths: &DataPaths) -> Option<String> {
 }
 
 #[cfg(windows)]
-pub(crate) fn apply_restored_code(
-    paths: &DataPaths,
-    language: Option<&Language>,
-    code: &str,
-) -> Option<String> {
-    let resolved = resolve(paths, code.trim())?;
-    save(paths, &resolved.meta.code).ok()?;
+pub(crate) fn resolve_restored_code(paths: &DataPaths, code: &str) -> Option<String> {
+    resolve(paths, code.trim()).map(|locale| locale.meta.code)
+}
+
+#[cfg(windows)]
+pub(crate) fn save_restored_code(paths: &DataPaths, code: &str) -> io::Result<()> {
+    save(paths, code)
+}
+
+#[cfg(windows)]
+pub(crate) fn sync_language_state(paths: &DataPaths, language: Option<&Language>, code: &str) {
     if let Some(state) = language {
-        if let Ok(mut current) = state.0.lock() {
-            *current = resolved.clone();
+        if let Some(resolved) = resolve(paths, code.trim()) {
+            if let Ok(mut current) = state.0.lock() {
+                *current = resolved;
+            }
         }
     }
-    Some(resolved.meta.code)
 }
 
 #[tauri::command(async)]
@@ -286,14 +297,21 @@ pub fn load_locale<R: Runtime>(
         Some(code) => resolve(&paths, code).ok_or(UNAVAILABLE)?,
         None => preferred(&paths),
     };
-    let mut current = language.0.lock().map_err(|_| UNAVAILABLE)?;
-    window.set_title(&next.title()).map_err(|_| UNAVAILABLE)?;
     if code.is_some() && save(&paths, &next.meta.code).is_err() {
-        let _ = window.set_title(&current.title());
         return Err(SAVE_FAILED);
     }
-    *current = next.clone();
-    drop(current);
+    let next_title = next.title();
+    let prev = {
+        let mut current = language.0.lock().map_err(|_| UNAVAILABLE)?;
+        std::mem::replace(&mut *current, next.clone())
+    };
+    // Never hold `language.0` across `window.set_title(...)` (synchronous Win32 main-thread hop).
+    if window.set_title(&next_title).is_err() {
+        if let Ok(mut current) = language.0.lock() {
+            *current = prev;
+        }
+        return Err(UNAVAILABLE);
+    }
     #[cfg(windows)]
     let _ = window.run_on_main_thread(crate::tray::refresh_tooltip);
     Ok(next)

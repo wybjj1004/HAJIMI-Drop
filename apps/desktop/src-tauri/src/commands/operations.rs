@@ -127,6 +127,7 @@ impl Host {
             catalog,
             Some(text.clone()),
             edit.map(|(w, t, _)| (w, t)),
+            edit.is_none(),
         )
         .map_err(config_error)?;
         if let Some((folder, content, before)) = edit {

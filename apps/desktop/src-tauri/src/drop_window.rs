@@ -1,12 +1,15 @@
 //! Thin Win32 target window. The window procedure only collects native paths and
 //! posts them to the host worker; planning and filesystem work stay outside Win32.
 #![allow(unsafe_code)]
-use crate::{lifecycle::DesktopHost, paths::DataPaths};
+use crate::{
+    lifecycle::DesktopHost,
+    paths::{is_unsafe_local_path, DataPaths},
+};
 use hajimi_platform::windows_image::{decode_image_bgra, DecodedImage};
 use serde::{Deserialize, Serialize};
 use std::{
     cell::RefCell,
-    collections::BTreeMap,
+    collections::{BTreeMap, HashSet},
     ffi::OsString,
     fs::{self, OpenOptions},
     io::{self, Write},
@@ -14,9 +17,9 @@ use std::{
     path::{Path, PathBuf},
     ptr::{null, null_mut},
     sync::{
-        atomic::Ordering,
+        atomic::{AtomicBool, AtomicU64, Ordering},
         mpsc::{self, Sender},
-        Mutex,
+        Arc, Mutex,
     },
     thread,
 };
@@ -36,7 +39,7 @@ use windows_sys::{
                 SetProcessDpiAwarenessContext, DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2,
                 DPI_AWARENESS_PER_MONITOR_AWARE,
             },
-            Input::KeyboardAndMouse::{GetKeyState, VK_CONTROL, VK_SHIFT},
+            Input::KeyboardAndMouse::{GetAsyncKeyState, VK_CONTROL, VK_SHIFT},
             Shell::*,
             WindowsAndMessaging::*,
         },
@@ -48,7 +51,10 @@ const HOVER_POLL_MS: u32 = 120;
 const EDGE_SNAP_THRESHOLD_LOGICAL: i32 = 12;
 const EDGE_PEEK_LOGICAL: i32 = 10;
 const MAX_CACHED_ICON_DIM: u32 = 256;
+const MAX_PROFILE_IMAGES: usize = 256;
 static SETTINGS_LOCK: Mutex<()> = Mutex::new(());
+static SETTINGS_TMP_SEQ: AtomicU64 = AtomicU64::new(0);
+static SHUTTING_DOWN: AtomicBool = AtomicBool::new(false);
 
 #[derive(Debug, Default, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -205,8 +211,43 @@ pub struct WorkRect {
     pub bottom: i32,
 }
 
+/// Pure helper: check the high bit of Win32 `GetAsyncKeyState` to test real-time key state
+/// (independent of thread message queue state, preventing stale `GetKeyState` reads during OLE drops).
+pub const fn is_async_key_pressed(state: i16) -> bool {
+    ((state as u16) & 0x8000) != 0
+}
+
+/// Pure helper: remove `profile_images` entries whose profile IDs no longer exist in the catalog.
+pub fn prune_stale_profile_images(
+    settings: &mut FloatingSettings,
+    valid_profile_ids: &HashSet<String>,
+) {
+    settings
+        .profile_images
+        .retain(|id, _| valid_profile_ids.contains(id));
+}
+
+/// Pure helper: clamp a square floating target window to a monitor work-area rectangle without overflow.
+pub fn clamp_pos_to_work_rect(x: i32, y: i32, size: i32, work: WorkRect) -> (i32, i32) {
+    let size = i64::from(size.max(1));
+    let left = i64::from(work.left);
+    let top = i64::from(work.top);
+    let right = i64::from(work.right);
+    let bottom = i64::from(work.bottom);
+    let max_x = (right - size).max(left);
+    let max_y = (bottom - size).max(top);
+    let cx = i64::from(x)
+        .clamp(left, max_x)
+        .clamp(i64::from(i32::MIN), i64::from(i32::MAX)) as i32;
+    let cy = i64::from(y)
+        .clamp(top, max_y)
+        .clamp(i64::from(i32::MIN), i64::from(i32::MAX)) as i32;
+    (cx, cy)
+}
+
 /// Pure helper: detect whether a square window at `(x, y)` with `size` sits within `threshold`
 /// pixels of a monitor work-area edge, picking the closest edge near corners.
+/// Uses 64-bit saturating math so extreme multi-monitor negative coordinates never overflow.
 pub fn detect_snap_edge(
     x: i32,
     y: i32,
@@ -214,38 +255,26 @@ pub fn detect_snap_edge(
     work: WorkRect,
     threshold: i32,
 ) -> Option<SnapEdge> {
+    let x = i64::from(x);
+    let y = i64::from(y);
+    let size = i64::from(size.max(0));
+    let left = i64::from(work.left);
+    let top = i64::from(work.top);
+    let right = i64::from(work.right);
+    let bottom = i64::from(work.bottom);
+    let threshold = i64::from(threshold.max(0));
+    let x_end = x.saturating_add(size);
+    let y_end = y.saturating_add(size);
     let candidates = [
-        (
-            SnapEdge::Left,
-            if x <= work.left {
-                0
-            } else {
-                (x - work.left).abs()
-            },
-        ),
+        (SnapEdge::Left, if x <= left { 0 } else { x - left }),
         (
             SnapEdge::Right,
-            if x + size >= work.right {
-                0
-            } else {
-                (work.right - (x + size)).abs()
-            },
+            if x_end >= right { 0 } else { right - x_end },
         ),
-        (
-            SnapEdge::Top,
-            if y <= work.top {
-                0
-            } else {
-                (y - work.top).abs()
-            },
-        ),
+        (SnapEdge::Top, if y <= top { 0 } else { y - top }),
         (
             SnapEdge::Bottom,
-            if y + size >= work.bottom {
-                0
-            } else {
-                (work.bottom - (y + size)).abs()
-            },
+            if y_end >= bottom { 0 } else { bottom - y_end },
         ),
     ];
     candidates
@@ -257,10 +286,14 @@ pub fn detect_snap_edge(
 
 /// Pure helper: compute expanded position flush with the snapped work-area edge.
 pub fn expanded_edge_pos(x: i32, y: i32, size: i32, work: WorkRect, edge: SnapEdge) -> (i32, i32) {
-    let max_x = (work.right - size).max(work.left);
-    let max_y = (work.bottom - size).max(work.top);
-    let cx = x.clamp(work.left, max_x);
-    let cy = y.clamp(work.top, max_y);
+    let (cx, cy) = clamp_pos_to_work_rect(x, y, size, work);
+    let size64 = i64::from(size.max(0));
+    let max_x = (i64::from(work.right) - size64)
+        .max(i64::from(work.left))
+        .clamp(i64::from(i32::MIN), i64::from(i32::MAX)) as i32;
+    let max_y = (i64::from(work.bottom) - size64)
+        .max(i64::from(work.top))
+        .clamp(i64::from(i32::MIN), i64::from(i32::MAX)) as i32;
     match edge {
         SnapEdge::Left => (work.left, cy),
         SnapEdge::Right => (max_x, cy),
@@ -278,18 +311,42 @@ pub fn collapsed_edge_rect(
     edge: SnapEdge,
     peek: i32,
 ) -> (i32, i32, i32, i32) {
+    let size = size.max(1);
     let peek = peek.clamp(4, size.max(4));
     let (ex, ey) = expanded_edge_pos(expanded_x, expanded_y, size, work, edge);
     match edge {
         SnapEdge::Left => (work.left, ey, peek, size),
-        SnapEdge::Right => (work.right - peek, ey, peek, size),
+        SnapEdge::Right => (work.right.saturating_sub(peek), ey, peek, size),
         SnapEdge::Top => (ex, work.top, size, peek),
-        SnapEdge::Bottom => (ex, work.bottom - peek, size, peek),
+        SnapEdge::Bottom => (ex, work.bottom.saturating_sub(peek), size, peek),
     }
 }
 
-fn collapsed_opacity(opacity: u8) -> u8 {
-    ((u16::from(opacity) * 55) / 100).clamp(20, 100) as u8
+const fn collapsed_opacity(opacity: u8) -> u8 {
+    let scaled = (opacity as u16 * 55) / 100;
+    if scaled < 20 {
+        20
+    } else if scaled > 100 {
+        100
+    } else {
+        scaled as u8
+    }
+}
+
+/// Pure helper: resolve the effective layered opacity for expanded vs edge-collapsed states.
+pub const fn effective_floating_opacity(opacity: u8, collapsed: bool) -> u8 {
+    let clamped = if opacity < 20 {
+        20
+    } else if opacity > 100 {
+        100
+    } else {
+        opacity
+    };
+    if collapsed {
+        collapsed_opacity(clamped)
+    } else {
+        clamped
+    }
 }
 
 pub fn load_settings(path: &Path) -> io::Result<FloatingSettings> {
@@ -298,6 +355,12 @@ pub fn load_settings(path: &Path) -> io::Result<FloatingSettings> {
             let mut settings: FloatingSettings = serde_json::from_slice(&bytes)
                 .map_err(|_| io::Error::from(io::ErrorKind::InvalidData))?;
             settings.clamp();
+            if settings.image.as_deref().is_some_and(is_unsafe_local_path) {
+                settings.image = None;
+            }
+            settings
+                .profile_images
+                .retain(|_, path| !is_unsafe_local_path(path));
             Ok(settings)
         }
         Err(err) if err.kind() == io::ErrorKind::NotFound => Ok(FloatingSettings::default()),
@@ -325,7 +388,8 @@ fn save_settings_unlocked(path: &Path, settings: &FloatingSettings) -> io::Resul
     let mut value = settings.clone();
     value.clamp();
     let bytes = serde_json::to_vec(&value).map_err(io::Error::other)?;
-    let temp = path.with_extension(format!("{}.tmp", std::process::id()));
+    let seq = SETTINGS_TMP_SEQ.fetch_add(1, Ordering::Relaxed);
+    let temp = path.with_extension(format!("{}-{seq}.tmp", std::process::id()));
     let mut file = OpenOptions::new()
         .write(true)
         .create_new(true)
@@ -388,8 +452,10 @@ struct Target {
     active_profile_id: Option<String>,
     active_profile_name: Option<String>,
     loaded_image_path: Option<PathBuf>,
-    custom_image: Option<DecodedImage>,
+    custom_image: Option<Arc<DecodedImage>>,
     hovered: bool,
+    dragging: bool,
+    menu_open: bool,
     snapped_edge: Option<SnapEdge>,
     edge_collapsed: bool,
     drop_worker: Option<thread::JoinHandle<()>>,
@@ -397,22 +463,25 @@ struct Target {
 pub struct FloatingTarget;
 impl FloatingTarget {
     pub fn visible() -> bool {
-        WINDOW.with_borrow(|w| {
-            w.as_ref()
-                .is_some_and(|t| unsafe { IsWindowVisible(t.hwnd) != 0 })
-        })
+        let hwnd = WINDOW.with_borrow(|w| w.as_ref().map(|t| t.hwnd));
+        hwnd.is_some_and(|hwnd| !hwnd.is_null() && unsafe { IsWindowVisible(hwnd) != 0 })
     }
     pub fn toggle() -> io::Result<()> {
-        let (hwnd, visible, needs_expand) = WINDOW.with_borrow_mut(|w| {
+        let hwnd = WINDOW
+            .with_borrow(|w| w.as_ref().map(|t| t.hwnd))
+            .ok_or_else(|| io::Error::from(io::ErrorKind::NotConnected))?;
+        // Query Win32 visibility strictly outside any WINDOW RefCell borrow.
+        let visible = unsafe { IsWindowVisible(hwnd) != 0 };
+        let needs_expand = WINDOW.with_borrow_mut(|w| {
             let target = w
                 .as_mut()
                 .ok_or_else(|| io::Error::from(io::ErrorKind::NotConnected))?;
-            let visible = unsafe { IsWindowVisible(target.hwnd) != 0 };
             let needs_expand = visible && target.edge_collapsed;
             if visible {
                 target.hovered = false;
+                target.dragging = false;
             }
-            Ok::<_, io::Error>((target.hwnd, visible, needs_expand))
+            Ok::<_, io::Error>(needs_expand)
         })?;
         // Release WINDOW borrow before ShowWindow because WM_SHOWWINDOW runs synchronously.
         unsafe {
@@ -462,10 +531,10 @@ fn apply_active_profile_on_window_thread(active_id: Option<String>, active_name:
         }
         target.active_profile_id = active_id;
         target.active_profile_name = active_name;
-        reload_effective_image_in_target(target, false);
         Some(target.hwnd)
     });
     if let Some(hwnd) = hwnd {
+        reload_effective_image_on_window_thread(false);
         // SAFETY: called on the floating target owner thread with a live HWND.
         unsafe {
             InvalidateRect(hwnd, null(), 0);
@@ -499,29 +568,55 @@ pub fn reload_saved_settings<R: tauri::Runtime>(app: &tauri::AppHandle<R>) {
     });
 }
 
-fn reload_effective_image_in_target(target: &mut Target, force: bool) {
-    let desired = resolve_effective_image(&target.settings, target.active_profile_id.as_deref())
-        .map(Path::to_path_buf);
-    if !force
-        && desired == target.loaded_image_path
-        && (desired.is_none() || target.custom_image.is_some())
-    {
+fn reload_effective_image_on_window_thread(force: bool) {
+    let plan = WINDOW.with_borrow(|slot| {
+        let target = slot.as_ref()?;
+        let desired =
+            resolve_effective_image(&target.settings, target.active_profile_id.as_deref())
+                .map(Path::to_path_buf);
+        if !force
+            && desired == target.loaded_image_path
+            && (desired.is_none() || target.custom_image.is_some())
+        {
+            return None;
+        }
+        Some((
+            target.settings.clone(),
+            target.active_profile_id.clone(),
+            desired,
+        ))
+    });
+    let Some((settings, active_profile_id, desired)) = plan else {
         return;
-    }
-    let (loaded_path, decoded) =
-        load_effective_image(&target.settings, target.active_profile_id.as_deref());
-    target.loaded_image_path = loaded_path;
-    target.custom_image = decoded;
+    };
+    // Decode image via WIC strictly outside any WINDOW RefCell borrow (COM STA can pump messages).
+    let (loaded_path, decoded) = load_effective_image(&settings, active_profile_id.as_deref());
+    WINDOW.with_borrow_mut(|slot| {
+        if let Some(target) = slot {
+            let still_desired =
+                resolve_effective_image(&target.settings, target.active_profile_id.as_deref())
+                    .map(Path::to_path_buf);
+            if still_desired == desired {
+                target.loaded_image_path = loaded_path;
+                target.custom_image = decoded.map(Arc::new);
+            }
+        }
+    });
 }
 
 fn apply_live_settings_on_window_thread(mut value: FloatingSettings, force_image_reload: bool) {
     value.clamp();
+    if value.image.as_deref().is_some_and(is_unsafe_local_path) {
+        value.image = None;
+    }
+    value
+        .profile_images
+        .retain(|_, path| !is_unsafe_local_path(path));
     let action = WINDOW.with_borrow_mut(|slot| {
         let target = slot.as_mut()?;
         let old_size = target.settings.size;
         value.position = target.settings.position;
         target.settings = value;
-        reload_effective_image_in_target(target, force_image_reload);
         Some((
             target.hwnd,
             old_size != target.settings.size,
@@ -531,6 +626,7 @@ fn apply_live_settings_on_window_thread(mut value: FloatingSettings, force_image
         ))
     });
     if let Some((hwnd, size_changed, size, opacity, collapsed)) = action {
+        reload_effective_image_on_window_thread(force_image_reload);
         // SAFETY: runs on the floating target owner thread with its live HWND.
         unsafe {
             let dpi = GetDpiForWindow(hwnd).max(96);
@@ -550,25 +646,20 @@ fn apply_live_settings_on_window_thread(mut value: FloatingSettings, force_image
             sync_edge_snap_state(hwnd);
             let still_collapsed =
                 WINDOW.with_borrow(|slot| slot.as_ref().is_some_and(|t| t.edge_collapsed));
-            let effective_opacity = if still_collapsed {
-                collapsed_opacity(opacity)
-            } else {
-                opacity
-            };
-            set_opacity(hwnd, effective_opacity);
+            set_opacity(hwnd, effective_floating_opacity(opacity, still_collapsed));
             InvalidateRect(hwnd, null(), 0);
         }
     }
 }
 
-#[tauri::command]
+#[tauri::command(async)]
 pub fn get_floating_settings(
     paths: tauri::State<'_, DataPaths>,
 ) -> Result<FloatingSettings, String> {
     load_settings(&paths.root.join("floating.json")).map_err(|_| "settings.unavailable".into())
 }
 
-#[tauri::command]
+#[tauri::command(async)]
 pub fn preview_floating_settings(
     app: tauri::AppHandle<impl tauri::Runtime>,
     settings: FloatingSettings,
@@ -579,7 +670,7 @@ pub fn preview_floating_settings(
     .map_err(|_| "settings.save_failed".to_owned())
 }
 
-#[tauri::command]
+#[tauri::command(async)]
 pub fn set_floating_settings(
     app: tauri::AppHandle<impl tauri::Runtime>,
     settings: FloatingSettings,
@@ -587,8 +678,22 @@ pub fn set_floating_settings(
 ) -> Result<(), String> {
     let mut value = settings;
     value.clamp();
-    if value.image.as_ref().is_some_and(|path| !valid_image(path))
-        || value.profile_images.values().any(|path| !valid_image(path))
+    // Auto-prune stale per-profile image entries belonging to deleted profiles before validation.
+    if let Some(valid_ids) = app
+        .try_state::<DesktopHost>()
+        .and_then(|host| host.profile_ids_snapshot())
+    {
+        prune_stale_profile_images(&mut value, &valid_ids);
+    }
+    if value.profile_images.len() > MAX_PROFILE_IMAGES
+        || value
+            .image
+            .as_ref()
+            .is_some_and(|path| is_unsafe_local_path(path) || !valid_image(path))
+        || value
+            .profile_images
+            .values()
+            .any(|path| is_unsafe_local_path(path) || !valid_image(path))
     {
         return Err("drop.image_unavailable".into());
     }
@@ -632,6 +737,9 @@ fn downsample_if_needed(image: DecodedImage) -> DecodedImage {
 }
 
 fn load_custom_image(path: &Path) -> Option<DecodedImage> {
+    if is_unsafe_local_path(path) {
+        return None;
+    }
     decode_image_bgra(path).ok().map(downsample_if_needed)
 }
 
@@ -653,10 +761,11 @@ fn load_effective_image(
 }
 
 fn valid_image(path: &Path) -> bool {
-    decode_image_bgra(path).is_ok()
+    !is_unsafe_local_path(path) && decode_image_bgra(path).is_ok()
 }
 
 pub fn install(app: &AppHandle) -> io::Result<()> {
+    SHUTTING_DOWN.store(false, Ordering::Release);
     let paths = app.state::<DataPaths>();
     let settings_file = paths.root.join("floating.json");
     let settings = load_settings(&settings_file)?;
@@ -749,6 +858,8 @@ pub fn install(app: &AppHandle) -> io::Result<()> {
                 loaded_image_path: None,
                 custom_image: None,
                 hovered: false,
+                dragging: false,
+                menu_open: false,
                 snapped_edge: None,
                 edge_collapsed: false,
                 drop_worker: Some(worker),
@@ -775,9 +886,9 @@ pub fn install(app: &AppHandle) -> io::Result<()> {
         WINDOW.with_borrow_mut(|slot| {
             if let Some(target) = slot {
                 target.hwnd = hwnd;
-                reload_effective_image_in_target(target, true);
             }
         });
+        reload_effective_image_on_window_thread(true);
         DragAcceptFiles(hwnd, 1);
         let (opacity, floating_size, position) = WINDOW.with_borrow(|w| {
             w.as_ref().map_or((88, FloatingSize::default(), None), |t| {
@@ -786,18 +897,21 @@ pub fn install(app: &AppHandle) -> io::Result<()> {
         });
         let dpi = GetDpiForWindow(hwnd).max(96);
         let size = physical_size(floating_size.logical_px(), dpi);
-        let (x, y) = position.unwrap_or_else(|| {
-            (
-                GetSystemMetrics(SM_CXSCREEN) - size - 32,
-                GetSystemMetrics(SM_CYSCREEN) - size - 64,
-            )
-        });
-        WINDOW.with_borrow_mut(|slot| {
-            if let Some(target) = slot {
-                if target.settings.position.is_none() {
-                    target.settings.position = Some((x, y));
-                }
+        let (raw_x, raw_y) = position.unwrap_or_else(|| {
+            if let Some(work) = monitor_work_rect_for_point(0, 0) {
+                (
+                    work.right.saturating_sub(size).saturating_sub(32),
+                    work.bottom.saturating_sub(size).saturating_sub(64),
+                )
+            } else {
+                (
+                    GetSystemMetrics(SM_CXSCREEN) - size - 32,
+                    GetSystemMetrics(SM_CYSCREEN) - size - 64,
+                )
             }
+        });
+        let (x, y) = monitor_work_rect_for_point(raw_x, raw_y).map_or((raw_x, raw_y), |work| {
+            clamp_pos_to_work_rect(raw_x, raw_y, size, work)
         });
         SetWindowPos(
             hwnd,
@@ -808,9 +922,29 @@ pub fn install(app: &AppHandle) -> io::Result<()> {
             size,
             SWP_NOACTIVATE | SWP_NOZORDER,
         );
-        if !set_opacity(hwnd, opacity)
-            || !set_body_region(hwnd, floating_size, GetDpiForWindow(hwnd))
-        {
+        // Re-query DPI & work area on the destination monitor for mixed-DPI multi-monitor setups.
+        let final_dpi = GetDpiForWindow(hwnd).max(96);
+        let final_size = physical_size(floating_size.logical_px(), final_dpi);
+        let (final_x, final_y) = monitor_work_rect(hwnd).map_or((x, y), |work| {
+            clamp_pos_to_work_rect(x, y, final_size, work)
+        });
+        if (final_x, final_y) != (x, y) || final_size != size {
+            SetWindowPos(
+                hwnd,
+                HWND_TOPMOST,
+                final_x,
+                final_y,
+                final_size,
+                final_size,
+                SWP_NOACTIVATE | SWP_NOZORDER,
+            );
+        }
+        WINDOW.with_borrow_mut(|slot| {
+            if let Some(target) = slot {
+                target.settings.position = Some((final_x, final_y));
+            }
+        });
+        if !set_opacity(hwnd, opacity) || !set_body_region(hwnd, floating_size, final_dpi) {
             shutdown();
             return Err(io::Error::other(
                 "floating window shape or opacity unavailable",
@@ -827,6 +961,7 @@ pub fn install(app: &AppHandle) -> io::Result<()> {
 }
 
 pub fn shutdown() {
+    SHUTTING_DOWN.store(true, Ordering::Release);
     let target = WINDOW.with_borrow_mut(Option::take);
     let sender = DROPS.with_borrow_mut(Option::take);
     drop(sender);
@@ -879,30 +1014,30 @@ pub struct ProbeGeometry {
 
 #[cfg(feature = "lifecycle-probe")]
 pub fn probe_geometry() -> Option<ProbeGeometry> {
-    WINDOW.with_borrow(|slot| {
-        slot.as_ref().map(|target| unsafe {
-            let mut rect = RECT::default();
-            GetWindowRect(target.hwnd, &mut rect);
-            let process = windows_sys::Win32::System::Threading::GetCurrentProcess();
-            ProbeGeometry {
-                hwnd: target.hwnd as usize,
-                dpi: GetDpiForWindow(target.hwnd),
-                width: rect.right - rect.left,
-                height: rect.bottom - rect.top,
-                x: rect.left,
-                y: rect.top,
-                visible: IsWindowVisible(target.hwnd) != 0,
-                gdi: windows_sys::Win32::System::Threading::GetGuiResources(
-                    process,
-                    windows_sys::Win32::System::Threading::GR_GDIOBJECTS,
-                ),
-                user: windows_sys::Win32::System::Threading::GetGuiResources(
-                    process,
-                    windows_sys::Win32::System::Threading::GR_USEROBJECTS,
-                ),
-            }
+    let hwnd = WINDOW.with_borrow(|slot| slot.as_ref().map(|target| target.hwnd))?;
+    // SAFETY: called on owner thread outside WINDOW borrow with live HWND.
+    unsafe {
+        let mut rect = RECT::default();
+        GetWindowRect(hwnd, &mut rect);
+        let process = windows_sys::Win32::System::Threading::GetCurrentProcess();
+        Some(ProbeGeometry {
+            hwnd: hwnd as usize,
+            dpi: GetDpiForWindow(hwnd),
+            width: rect.right - rect.left,
+            height: rect.bottom - rect.top,
+            x: rect.left,
+            y: rect.top,
+            visible: IsWindowVisible(hwnd) != 0,
+            gdi: windows_sys::Win32::System::Threading::GetGuiResources(
+                process,
+                windows_sys::Win32::System::Threading::GR_GDIOBJECTS,
+            ),
+            user: windows_sys::Win32::System::Threading::GetGuiResources(
+                process,
+                windows_sys::Win32::System::Threading::GR_USEROBJECTS,
+            ),
         })
-    })
+    }
 }
 
 // Only sample the target's own redirected paint DC during the explicit probe repaint.
@@ -1143,6 +1278,15 @@ unsafe fn set_collapsed_region(hwnd: HWND, width: i32, height: i32, dpi: u32) ->
 
 unsafe fn monitor_work_rect(hwnd: HWND) -> Option<WorkRect> {
     let monitor = MonitorFromWindow(hwnd, MONITOR_DEFAULTTONEAREST);
+    monitor_work_rect_from_handle(monitor)
+}
+
+unsafe fn monitor_work_rect_for_point(x: i32, y: i32) -> Option<WorkRect> {
+    let monitor = MonitorFromPoint(POINT { x, y }, MONITOR_DEFAULTTONEAREST);
+    monitor_work_rect_from_handle(monitor)
+}
+
+unsafe fn monitor_work_rect_from_handle(monitor: HMONITOR) -> Option<WorkRect> {
     if monitor.is_null() {
         return None;
     }
@@ -1601,6 +1745,22 @@ struct SurfaceSpec {
     hovered: bool,
 }
 
+fn dib_pixel_count(rect: &RECT) -> Option<(i32, i32, usize)> {
+    let width = rect.right.checked_sub(rect.left)?;
+    let height = rect.bottom.checked_sub(rect.top)?;
+    if width <= 0 || height <= 0 {
+        return None;
+    }
+    let pixels = usize::try_from(width)
+        .ok()?
+        .checked_mul(usize::try_from(height).ok()?)?;
+    let bytes = pixels.checked_mul(std::mem::size_of::<u32>())?;
+    if bytes > isize::MAX as usize {
+        return None;
+    }
+    Some((width, height, pixels))
+}
+
 unsafe fn paint_dib_surface(
     dc: HDC,
     rect: &RECT,
@@ -1613,11 +1773,9 @@ unsafe fn paint_dib_surface(
         style,
         hovered,
     } = spec;
-    let width = rect.right - rect.left;
-    let height = rect.bottom - rect.top;
-    if width <= 0 || height <= 0 {
+    let Some((width, height, pixel_count)) = dib_pixel_count(rect) else {
         return false;
-    }
+    };
     let mut info = BITMAPINFO::default();
     info.bmiHeader.biSize = std::mem::size_of::<BITMAPINFOHEADER>() as u32;
     info.bmiHeader.biWidth = width;
@@ -1635,11 +1793,12 @@ unsafe fn paint_dib_surface(
         return false;
     }
     let radius = physical_size(size.corner_diameter_logical(), dpi) as f32 * 0.5;
-    let pixels = std::slice::from_raw_parts_mut(bits.cast::<u32>(), (width * height) as usize);
+    let pixels = std::slice::from_raw_parts_mut(bits.cast::<u32>(), pixel_count);
+    let width_usize = width as usize;
     if let Some(image) = custom_image {
         let (dw, dh) = (width as u32, height as u32);
         for y in 0..height {
-            let row = (y * width) as usize;
+            let row = (y as usize) * width_usize;
             for x in 0..width {
                 let [sb, sg, sr, sa] = sample_image_bilinear(image, x as u32, y as u32, dw, dh);
                 let pixel = if sa == 255 {
@@ -1664,7 +1823,7 @@ unsafe fn paint_dib_surface(
         }
     } else {
         for y in 0..height {
-            let row = (y * width) as usize;
+            let row = (y as usize) * width_usize;
             for x in 0..width {
                 pixels[row + x as usize] =
                     sample_pixel(style, hovered, width, height, radius, x, y).to_bgra();
@@ -1856,6 +2015,9 @@ const CMD_QUIT: i32 = 4;
 const CMD_PROFILE_BASE: i32 = 100;
 
 unsafe fn show_context_menu(hwnd: HWND, position: Option<POINT>) {
+    if SHUTTING_DOWN.load(Ordering::Acquire) || IsWindow(hwnd) == 0 {
+        return;
+    }
     // Clone AppHandle before TrackPopupMenu so WINDOW is never borrowed across re-entrant messages.
     let Some(app) = WINDOW.with_borrow(|slot| slot.as_ref().map(|t| t.app.clone())) else {
         return;
@@ -1930,6 +2092,11 @@ unsafe fn show_context_menu(hwnd: HWND, position: Option<POINT>) {
         }
     });
 
+    WINDOW.with_borrow_mut(|slot| {
+        if let Some(target) = slot {
+            target.menu_open = true;
+        }
+    });
     SetForegroundWindow(hwnd);
     let action = TrackPopupMenu(
         menu,
@@ -1940,8 +2107,18 @@ unsafe fn show_context_menu(hwnd: HWND, position: Option<POINT>) {
         hwnd,
         null(),
     );
-    PostMessageW(hwnd, WM_NULL, 0, 0);
+    WINDOW.with_borrow_mut(|slot| {
+        if let Some(target) = slot {
+            target.menu_open = false;
+        }
+    });
+    if !SHUTTING_DOWN.load(Ordering::Acquire) && IsWindow(hwnd) != 0 {
+        PostMessageW(hwnd, WM_NULL, 0, 0);
+    }
     DestroyMenu(menu);
+    if SHUTTING_DOWN.load(Ordering::Acquire) {
+        return;
+    }
 
     match action {
         CMD_OPEN_SETTINGS => {
@@ -1992,18 +2169,45 @@ unsafe extern "system" fn window_proc(hwnd: HWND, msg: u32, w: WPARAM, l: LPARAM
         WM_LBUTTONDOWN => {
             let locked =
                 WINDOW.with_borrow(|slot| slot.as_ref().is_some_and(|t| t.settings.lock_position));
-            let shift_down = (GetKeyState(VK_SHIFT as i32) as u16 & 0x8000) != 0;
+            let shift_down = is_async_key_pressed(GetAsyncKeyState(VK_SHIFT as i32));
             if can_drag_floating(locked, shift_down) {
+                WINDOW.with_borrow_mut(|slot| {
+                    if let Some(t) = slot {
+                        t.dragging = true;
+                    }
+                });
                 expand_from_edge(hwnd);
-                DefWindowProcW(
+                let result = DefWindowProcW(
                     hwnd,
                     WM_NCLBUTTONDOWN,
                     HTCAPTION as WPARAM,
                     GetMessagePos() as LPARAM,
-                )
+                );
+                WINDOW.with_borrow_mut(|slot| {
+                    if let Some(t) = slot {
+                        t.dragging = false;
+                    }
+                });
+                result
             } else {
                 0
             }
+        }
+        WM_ENTERSIZEMOVE => {
+            WINDOW.with_borrow_mut(|slot| {
+                if let Some(t) = slot {
+                    t.dragging = true;
+                }
+            });
+            0
+        }
+        WM_CANCELMODE | WM_CAPTURECHANGED => {
+            WINDOW.with_borrow_mut(|slot| {
+                if let Some(t) = slot {
+                    t.dragging = false;
+                }
+            });
+            DefWindowProcW(hwnd, msg, w, l)
         }
         WM_LBUTTONDBLCLK => {
             let _ = FloatingTarget::toggle();
@@ -2011,30 +2215,31 @@ unsafe extern "system" fn window_proc(hwnd: HWND, msg: u32, w: WPARAM, l: LPARAM
         }
         WM_MOUSEWHEEL => {
             let delta = ((w >> 16) as u16) as i16;
-            let enabled = WINDOW.with_borrow(|slot| {
+            let app = WINDOW.with_borrow(|slot| {
                 slot.as_ref()
-                    .is_some_and(|t| t.settings.wheel_switch_profile)
+                    .filter(|t| t.settings.wheel_switch_profile)
+                    .map(|t| t.app.clone())
             });
-            if enabled && delta != 0 {
-                let snapshot = WINDOW.with_borrow(|slot| {
-                    slot.as_ref().and_then(|t| {
-                        t.app
-                            .try_state::<DesktopHost>()
-                            .and_then(|host| host.profile_menu_snapshot())
-                    })
-                });
-                if let Some((profiles, selected)) = snapshot {
-                    if let Some(next_id) = cycle_profile_id(&profiles, selected.as_deref(), delta) {
-                        let next_name = profiles
-                            .iter()
-                            .find(|(id, _)| id == &next_id)
-                            .map(|(_, name)| name.clone());
-                        apply_active_profile_on_window_thread(Some(next_id.clone()), next_name);
-                        DROPS.with_borrow(|sender| {
-                            if let Some(sender) = sender {
-                                let _ = sender.send(WorkerMessage::SwitchProfile(next_id));
-                            }
-                        });
+            if delta != 0 {
+                if let Some(app) = app {
+                    let snapshot = app
+                        .try_state::<DesktopHost>()
+                        .and_then(|host| host.profile_menu_snapshot());
+                    if let Some((profiles, selected)) = snapshot {
+                        if let Some(next_id) =
+                            cycle_profile_id(&profiles, selected.as_deref(), delta)
+                        {
+                            let next_name = profiles
+                                .iter()
+                                .find(|(id, _)| id == &next_id)
+                                .map(|(_, name)| name.clone());
+                            apply_active_profile_on_window_thread(Some(next_id.clone()), next_name);
+                            DROPS.with_borrow(|sender| {
+                                if let Some(sender) = sender {
+                                    let _ = sender.send(WorkerMessage::SwitchProfile(next_id));
+                                }
+                            });
+                        }
                     }
                 }
             }
@@ -2090,12 +2295,20 @@ unsafe extern "system" fn window_proc(hwnd: HWND, msg: u32, w: WPARAM, l: LPARAM
                 && pt.y >= rect.top
                 && pt.y < rect.bottom;
             let edge_state = WINDOW.with_borrow(|slot| {
-                slot.as_ref()
-                    .map(|t| (t.settings.auto_hide_edge, t.snapped_edge, t.edge_collapsed))
+                slot.as_ref().map(|t| {
+                    (
+                        t.settings.auto_hide_edge,
+                        t.snapped_edge,
+                        t.edge_collapsed,
+                        t.dragging || t.menu_open,
+                    )
+                })
             });
-            if let Some((true, Some(edge), collapsed)) = edge_state {
+            if let Some((true, Some(edge), collapsed, busy)) = edge_state {
                 if !visible {
                     KillTimer(hwnd, HOVER_TIMER_ID);
+                } else if busy {
+                    // Never auto-collapse while the user is dragging or interacting with the menu.
                 } else if still_inside && collapsed {
                     expand_from_edge(hwnd);
                     WINDOW.with_borrow_mut(|slot| {
@@ -2126,18 +2339,25 @@ unsafe extern "system" fn window_proc(hwnd: HWND, msg: u32, w: WPARAM, l: LPARAM
                 WINDOW.with_borrow_mut(|slot| {
                     if let Some(target) = slot {
                         target.hovered = false;
+                        target.dragging = false;
                     }
                 });
             }
             DefWindowProcW(hwnd, msg, w, l)
         }
         WM_DPICHANGED => {
+            if l == 0 {
+                return 0;
+            }
             let dpi = (w as u32 & 0xffff).max(96);
-            let floating_size = WINDOW.with_borrow(|slot| {
+            let (floating_size, opacity, was_collapsed) = WINDOW.with_borrow(|slot| {
                 slot.as_ref()
-                    .map_or(FloatingSize::default(), |t| t.settings.size)
+                    .map_or((FloatingSize::default(), 88, false), |t| {
+                        (t.settings.size, t.settings.opacity, t.edge_collapsed)
+                    })
             });
             let size = physical_size(floating_size.logical_px(), dpi);
+            // SAFETY: l != 0 verified above; Win32 guarantees WM_DPICHANGED lParam is a valid RECT.
             let rect = &*(l as *const RECT);
             WINDOW.with_borrow_mut(|slot| {
                 if let Some(t) = slot {
@@ -2156,13 +2376,32 @@ unsafe extern "system" fn window_proc(hwnd: HWND, msg: u32, w: WPARAM, l: LPARAM
             );
             set_body_region(hwnd, floating_size, dpi);
             sync_edge_snap_state(hwnd);
+            if was_collapsed {
+                let snapped = WINDOW.with_borrow(|slot| {
+                    slot.as_ref()
+                        .filter(|t| t.settings.auto_hide_edge && !t.dragging && !t.menu_open)
+                        .and_then(|t| t.snapped_edge)
+                });
+                if let Some(edge) = snapped {
+                    collapse_to_edge(hwnd, edge);
+                }
+            }
+            let still_collapsed =
+                WINDOW.with_borrow(|slot| slot.as_ref().is_some_and(|t| t.edge_collapsed));
+            set_opacity(hwnd, effective_floating_opacity(opacity, still_collapsed));
             InvalidateRect(hwnd, null(), 0);
             0
         }
         WM_EXITSIZEMOVE => {
             let mut rect = RECT::default();
-            let collapsed =
-                WINDOW.with_borrow(|slot| slot.as_ref().is_some_and(|t| t.edge_collapsed));
+            let collapsed = WINDOW.with_borrow_mut(|slot| {
+                if let Some(t) = slot {
+                    t.dragging = false;
+                    t.edge_collapsed
+                } else {
+                    false
+                }
+            });
             if !collapsed && GetWindowRect(hwnd, &mut rect) != 0 {
                 let (auto_hide, floating_size) = WINDOW.with_borrow(|slot| {
                     slot.as_ref().map_or((false, FloatingSize::default()), |t| {
@@ -2192,9 +2431,11 @@ unsafe extern "system" fn window_proc(hwnd: HWND, msg: u32, w: WPARAM, l: LPARAM
                 WINDOW.with_borrow_mut(|slot| {
                     if let Some(t) = slot {
                         t.settings.position = Some(pos);
-                        if let Some(sender) = DROPS.with_borrow(|sender| sender.clone()) {
-                            let _ = sender.send(WorkerMessage::SavePosition(pos));
-                        }
+                    }
+                });
+                DROPS.with_borrow(|sender| {
+                    if let Some(sender) = sender {
+                        let _ = sender.send(WorkerMessage::SavePosition(pos));
                     }
                 });
                 sync_edge_snap_state(hwnd);
@@ -2203,7 +2444,7 @@ unsafe extern "system" fn window_proc(hwnd: HWND, msg: u32, w: WPARAM, l: LPARAM
         }
         WM_DROPFILES => {
             let drop = w as HDROP;
-            let ctrl_down = (GetKeyState(VK_CONTROL as i32) as u16 & 0x8000) != 0;
+            let ctrl_down = is_async_key_pressed(GetAsyncKeyState(VK_CONTROL as i32));
             let count = DragQueryFileW(drop, u32::MAX, null_mut(), 0);
             // Fail the entire batch closed if the native input cannot be decoded completely.
             let count_is_valid = (1..=4096).contains(&count);
@@ -2244,43 +2485,55 @@ unsafe extern "system" fn window_proc(hwnd: HWND, msg: u32, w: WPARAM, l: LPARAM
         WM_PAINT => {
             let mut paint = PAINTSTRUCT::default();
             let dc = BeginPaint(hwnd, &mut paint);
+            if dc.is_null() {
+                return 0;
+            }
             let dpi = GetDpiForWindow(hwnd).max(96);
-            let (floating_size, collapsed) = WINDOW.with_borrow(|slot| {
-                slot.as_ref().map_or((FloatingSize::default(), false), |t| {
-                    (t.settings.size, t.edge_collapsed)
+            // Clone lightweight snapshot out of WINDOW so no RefCell borrow crosses GDI/Language calls.
+            let snapshot = WINDOW.with_borrow(|slot| {
+                slot.as_ref().map(|t| {
+                    (
+                        t.settings.size,
+                        t.settings.style,
+                        t.hovered,
+                        t.edge_collapsed,
+                        t.custom_image.clone(),
+                        t.active_profile_name.clone(),
+                        t.app.clone(),
+                    )
                 })
             });
-            let rect = body_rect(floating_size, dpi);
-            WINDOW.with_borrow(|slot| {
-                if let Some(target) = slot {
-                    if collapsed {
-                        paint_collapsed_strip(dc, hwnd, target.settings.style);
-                    } else {
-                        paint_target(
-                            dc,
-                            rect,
-                            SurfaceSpec {
-                                size: target.settings.size,
-                                dpi,
-                                style: target.settings.style,
-                                hovered: target.hovered,
-                            },
-                            target.custom_image.as_ref(),
-                            || {
-                                let locale = target.app.state::<crate::i18n::Language>().current();
-                                floating_caption(
-                                    target.active_profile_name.as_deref(),
-                                    locale.text("drop.target"),
-                                )
-                            },
-                        );
-                    }
+            if let Some((size, style, hovered, collapsed, custom_image, active_profile_name, app)) =
+                snapshot
+            {
+                let rect = body_rect(size, dpi);
+                if collapsed {
+                    paint_collapsed_strip(dc, hwnd, style);
+                } else {
+                    paint_target(
+                        dc,
+                        rect,
+                        SurfaceSpec {
+                            size,
+                            dpi,
+                            style,
+                            hovered,
+                        },
+                        custom_image.as_deref(),
+                        || {
+                            let locale = app.state::<crate::i18n::Language>().current();
+                            floating_caption(
+                                active_profile_name.as_deref(),
+                                locale.text("drop.target"),
+                            )
+                        },
+                    );
                 }
-            });
-            #[cfg(feature = "lifecycle-probe")]
-            if !collapsed && PAINT_SAMPLE.get().is_some() {
-                let mid = (rect.left + rect.right) / 2;
-                PAINT_SAMPLE.set(Some((GetPixel(dc, mid, mid), GetPixel(dc, mid, mid / 2))));
+                #[cfg(feature = "lifecycle-probe")]
+                if !collapsed && PAINT_SAMPLE.get().is_some() {
+                    let mid = (rect.left + rect.right) / 2;
+                    PAINT_SAMPLE.set(Some((GetPixel(dc, mid, mid), GetPixel(dc, mid, mid / 2))));
+                }
             }
             EndPaint(hwnd, &paint);
             0
@@ -2944,5 +3197,156 @@ mod tests {
             assert_eq!(center, expected_backdrop);
             assert_eq!(corner, 0);
         }
+    }
+
+    #[test]
+    fn async_key_helper_checks_high_bit_not_toggle_bit() {
+        assert!(!is_async_key_pressed(0));
+        // Low bit 0x0001 means "pressed since previous call", NOT currently down.
+        assert!(!is_async_key_pressed(1));
+        assert!(!is_async_key_pressed(0x7fff));
+        // High bit 0x8000 means key is physically held down right now.
+        assert!(is_async_key_pressed(i16::MIN)); // 0x8000u16 as i16
+        assert!(is_async_key_pressed(-32767)); // 0x8001u16 as i16
+        assert!(is_async_key_pressed(-1)); // 0xffffu16 as i16
+    }
+
+    #[test]
+    fn detect_snap_edge_clamp_opacity_and_dib_math_handle_extremes_and_unplugged_monitor() {
+        // Extreme negative / positive coordinates must never overflow or panic.
+        let extreme_work = WorkRect {
+            left: i32::MIN,
+            top: i32::MIN,
+            right: i32::MAX,
+            bottom: i32::MAX,
+        };
+        assert_eq!(
+            detect_snap_edge(i32::MIN, 0, 104, extreme_work, 12),
+            Some(SnapEdge::Left)
+        );
+        assert_eq!(
+            detect_snap_edge(i32::MAX - 10, 0, 104, extreme_work, 12),
+            Some(SnapEdge::Right)
+        );
+        assert_eq!(
+            detect_snap_edge(0, i32::MIN, 104, extreme_work, 12),
+            Some(SnapEdge::Top)
+        );
+        assert_eq!(
+            detect_snap_edge(0, i32::MAX - 5, 104, extreme_work, 12),
+            Some(SnapEdge::Bottom)
+        );
+        let _ = expanded_edge_pos(i32::MIN, i32::MAX, 104, extreme_work, SnapEdge::Right);
+        let _ = collapsed_edge_rect(i32::MIN, i32::MAX, 104, extreme_work, SnapEdge::Bottom, 10);
+
+        // Unplugged secondary monitor coords (-1800, 300) and (3500, 1400) clamp onto primary work rect.
+        let primary = WorkRect {
+            left: 0,
+            top: 0,
+            right: 1920,
+            bottom: 1040,
+        };
+        assert_eq!(clamp_pos_to_work_rect(-1800, 300, 104, primary), (0, 300));
+        assert_eq!(
+            clamp_pos_to_work_rect(3500, 1400, 104, primary),
+            (1816, 936)
+        );
+        assert_eq!(clamp_pos_to_work_rect(321, 246, 104, primary), (321, 246));
+
+        // Effective opacity preserves collapsed 55% vs expanded across DPI transitions.
+        assert_eq!(effective_floating_opacity(88, false), 88);
+        assert_eq!(effective_floating_opacity(88, true), 48);
+        assert_eq!(effective_floating_opacity(20, true), 20);
+        assert_eq!(effective_floating_opacity(255, false), 100);
+
+        // DIB pixel count rejects zero, negative, i32 subtraction overflow, and huge buffers.
+        assert_eq!(
+            dib_pixel_count(&RECT {
+                left: 0,
+                top: 0,
+                right: 104,
+                bottom: 104
+            }),
+            Some((104, 104, 104 * 104))
+        );
+        assert_eq!(
+            dib_pixel_count(&RECT {
+                left: 10,
+                top: 0,
+                right: 10,
+                bottom: 10
+            }),
+            None
+        );
+        assert_eq!(
+            dib_pixel_count(&RECT {
+                left: -10,
+                top: 0,
+                right: i32::MAX,
+                bottom: 10
+            }),
+            None
+        );
+        assert_eq!(
+            dib_pixel_count(&RECT {
+                left: 0,
+                top: 0,
+                right: i32::MAX,
+                bottom: i32::MAX
+            }),
+            None
+        );
+    }
+
+    #[test]
+    fn prune_stale_profile_images_and_unsafe_paths_are_rejected_or_scrubbed() -> io::Result<()> {
+        let mut settings = FloatingSettings {
+            profile_images: BTreeMap::from([
+                ("active".into(), PathBuf::from("C:/Icons/active.png")),
+                ("deleted-old".into(), PathBuf::from("C:/Icons/missing.png")),
+            ]),
+            ..FloatingSettings::default()
+        };
+        let valid_ids = HashSet::from(["active".to_owned()]);
+        prune_stale_profile_images(&mut settings, &valid_ids);
+        assert_eq!(settings.profile_images.len(), 1);
+        assert!(settings.profile_images.contains_key("active"));
+        assert!(!settings.profile_images.contains_key("deleted-old"));
+
+        for bad in [
+            r"\\attacker.example\share\icon.png",
+            "//attacker.example/share/icon.png",
+            r"\/attacker.example/share/icon.png",
+            r"/\attacker.example/share/icon.png",
+            r"\\?\C:\icon.png",
+            r"\??\C:\icon.png",
+        ] {
+            assert!(
+                !valid_image(Path::new(bad)),
+                "expected `{bad}` to be rejected by valid_image"
+            );
+        }
+
+        // Tampered floating.json containing UNC paths is scrubbed on load.
+        let dir = std::env::current_exe()?.with_file_name(format!(
+            "s45-scrub-{}-{:?}",
+            std::process::id(),
+            std::thread::current().id()
+        ));
+        fs::create_dir(&dir)?;
+        let file = dir.join("floating.json");
+        fs::write(
+            &file,
+            r#"{"image":"\\\\attacker.example\\share\\a.png","opacity":80,"always_preview":false,"position":null,"profile_images":{"bad":"//attacker.example/share/b.png","ok":"D:/Icons/ok.png"}}"#,
+        )?;
+        let loaded = load_settings(&file)?;
+        let _ = fs::remove_dir_all(&dir);
+        assert_eq!(loaded.image, None);
+        assert!(!loaded.profile_images.contains_key("bad"));
+        assert_eq!(
+            loaded.profile_images.get("ok"),
+            Some(&PathBuf::from("D:/Icons/ok.png"))
+        );
+        Ok(())
     }
 }

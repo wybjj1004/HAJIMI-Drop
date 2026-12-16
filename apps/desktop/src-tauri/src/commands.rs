@@ -75,7 +75,7 @@ impl Config {
     fn load(paths: &DataPaths, paused: bool) -> io::Result<Self> {
         let catalog = Catalog::load(paths)?;
         let watch_text = operations::read_text(&paths.root.join("watches.json"))?;
-        Self::prepare(paths, paused, catalog, watch_text, None)
+        Self::prepare(paths, paused, catalog, watch_text, None, false)
     }
     fn prepare(
         paths: &DataPaths,
@@ -83,6 +83,7 @@ impl Config {
         catalog: Catalog,
         watch_text: Option<String>,
         edit: Option<(&WatchFolder, &str)>,
+        strict_folders: bool,
     ) -> io::Result<Self> {
         let exe = env::current_exe()?;
         let folders = match watch_text.as_deref() {
@@ -105,33 +106,58 @@ impl Config {
         ];
         let mut scheduler = WatchScheduler::new(WatchRouter::new(folders.clone()));
         scheduler.protect_paths(&protected);
+        let platform = WindowsFs::new();
+        let mut degraded_ids = HashSet::new();
         for folder in &folders {
             if folder.id.trim().is_empty()
                 || !ids.insert(&folder.id)
                 || !roots.insert(normalize_components(&folder.path))
                 || !catalog.profiles.contains_key(&folder.profile_id)
+                || hajimi_platform::is_unsafe_external_path(&folder.path)
                 || scheduler.is_protected(&folder.path)
-                || WindowsFs::new().inspect(&folder.path)?.kind != NodeKind::Directory
             {
                 return Err(invalid());
             }
+            match platform.inspect(&folder.path) {
+                Ok(node) if node.kind == NodeKind::Directory => {}
+                Ok(_) => return Err(invalid()),
+                Err(_) if !strict_folders => {
+                    // Missing/offline watch directory at startup: keep record visible so the
+                    // user can edit or remove it in Settings, while pausing it in WatchEngine.
+                    degraded_ids.insert(folder.id.clone());
+                }
+                Err(err) => return Err(err),
+            }
         }
-        let watching = !folders.is_empty();
+        let runtime_folders: Vec<WatchFolder> = folders
+            .iter()
+            .cloned()
+            .map(|mut folder| {
+                if degraded_ids.contains(&folder.id) {
+                    folder.mode = hajimi_core::MonitorMode::Paused;
+                }
+                folder
+            })
+            .collect();
+        let mut scheduler = WatchScheduler::new(WatchRouter::new(runtime_folders.clone()));
+        scheduler.protect_paths(&protected);
+        let watching = runtime_folders
+            .iter()
+            .any(|folder| !degraded_ids.contains(&folder.id));
         let probe = WindowsPlatform::new("HAJIMI-Drop", &exe, &[]).map_err(io::Error::other)?;
         let mut engine = WatchEngine::with_filters(
-            WatchRouter::new(folders.clone()),
+            WatchRouter::new(runtime_folders),
             WatchConfig::default(),
             move |p: &Path| probe.is_available(p).unwrap_or(false),
             |folder| {
-                use hajimi_core::watcher::{IgnoreFilter, DROPITIGNORE_FILENAME};
+                use hajimi_core::watcher::IgnoreFilter;
                 if let Some((_, text)) = edit.filter(|(w, _)| *w == folder) {
                     return IgnoreFilter::checked(text);
                 }
-                let text = operations::read_text(&folder.path.join(DROPITIGNORE_FILENAME))?
-                    .unwrap_or_default();
-                Ok(IgnoreFilter::from_dropitignore_str(
-                    text.trim_start_matches('\u{feff}'),
-                ))
+                if degraded_ids.contains(&folder.id) {
+                    return Ok(IgnoreFilter::builtin_only());
+                }
+                IgnoreFilter::from_dir_with_platform(&folder.path, &platform)
             },
         )?;
         if watching && !paused {
@@ -546,6 +572,11 @@ impl Host {
             .iter()
             .filter_map(|id| self.completed_drop.get(id).cloned())
             .collect()
+    }
+
+    pub fn dismiss_execution_result(&mut self, id: &str) {
+        self.completed_drop.remove(id);
+        self.completed_order.retain(|item| item != id);
     }
 
     fn cache_drop_result(&mut self, result: DropExecutionResult) {

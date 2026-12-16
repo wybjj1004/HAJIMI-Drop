@@ -49,6 +49,7 @@ fn register<R: tauri::Runtime>(builder: tauri::Builder<R>, paths: DataPaths) -> 
         lifecycle::refresh_drop_preview,
         lifecycle::get_drop_execution_result,
         lifecycle::get_recent_drop_execution_results,
+        lifecycle::dismiss_drop_execution_result,
         lifecycle::approve_drop_preview,
         lifecycle::reject_drop_preview,
         lifecycle::set_window_theme,

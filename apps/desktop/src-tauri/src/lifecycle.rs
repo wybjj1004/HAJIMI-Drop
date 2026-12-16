@@ -318,75 +318,138 @@ impl DesktopHost {
     }
 }
 
-#[tauri::command]
-pub fn get_pending_drop_previews(
+#[tauri::command(async)]
+pub async fn get_pending_drop_previews(
     host: tauri::State<'_, DesktopHost>,
-) -> Vec<crate::commands::DropPreview> {
+) -> Result<Vec<crate::commands::DropPreview>, String> {
     let Some(shared) = host.0.upgrade() else {
-        return Vec::new();
+        return Ok(Vec::new());
     };
-    // A read on WebView startup must not lose pending plans to a concurrent watch tick.
-    let Ok(host) = shared.lock() else {
-        return Vec::new();
-    };
-    host.pending_previews()
+    tauri::async_runtime::spawn_blocking(move || {
+        // A read on WebView startup must not lose pending plans to a concurrent watch tick.
+        let Ok(host) = shared.lock() else {
+            return Vec::new();
+        };
+        host.pending_previews()
+    })
+    .await
+    .map_err(|_| "drop.preview_unavailable".to_owned())
 }
 
-#[tauri::command]
-pub fn refresh_drop_preview(
+#[tauri::command(async)]
+pub async fn refresh_drop_preview(
     host: tauri::State<'_, DesktopHost>,
     id: String,
 ) -> Result<crate::commands::DropPreview, String> {
-    let shared = host.0.upgrade().ok_or("drop.preview_unavailable")?;
-    let mut host = shared.try_lock().map_err(|_| "ipc.busy")?;
-    host.refresh_pending_drop(&id).map_err(str::to_owned)
+    let shared = host
+        .0
+        .upgrade()
+        .ok_or_else(|| "drop.preview_unavailable".to_owned())?;
+    tauri::async_runtime::spawn_blocking(move || {
+        let mut host = shared.try_lock().map_err(|_| "ipc.busy".to_owned())?;
+        host.refresh_pending_drop(&id).map_err(str::to_owned)
+    })
+    .await
+    .map_err(|_| "drop.preview_unavailable".to_owned())?
 }
 
-#[tauri::command]
-pub fn get_drop_execution_result(
+#[tauri::command(async)]
+pub async fn get_drop_execution_result(
     host: tauri::State<'_, DesktopHost>,
     id: String,
-) -> Option<crate::commands::DropExecutionResult> {
-    let shared = host.0.upgrade()?;
-    let host = shared.lock().ok()?;
-    host.drop_execution_result(&id)
-}
-
-#[tauri::command]
-pub fn get_recent_drop_execution_results(
-    host: tauri::State<'_, DesktopHost>,
-) -> Vec<crate::commands::DropExecutionResult> {
+) -> Result<Option<crate::commands::DropExecutionResult>, String> {
     let Some(shared) = host.0.upgrade() else {
-        return Vec::new();
+        return Ok(None);
     };
-    let Ok(host) = shared.lock() else {
-        return Vec::new();
-    };
-    host.recent_drop_results()
+    tauri::async_runtime::spawn_blocking(move || {
+        let Ok(host) = shared.lock() else {
+            return None;
+        };
+        host.drop_execution_result(&id)
+    })
+    .await
+    .map_err(|_| "drop.preview_unavailable".to_owned())
 }
 
-#[tauri::command]
-pub fn approve_drop_preview(
+#[tauri::command(async)]
+pub async fn get_recent_drop_execution_results(
+    host: tauri::State<'_, DesktopHost>,
+) -> Result<Vec<crate::commands::DropExecutionResult>, String> {
+    let Some(shared) = host.0.upgrade() else {
+        return Ok(Vec::new());
+    };
+    tauri::async_runtime::spawn_blocking(move || {
+        let Ok(host) = shared.lock() else {
+            return Vec::new();
+        };
+        host.recent_drop_results()
+    })
+    .await
+    .map_err(|_| "drop.preview_unavailable".to_owned())
+}
+
+#[tauri::command(async)]
+pub async fn dismiss_drop_execution_result(
+    host: tauri::State<'_, DesktopHost>,
+    id: String,
+) -> Result<(), String> {
+    let Some(shared) = host.0.upgrade() else {
+        return Ok(());
+    };
+    tauri::async_runtime::spawn_blocking(move || {
+        if let Ok(mut host) = shared.lock() {
+            host.dismiss_execution_result(&id);
+        }
+    })
+    .await
+    .map_err(|_| "drop.preview_unavailable".to_owned())
+}
+
+#[tauri::command(async)]
+pub async fn approve_drop_preview(
     host: tauri::State<'_, DesktopHost>,
     id: String,
     selected_ids: Vec<usize>,
     approved_high_risk_ids: Vec<usize>,
 ) -> Result<crate::commands::DropExecutionResult, String> {
-    let shared = host.0.upgrade().ok_or("drop.preview_unavailable")?;
-    let mut host = shared.try_lock().map_err(|_| "ipc.busy")?;
-    let mut notes = Notices::default();
-    host.approve_pending_drop(&id, selected_ids, approved_high_risk_ids, &mut notes)
-        .map_err(str::to_owned)
+    let shared = host
+        .0
+        .upgrade()
+        .ok_or_else(|| "drop.preview_unavailable".to_owned())?;
+    tauri::async_runtime::spawn_blocking(move || {
+        let mut host = shared.try_lock().map_err(|_| "ipc.busy".to_owned())?;
+        let mut notes = Notices::default();
+        host.approve_pending_drop(&id, selected_ids, approved_high_risk_ids, &mut notes)
+            .map_err(str::to_owned)
+    })
+    .await
+    .map_err(|_| "drop.preview_unavailable".to_owned())?
 }
 
-#[tauri::command]
-pub fn reject_drop_preview(host: tauri::State<'_, DesktopHost>, id: String) -> Result<(), String> {
-    let shared = host.0.upgrade().ok_or("drop.preview_unavailable")?;
-    let mut host = shared.try_lock().map_err(|_| "ipc.busy")?;
-    host.reject_pending_drop(&id).map_err(str::to_owned)
+#[tauri::command(async)]
+pub async fn reject_drop_preview(
+    host: tauri::State<'_, DesktopHost>,
+    id: String,
+) -> Result<(), String> {
+    let shared = host
+        .0
+        .upgrade()
+        .ok_or_else(|| "drop.preview_unavailable".to_owned())?;
+    tauri::async_runtime::spawn_blocking(move || {
+        let mut host = shared.try_lock().map_err(|_| "ipc.busy".to_owned())?;
+        host.reject_pending_drop(&id).map_err(str::to_owned)
+    })
+    .await
+    .map_err(|_| "drop.preview_unavailable".to_owned())?
 }
 
 impl DesktopHost {
+    pub fn profile_ids_snapshot(&self) -> Option<std::collections::HashSet<String>> {
+        let shared = self.0.upgrade()?;
+        let host = shared.lock().ok()?;
+        Some(host.profile_ids())
+    }
+
     pub fn profile_menu_snapshot(&self) -> Option<ProfileMenuSnapshot> {
         let shared = self.0.upgrade()?;
         // Never block the Win32 window procedure behind disk IO or watch ticks.

@@ -4,7 +4,7 @@
 
 use crate::{
     i18n::{Language, Locale},
-    paths::{entry, DataPaths, Mode},
+    paths::{entry, is_unsafe_local_path, DataPaths, Mode},
 };
 use hajimi_platform::{
     windows::WindowsPlatform,
@@ -32,6 +32,7 @@ const IMAGE_FILTER_SPEC: &str = "*.bmp;*.png;*.jpg;*.jpeg;*.ico";
 const BMP_FILTER_SPEC: &str = "*.bmp";
 
 static STARTUP_LOCK: Mutex<()> = Mutex::new(());
+static STARTUP_TMP_SEQ: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
 
 #[derive(Debug, Default, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default, deny_unknown_fields)]
@@ -96,7 +97,11 @@ fn save_startup_config_unlocked(path: &Path, config: &StartupConfig) -> io::Resu
         return Err(io::Error::from(io::ErrorKind::InvalidInput));
     }
     let bytes = serde_json::to_vec(config).map_err(io::Error::other)?;
-    let temp = path.with_extension(format!("{}.tmp", std::process::id()));
+    let temp = path.with_extension(format!(
+        "{}.{}.tmp",
+        std::process::id(),
+        STARTUP_TMP_SEQ.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
+    ));
     let mut file = OpenOptions::new()
         .write(true)
         .create_new(true)
@@ -268,6 +273,7 @@ fn normalize_initial_dir(input: Option<String>) -> Option<PathBuf> {
         .map(|s| s.trim().to_owned())
         .filter(|s| !s.is_empty())
         .map(PathBuf::from)
+        .filter(|p| p.is_absolute() && !is_unsafe_local_path(p))
 }
 
 #[tauri::command(async)]
@@ -560,5 +566,43 @@ mod tests {
             normalize_initial_dir(Some(r"  C:\Inbox  ".into())),
             Some(PathBuf::from(r"C:\Inbox"))
         );
+    }
+
+    #[test]
+    fn normalize_initial_dir_rejects_unc_device_relative_and_reparse_paths() -> io::Result<()> {
+        for rejected in [
+            r"\\attacker.example\share",
+            "//attacker.example/share",
+            r"\/attacker.example/share",
+            r"/\attacker.example/share",
+            r"\\?\C:\Inbox",
+            r"\\.\C:\Inbox",
+            r"\??\C:\Inbox",
+            "relative/path",
+            ".",
+        ] {
+            assert_eq!(
+                normalize_initial_dir(Some(rejected.into())),
+                None,
+                "expected `{rejected}` to be rejected"
+            );
+        }
+
+        let dir = TempDir::new("p1-02b-startup-junction")?;
+        let real_dir = dir.0.join("real");
+        let link_dir = dir.0.join("link");
+        fs::create_dir_all(&real_dir)?;
+        let status = std::process::Command::new("cmd")
+            .args(["/C", "mklink", "/J"])
+            .arg(&link_dir)
+            .arg(&real_dir)
+            .status()?;
+        assert!(status.success(), "mklink /J must succeed");
+        let junction_result = normalize_initial_dir(Some(link_dir.to_string_lossy().into_owned()));
+        let real_result = normalize_initial_dir(Some(real_dir.to_string_lossy().into_owned()));
+        let _ = fs::remove_dir(&link_dir);
+        assert_eq!(junction_result, None);
+        assert_eq!(real_result, Some(real_dir));
+        Ok(())
     }
 }
