@@ -1,4 +1,6 @@
 import assert from "node:assert/strict";
+import fs from "node:fs";
+import path from "node:path";
 import { test } from "node:test";
 import type { Folder } from "../api/operations.ts";
 import type { Rule } from "../api/profiles.ts";
@@ -9,6 +11,7 @@ import {
   extractUnmatchedPattern,
   formatByteSize,
   formatLocalTimestamp,
+  formatLocalizedMessage,
   pruneIgnoreDrawers,
   splitPath,
   statusTone,
@@ -274,4 +277,107 @@ test("undoStatusCapsule classifies all history row states without fabricating un
     canUndo: false,
     needsRecovery: false,
   });
+});
+
+test("formatLocalizedMessage translates reason keys, booleans, archive errors, and 1-based indices in zh-CN and en-US", () => {
+  const repoRoot = path.resolve(import.meta.dirname, "../../../..");
+  function flatten(value: object, prefix = "", out: Record<string, string> = {}) {
+    for (const [k, v] of Object.entries(value)) {
+      if (k === "_meta") continue;
+      const full = prefix ? `${prefix}.${k}` : k;
+      if (typeof v === "string") out[full] = v;
+      else if (typeof v === "object" && v !== null) flatten(v, full, out);
+    }
+    return out;
+  }
+
+  for (const code of ["zh-CN", "en-US"] as const) {
+    const raw = JSON.parse(fs.readFileSync(path.join(repoRoot, `locales/${code}.json`), "utf8"));
+    const locale = { meta: raw._meta, messages: flatten(raw) };
+
+    // 1-based condition_index (never "条件 0" or "Condition 0")
+    const anyMatched = formatLocalizedMessage(locale, {
+      key: "evaluator.any_matched",
+      params: { condition_index: 0 },
+    });
+    assert.match(anyMatched, /1/);
+    assert.doesNotMatch(anyMatched, /0/);
+
+    // Template path validation reason
+    const pathInvalid = formatLocalizedMessage(locale, {
+      key: "template.path_invalid",
+      params: { reason: "absolute_leaf_required" },
+    });
+    assert.doesNotMatch(pathInvalid, /absolute_leaf_required|rules\.validation/);
+
+    // Planner rejection reason
+    const overlap = formatLocalizedMessage(locale, {
+      key: "planner.rejected",
+      params: { reason: "source_target_overlap" },
+    });
+    assert.doesNotMatch(overlap, /source_target_overlap|planner\.reasons/);
+
+    // Filesystem operation error with boolean committed flag (never raw "false" / "true")
+    const fsErrFalse = formatLocalizedMessage(locale, {
+      key: "fs.operation_failed",
+      params: { reason: "permission_denied", committed: false },
+    });
+    assert.doesNotMatch(fsErrFalse, /permission_denied|false|true|fs\.reasons/i);
+    assert.ok(fsErrFalse.includes(raw.common.no));
+
+    const fsErrTrue = formatLocalizedMessage(locale, {
+      key: "fs.operation_failed",
+      params: { reason: "conflict", committed: true },
+    });
+    assert.doesNotMatch(fsErrTrue, /\b(false|true)\b|fs\.reasons/i);
+    assert.ok(fsErrTrue.includes(raw.fs.reasons.conflict));
+    assert.ok(fsErrTrue.includes(raw.common.yes));
+
+    // Executor result reason
+    const execResult = formatLocalizedMessage(locale, {
+      key: "executor.result",
+      params: { reason: "source_changed" },
+    });
+    assert.doesNotMatch(execResult, /source_changed|executor\.reasons/);
+
+    // Ledger and platform errors
+    const ledgerErr = formatLocalizedMessage(locale, {
+      key: "ledger.operation_failed",
+      params: { reason: "busy" },
+    });
+    assert.doesNotMatch(ledgerErr, /ledger\.reasons/);
+    assert.ok(ledgerErr.includes(raw.ledger.reasons.busy));
+
+    const platformErr = formatLocalizedMessage(locale, {
+      key: "platform.operation_failed",
+      params: { operation: "trash", reason: "unavailable" },
+    });
+    assert.doesNotMatch(platformErr, /platform\.operations|platform\.reasons/);
+    assert.ok(platformErr.includes(raw.platform.operations.trash));
+    assert.ok(platformErr.includes(raw.platform.reasons.unavailable));
+
+    // Archive bomb key and template field translation
+    const bomb = formatLocalizedMessage(locale, { key: "archive.bomb_suspected", params: {} });
+    assert.equal(bomb, raw.archive.bomb_suspected);
+
+    const sanitized = formatLocalizedMessage(locale, {
+      key: "template.value_sanitized",
+      params: { field: "filename" },
+    });
+    assert.ok(sanitized.includes(raw.rules.filename));
+
+    // Missing params object handled safely
+    assert.equal(
+      formatLocalizedMessage(locale, { key: "journal.interval" }),
+      raw.journal.interval,
+    );
+
+    // Unknown future reason never leaks "rules.validation." prefix
+    const unknownReason = formatLocalizedMessage(locale, {
+      key: "planner.rejected",
+      params: { reason: "future_unknown_code" },
+    });
+    assert.doesNotMatch(unknownReason, /rules\.validation|planner\.reasons/);
+    assert.ok(unknownReason.includes("future_unknown_code"));
+  }
 });

@@ -1,5 +1,6 @@
 import type { Folder, Row } from "../api/operations.ts";
 import type { Item, Rule } from "../api/profiles.ts";
+export { formatLocalizedMessage, type MessageInput } from "../api/profileText.ts";
 
 export type Tone = "neutral" | "accent" | "ok" | "error" | "caution";
 export type TranslateFn = (key: string, params?: Record<string, unknown>) => string;

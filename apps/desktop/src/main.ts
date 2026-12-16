@@ -6,8 +6,8 @@ import { backupApi, integrationApi, startupApi } from "./api/dialogs";
 import { operations } from "./api/operations";
 import { loadFloatingTarget, refreshFloatingProfiles, renderFloatingTarget } from "./views/FloatingTarget";
 import { loadPendingDropPreviews, renderDropPreviews } from "./views/DropPreview";
-import { loadRules, openQuickRuleForPattern, renderRules } from "./views/RulesView";
-import { nextRadioIndex, syncRadioCards, syncTooltip } from "./views/preferencesHelpers";
+import { clearRulesDraft, loadRules, openQuickRuleForPattern, renderRules } from "./views/RulesView";
+import { formatBackupRestoreMessage, nextRadioIndex, syncRadioCards, syncTooltip } from "./views/preferencesHelpers";
 import {
   applyThemeToDocument,
   loadTheme,
@@ -286,26 +286,22 @@ backupImportBtn.addEventListener("click", async () => {
   try {
     const summary = await backupApi.importAll();
     if (!summary) return;
+    clearRulesDraft();
     await update(summary.language ?? undefined);
     await Promise.all([
       loadStartupSettings(),
       loadIntegrationSettings(),
       loadFloatingTarget(),
-      loadRules(),
+      loadRules({ discardDraft: true }),
+      loadWatches("watches"),
+      loadWatches("review"),
+      loadHistory(),
+      loadPendingDropPreviews(),
       refreshReviewBadge(),
     ]);
-    loadWatches("watches");
-    if (summary.watches_skipped > 0) {
-      showIntegrationMessage("settings.backup_restored_with_skipped", {
-        profiles: summary.profiles_count,
-        watches: summary.watches_restored,
-        skipped: summary.watches_skipped,
-      });
-    } else {
-      showIntegrationMessage("settings.backup_restored", {
-        profiles: summary.profiles_count,
-        watches: summary.watches_restored,
-      });
+    const locale = renderedLocale ?? current;
+    if (locale) {
+      integrationStatus.textContent = formatBackupRestoreMessage(summary, translator(locale));
     }
   } catch (error) {
     showIntegrationError(error, "backup.restore_failed");

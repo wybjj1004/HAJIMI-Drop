@@ -144,6 +144,73 @@ export function newRule(profile: Profile, name: string): Rule {
   };
 }
 
+export const PROFILE_DRAFT_KEY = "hajimi.profile-draft.v1";
+
+export type DraftStorage = Pick<Storage, "getItem" | "setItem" | "removeItem">;
+
+export function clearProfileDraft(storage: DraftStorage): boolean {
+  try {
+    storage.removeItem(PROFILE_DRAFT_KEY);
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+export function writeProfileDraft(storage: DraftStorage, backup: string | null): boolean {
+  try {
+    if (backup) storage.setItem(PROFILE_DRAFT_KEY, backup);
+    else storage.removeItem(PROFILE_DRAFT_KEY);
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+export function loadProfileEditorWithDraft(
+  state: State,
+  storage: DraftStorage,
+  options: { discardDraft?: boolean } = {},
+): { editor: ProfileEditor; restored: boolean; storageFailed: boolean; healedCorruptDraft: boolean } {
+  if (options.discardDraft) {
+    const cleared = clearProfileDraft(storage);
+    return {
+      editor: new ProfileEditor(state, null),
+      restored: false,
+      storageFailed: !cleared,
+      healedCorruptDraft: false,
+    };
+  }
+  let backup: string | null = null;
+  let storageFailed = false;
+  try {
+    backup = storage.getItem(PROFILE_DRAFT_KEY);
+  } catch {
+    storageFailed = true;
+  }
+  if (!backup) {
+    return {
+      editor: new ProfileEditor(state, null),
+      restored: false,
+      storageFailed,
+      healedCorruptDraft: false,
+    };
+  }
+  try {
+    const editor = new ProfileEditor(state, backup);
+    return { editor, restored: true, storageFailed, healedCorruptDraft: false };
+  } catch (error) {
+    if (error === "rules.precision") throw error;
+    clearProfileDraft(storage);
+    return {
+      editor: new ProfileEditor(state, null),
+      restored: false,
+      storageFailed,
+      healedCorruptDraft: true,
+    };
+  }
+}
+
 export class ProfileEditor {
   state: State;
   draft?: Profile;
@@ -158,8 +225,32 @@ export class ProfileEditor {
     this.base = stringify(this.draft);
     if (backup) {
       const restored = JSON.parse(backup);
-      this.draft = parse(restored.draft);
-      this.creating = restored.creating;
+      if (!restored || typeof restored !== "object" || typeof restored.draft !== "string") {
+        throw new Error("corrupt_draft");
+      }
+      if (
+        restored.importing !== undefined
+        && (
+          !restored.importing
+          || typeof restored.importing !== "object"
+          || !Array.isArray(restored.importing.warnings)
+          || typeof restored.importing.legacy !== "boolean"
+        )
+      ) {
+        throw new Error("corrupt_draft");
+      }
+      const parsedDraft = parse(restored.draft);
+      if (
+        !parsedDraft
+        || typeof parsedDraft !== "object"
+        || typeof parsedDraft.id !== "string"
+        || typeof parsedDraft.name !== "string"
+        || !Array.isArray(parsedDraft.rules)
+      ) {
+        throw new Error("corrupt_draft");
+      }
+      this.draft = parsedDraft;
+      this.creating = restored.creating === true;
       this.conflict = restored.conflict === true;
       this.importing = restored.importing;
       if (restored.expected !== state.json) {

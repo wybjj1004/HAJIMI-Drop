@@ -1,7 +1,20 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import { clearMocks, mockIPC } from "@tauri-apps/api/mocks";
-import { action, condition, decodeFile, encode, move, newRule, parse, ProfileEditor } from "./profiles.ts";
+import {
+  action,
+  condition,
+  decodeFile,
+  encode,
+  loadProfileEditorWithDraft,
+  move,
+  newRule,
+  parse,
+  PROFILE_DRAFT_KEY,
+  ProfileEditor,
+  writeProfileDraft,
+  type DraftStorage,
+} from "./profiles.ts";
 
 const saved = {
   profiles: [["z", "Docs"], ["a", "Other"]] as [string, string][],
@@ -361,4 +374,84 @@ test("preview fields and nested validation errors use the active locale", async 
       locale.rules.import.unsupported_field,
     );
   }
+});
+
+function memoryStorage(initial: Record<string, string> = {}): DraftStorage & { data: Map<string, string> } {
+  const data = new Map<string, string>(Object.entries(initial));
+  return {
+    data,
+    getItem: (key) => data.get(key) ?? null,
+    setItem: (key, value) => {
+      data.set(key, value);
+    },
+    removeItem: (key) => {
+      data.delete(key);
+    },
+  };
+}
+
+test("corrupt JSON or invalid schema in profile draft storage self-heals without breaking Rules", () => {
+  const corruptPayloads = [
+    "{broken-json",
+    "{}",
+    JSON.stringify({ draft: "null", creating: false }),
+    JSON.stringify({ draft: JSON.stringify({ id: "z", name: "Docs", rules: "not-an-array" }) }),
+    JSON.stringify({ draft: saved.json, importing: "bad-shape" }),
+  ];
+
+  for (const payload of corruptPayloads) {
+    const storage = memoryStorage({ [PROFILE_DRAFT_KEY]: payload });
+    const loaded = loadProfileEditorWithDraft(saved, storage);
+    assert.equal(loaded.healedCorruptDraft, true, payload);
+    assert.equal(loaded.restored, false, payload);
+    assert.equal(loaded.storageFailed, false, payload);
+    assert.equal(loaded.editor.conflict, false, payload);
+    assert.equal(loaded.editor.dirty, false, payload);
+    assert.equal(loaded.editor.draft?.name, "Docs", payload);
+    assert.equal(storage.data.has(PROFILE_DRAFT_KEY), false, payload);
+  }
+
+  // Unavailable localStorage fails safely without throwing.
+  const brokenStorage: DraftStorage = {
+    getItem() {
+      throw new Error("denied");
+    },
+    setItem() {
+      throw new Error("denied");
+    },
+    removeItem() {
+      throw new Error("denied");
+    },
+  };
+  const fallback = loadProfileEditorWithDraft(saved, brokenStorage);
+  assert.equal(fallback.storageFailed, true);
+  assert.equal(fallback.editor.draft?.name, "Docs");
+  assert.equal(writeProfileDraft(brokenStorage, "x"), false);
+});
+
+test("backup restore clears profile draft and prevents stale draft conflict overwrite", () => {
+  const storage = memoryStorage();
+  const original = new ProfileEditor(saved);
+  original.draft!.name = "Stale Unsaved Local Edit";
+  assert.equal(writeProfileDraft(storage, original.backup()), true);
+  assert.ok(storage.data.has(PROFILE_DRAFT_KEY));
+
+  const restoredFromBackup = {
+    ...saved,
+    json: saved.json.replace("Docs", "Freshly Restored From Backup"),
+  };
+
+  // Without discardDraft, the stale draft would jump into conflict mode.
+  const withoutDiscard = loadProfileEditorWithDraft(restoredFromBackup, memoryStorage({
+    [PROFILE_DRAFT_KEY]: storage.data.get(PROFILE_DRAFT_KEY)!,
+  }));
+  assert.equal(withoutDiscard.editor.conflict, true);
+
+  // With discardDraft (used by backup restore), storage is cleared and restored catalog loads cleanly.
+  const loaded = loadProfileEditorWithDraft(restoredFromBackup, storage, { discardDraft: true });
+  assert.equal(loaded.restored, false);
+  assert.equal(loaded.editor.conflict, false);
+  assert.equal(loaded.editor.dirty, false);
+  assert.equal(loaded.editor.draft?.name, "Freshly Restored From Backup");
+  assert.equal(storage.data.has(PROFILE_DRAFT_KEY), false);
 });

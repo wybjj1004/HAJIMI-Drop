@@ -8,15 +8,18 @@ import {
   browseImagePath,
   FLOATING_SIZES,
   FLOATING_STYLES,
+  formatBackupRestoreMessage,
   nextRadioIndex,
   normalizeFloatingSize,
   normalizeFloatingStyle,
   normalizeProfileImages,
+  pruneProfileImages,
   resolveScopedImage,
   syncRadioCards,
   syncTooltip,
   updateScopedImage,
 } from "./preferencesHelpers.ts";
+import { translator } from "../i18n/index.ts";
 
 function collectKeys(value: unknown, prefix = ""): string[] {
   if (typeof value !== "object" || value === null) return [];
@@ -78,6 +81,71 @@ test("per-profile icon scope helpers resolve, update, clear, and normalize entri
   const updatedGlobal = updateScopedImage("", " C:\\Icons\\new.png ", cleared.globalImage, cleared.profileImages);
   assert.equal(updatedGlobal.globalImage, "C:\\Icons\\new.png");
   assert.deepEqual(updatedGlobal.profileImages, { docs: "C:\\Icons\\docs.jpg" });
+});
+
+test("pruneProfileImages strips deleted profile IDs and blank paths before render and save", () => {
+  const available: [string, string][] = [
+    ["work", "Work"],
+    ["photos", "Photos"],
+  ];
+  const pruned = pruneProfileImages(
+    {
+      work: "  C:\\Icons\\work.png  ",
+      deleted_profile: "C:\\Icons\\missing.png",
+      photos: "   ",
+      "": "C:\\Icons\\unnamed.png",
+      replaced_profile: "C:\\Icons\\old.ico",
+    },
+    available,
+  );
+  assert.deepEqual(pruned, { work: "C:\\Icons\\work.png" });
+  assert.deepEqual(pruneProfileImages({ stale: "C:\\gone.png" }, []), {});
+});
+
+test("formatBackupRestoreMessage formats downgraded automatic watch notice in both zh-CN and en-US", () => {
+  const repoRoot = path.resolve(import.meta.dirname, "../../../..");
+  function flatten(value: object, prefix = "", out: Record<string, string> = {}) {
+    for (const [k, v] of Object.entries(value)) {
+      if (k === "_meta") continue;
+      const full = prefix ? `${prefix}.${k}` : k;
+      if (typeof v === "string") out[full] = v;
+      else if (typeof v === "object" && v !== null) flatten(v, full, out);
+    }
+    return out;
+  }
+
+  for (const code of ["zh-CN", "en-US"] as const) {
+    const raw = JSON.parse(fs.readFileSync(path.join(repoRoot, `locales/${code}.json`), "utf8"));
+    const t = translator({ meta: raw._meta, messages: flatten(raw) });
+
+    const plain = formatBackupRestoreMessage(
+      { profiles_count: 2, watches_restored: 3, watches_skipped: 0, watches_downgraded: 0, language: code },
+      t,
+    );
+    const downgraded = formatBackupRestoreMessage(
+      { profiles_count: 2, watches_restored: 3, watches_skipped: 0, watches_downgraded: 2, language: code },
+      t,
+    );
+    const both = formatBackupRestoreMessage(
+      { profiles_count: 2, watches_restored: 1, watches_skipped: 4, watches_downgraded: 1, language: code },
+      t,
+    );
+
+    for (const text of [plain, downgraded, both]) {
+      assert.doesNotMatch(text, /\{[a-z_]+\}/i, `${code}: unreplaced placeholder in ${text}`);
+      assert.doesNotMatch(text, /^settings\./, `${code}: missing locale key in ${text}`);
+    }
+    assert.notEqual(downgraded, plain);
+    if (code === "zh-CN") {
+      assert.match(downgraded, /降级为仅收集待确认/);
+      assert.match(both, /跳过 4/);
+      assert.match(both, /1 个自动执行/);
+    } else {
+      assert.match(downgraded, /downgraded to Review mode/i);
+      assert.match(both, /4 missing or invalid/i);
+      assert.match(both, /1 automatic watch/i);
+    }
+  }
 });
 
 test("syncRadioCards updates checked state and roving tabindex for theme and floating style cards", () => {
@@ -186,7 +254,13 @@ test("dialog and startup IPC helpers invoke exact Tauri command names", async (c
       return { path: "C:\\Backups\\hajimi.json", profiles_count: 2, watches_count: 1 };
     }
     if (command === "import_full_backup") {
-      return { profiles_count: 2, watches_restored: 1, watches_skipped: 0, language: "zh-CN" };
+      return {
+        profiles_count: 2,
+        watches_restored: 1,
+        watches_skipped: 0,
+        watches_downgraded: 1,
+        language: "zh-CN",
+      };
     }
     throw new Error(`unexpected command: ${command}`);
   });
@@ -213,6 +287,7 @@ test("dialog and startup IPC helpers invoke exact Tauri command names", async (c
     profiles_count: 2,
     watches_restored: 1,
     watches_skipped: 0,
+    watches_downgraded: 1,
     language: "zh-CN",
   });
 
@@ -290,6 +365,10 @@ test("zh-CN and en-US locale catalogs have identical keys and index.html stays C
     "settings.backup_exported",
     "settings.backup_restored",
     "settings.backup_restored_with_skipped",
+    "settings.backup_restored_downgraded",
+    "settings.backup_restored_skipped_and_downgraded",
+    "common.yes",
+    "common.no",
     "settings.dialog_export_backup",
     "settings.dialog_import_backup",
     "settings.dialog_backup_filter",
@@ -311,6 +390,9 @@ test("zh-CN and en-US locale catalogs have identical keys and index.html stays C
   ]) {
     assert.ok(zhKeys.includes(required), `missing locale key: ${required}`);
   }
+
+  assert.equal(zh.rules.opaque_quick_hint, "主要动作属于保留的自定义动作，请展开高级选项编辑。");
+  assert.equal(zh.rules.opaque_quick_hint.includes("主动作为"), false);
 
   const html = fs.readFileSync(path.join(repoRoot, "apps/desktop/index.html"), "utf8");
   assert.equal(/\sstyle\s*=/i.test(html), false, "index.html must not contain inline style attributes");

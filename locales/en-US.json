@@ -51,6 +51,8 @@
     "backup_exported": "Backed up {profiles} profile(s) and {watches} watched folder(s) to {path}",
     "backup_restored": "Restored {profiles} profile(s) and {watches} watched folder(s).",
     "backup_restored_with_skipped": "Restored {profiles} profile(s) and {watches} watched folder(s) ({skipped} missing or invalid folder(s) safely skipped).",
+    "backup_restored_downgraded": "Restored {profiles} profile(s) and {watches} watched folder(s) (for safety, {downgraded} automatic watch(es) were downgraded to Review mode).",
+    "backup_restored_skipped_and_downgraded": "Restored {profiles} profile(s) and {watches} watched folder(s) ({skipped} missing or invalid folder(s) safely skipped; for safety, {downgraded} automatic watch(es) were downgraded to Review mode).",
     "language": "Display language",
     "refresh": "Refresh list",
     "hint": "Add a .json language pack to the locales folder in your data directory, then refresh the list.",
@@ -331,7 +333,36 @@
   },
   "planner": {
     "rejected": "Planning refused ({reason})",
-    "review_required": "The entire action chain requires review"
+    "review_required": "The entire action chain requires review",
+    "reasons": {
+      "source_authority": "Source file identity could not be verified safely",
+      "mtime_range": "File modification time is outside the supported range",
+      "source_snapshot_changed": "Source file changed during planning",
+      "archive_manifest_invalid": "Archive manifest could not be verified safely",
+      "target_authority": "Destination path could not be verified safely",
+      "namespace_changed": "Destination path changed during planning",
+      "ancestor_authority": "Parent directory could not be verified safely",
+      "input_limit": "Input exceeds the safety limit",
+      "content_observation_invalid": "Source content verification is invalid",
+      "duplicate_source": "Duplicate source path",
+      "overlapping_sources": "Source paths overlap",
+      "duplicate_namespace": "Duplicate destination path within plan",
+      "chain_stopped": "Earlier action stopped the chain",
+      "directory_manifest_required": "Directory manifest is required",
+      "source_path": "Invalid source path",
+      "quarantine_conflict": "Quarantine path conflict",
+      "extraction_manifest_required": "Archive extraction manifest is required",
+      "unsupported_action": "Unsupported action type",
+      "source_target_overlap": "Source and destination paths overlap",
+      "protected_source": "Source path is protected",
+      "namespace_ancestor_conflict": "Destination conflicts with an ancestor directory",
+      "target_path": "Invalid destination path",
+      "rename_limit": "Automatic rename attempts exceeded the limit",
+      "planned_target_protected": "Planned destination path is protected",
+      "target_is_directory": "Destination path is an existing directory",
+      "absolute_path_required": "Absolute path is required",
+      "normalized_leaf_path_required": "Normalized leaf path is required"
+    }
   },
   "legacy_import": {
     "invalid": "Invalid or unsupported INI input ({reason})",
@@ -360,7 +391,26 @@
     "settings_save_failed": "Floating-target settings could not be saved."
   },
   "platform": {
-    "operation_failed": "Platform operation failed ({operation}: {reason})"
+    "operation_failed": "Platform operation failed ({operation}: {reason})",
+    "operations": {
+      "trash": "Move to Recycle Bin",
+      "secret_read": "Read credential",
+      "secret_write": "Write credential",
+      "secret_delete": "Delete credential",
+      "autostart_read": "Read autostart",
+      "autostart_write": "Update autostart",
+      "lock_probe": "File lock probe",
+      "file_dialog": "System file dialog",
+      "image_decode": "Image decode",
+      "sendto_read": "Read Send To shortcut",
+      "sendto_write": "Update Send To shortcut"
+    },
+    "reasons": {
+      "unavailable": "System feature unavailable",
+      "permission_denied": "Permission denied",
+      "invalid_input": "Invalid input",
+      "io": "System I/O error"
+    }
   },
   "status": {
     "planned": "Planned",
@@ -390,14 +440,47 @@
     "replace_existing": "High Risk: Replaces or trashes an existing target"
   },
   "fs": {
-    "operation_failed": "File operation failed: {reason}; target committed: {committed}"
+    "operation_failed": "File operation failed: {reason}; target committed: {committed}",
+    "reasons": {
+      "conflict": "Destination conflict",
+      "unsupported": "Unsupported filesystem or file type",
+      "permission_denied": "Permission denied",
+      "invalid_path": "Invalid path",
+      "verification": "Post-write verification failed",
+      "source_changed": "Source changed during operation",
+      "cancelled": "Operation cancelled",
+      "io": "I/O error",
+      "platform": "Platform filesystem error"
+    }
   },
   "executor": {
-    "result": "Execution result: {reason}"
+    "result": "Execution result: {reason}",
+    "reasons": {
+      "started": "Started",
+      "succeeded": "Succeeded",
+      "skipped": "Skipped",
+      "preview_rejected": "Refused during preview",
+      "ancestor_changed": "Parent directory changed before execution",
+      "operation_failed": "File operation failed",
+      "target_changed": "Destination changed before execution",
+      "source_changed": "Source file changed before execution",
+      "unavailable_step_input": "Previous step output is unavailable",
+      "committed_evidence_unavailable": "Committed execution evidence is unavailable",
+      "partial_failure": "One or more steps failed",
+      "completed": "Completed"
+    }
   },
   "ledger": {
     "operation_failed": "Ledger operation failed: {reason}",
-    "schema_unsupported": "Unsupported ledger schema {actual}; supported version: {expected}"
+    "schema_unsupported": "Unsupported ledger schema {actual}; supported version: {expected}",
+    "reasons": {
+      "busy": "Ledger database is busy",
+      "unsupported_schema": "Unsupported ledger schema version",
+      "invalid_input": "Invalid ledger input",
+      "invalid_data": "Corrupted or invalid ledger data",
+      "not_found": "Ledger record not found",
+      "storage": "Ledger storage error"
+    }
   },
   "undo": {
     "record_missing": "Execution record is missing; undo skipped",
@@ -660,5 +743,9 @@
   },
   "archive": {
     "bomb_suspected": "Archive rejected: abnormal decompression expansion ratio detected."
+  },
+  "common": {
+    "yes": "Yes",
+    "no": "No"
   }
 }

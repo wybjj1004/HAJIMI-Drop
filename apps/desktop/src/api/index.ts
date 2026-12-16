@@ -72,7 +72,22 @@ export const dropPreviewApi = {
   reject: (id: string) => invoke<void>("reject_drop_preview", { id }),
   result: (id: string) => invoke<DropExecutionResult | null>("get_drop_execution_result", { id }),
   recent: () => invoke<DropExecutionResult[]>("get_recent_drop_execution_results"),
+  dismissResult: (id: string) => invoke<void>("dismiss_drop_execution_result", { id }),
 };
+
+export function canApprovePlan(
+  plan: DropPreview,
+  selectedIds: ReadonlySet<number>,
+  approvedHighRiskIds: ReadonlySet<number>,
+): boolean {
+  const chosenChains = plan.chains.filter(
+    (chain) => chain.steps.length > 0 && selectedIds.has(chain.chain_index),
+  );
+  if (chosenChains.length === 0) return false;
+  return chosenChains.every(
+    (chain) => !chain.requires_high_risk_approval || approvedHighRiskIds.has(chain.chain_index),
+  );
+}
 
 export type PreviewSnapshot = {
   pending: DropPreview[];
@@ -91,6 +106,8 @@ export function createPreviewController(
   const approved = new Map<string, Set<number>>();
   const freshlyRefreshed = new Set<string>();
   const activeLists = new Set<Set<string>>();
+  const activeOutcomeLists = new Set<Set<string>>();
+  const dismissedOutcomes = new Set<string>();
   let subscribed = false;
   let error: string | undefined;
   let busyId: string | undefined;
@@ -154,7 +171,25 @@ export function createPreviewController(
       }
       try { await reconcile(); } catch { /* The host event listener may still deliver a preview. */ }
       try {
-        for (const result of await api.recent()) outcomes.set(result.id, result);
+        const changedOutcomeIds = new Set<string>();
+        activeOutcomeLists.add(changedOutcomeIds);
+        let recentResults: DropExecutionResult[];
+        try {
+          recentResults = await api.recent();
+        } finally {
+          activeOutcomeLists.delete(changedOutcomeIds);
+        }
+        const recentIds = new Set(recentResults.map(({ id }) => id));
+        for (const result of recentResults) {
+          if (!dismissedOutcomes.has(result.id) && !changedOutcomeIds.has(result.id)) {
+            outcomes.set(result.id, result);
+          }
+        }
+        for (const [id, entry] of outcomes.entries()) {
+          if (!("unknown" in entry) && !changedOutcomeIds.has(id) && !recentIds.has(id)) {
+            outcomes.delete(id);
+          }
+        }
       } catch { /* Preview controls remain usable if result recovery is temporarily unavailable. */ }
       emit();
     },
@@ -164,6 +199,15 @@ export function createPreviewController(
     },
     isRiskApproved(id: string, chain: DropPreviewChain) {
       return approved.get(id)?.has(chain.chain_index) ?? false;
+    },
+    canApprove(id: string) {
+      const plan = pending.get(id);
+      if (!plan || busyId !== undefined) return false;
+      return canApprovePlan(
+        plan,
+        selected.get(id) ?? new Set<number>(),
+        approved.get(id) ?? new Set<number>(),
+      );
     },
     setSelected(id: string, chain: DropPreviewChain, value: boolean) {
       const choices = selected.get(id);
@@ -239,6 +283,8 @@ export function createPreviewController(
       try {
         const result = await api.approve(id, selectedIds, approvedHighRiskIds);
         remove(id);
+        dismissedOutcomes.delete(id);
+        for (const changedIds of activeOutcomeLists) changedIds.add(id);
         outcomes.set(id, result);
       } catch (reason) {
         const key = typeof reason === "string" ? reason : "";
@@ -250,6 +296,8 @@ export function createPreviewController(
         } else {
           // Approval may have crossed the host boundary. Keep a tombstone and never replay it.
           remove(id);
+          dismissedOutcomes.delete(id);
+          for (const changedIds of activeOutcomeLists) changedIds.add(id);
           outcomes.set(id, { id, unknown: true });
           error = "settings.preview_outcome_unknown";
         }
@@ -262,13 +310,21 @@ export function createPreviewController(
       if (!outcomes.has(id)) return;
       try {
         const result = await api.result(id);
-        if (result) outcomes.set(id, result);
+        if (result) {
+          for (const changedIds of activeOutcomeLists) changedIds.add(id);
+          outcomes.set(id, result);
+        }
       } catch { /* A result lookup is read-only. Preserve the no-replay tombstone. */ }
       emit();
     },
-    dismissResult(id: string) {
+    async dismissResult(id: string) {
+      dismissedOutcomes.add(id);
+      for (const changedIds of activeOutcomeLists) changedIds.add(id);
       outcomes.delete(id);
       emit();
+      try {
+        await api.dismissResult(id);
+      } catch { /* Local dismissal already applied; best-effort backend cache eviction. */ }
     },
     async rejectAll() {
       for (const id of [...pending.keys()]) await this.reject(id);

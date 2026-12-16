@@ -6,20 +6,23 @@ import type { LocalizedMessage } from "../api";
 import {
   action,
   actions,
+  clearProfileDraft,
   condition,
   conditions,
   copyRuleToProfile,
   decodeFile,
   getProfiles,
   type Item,
+  loadProfileEditorWithDraft,
   move,
   newRule,
   ProfileEditor,
   type Rule,
   stringify,
+  writeProfileDraft,
 } from "../api/profiles";
 import { badge, banner, icon } from "./panel";
-import { summarizeActions, summarizeConditions, summarizeRuleNatural } from "./viewFormat";
+import { formatLocalizedMessage, summarizeActions, summarizeConditions, summarizeRuleNatural } from "./viewFormat";
 import {
   applyPickedFolder,
   classifyRulesShortcut,
@@ -45,8 +48,8 @@ import {
 } from "./ruleForm";
 
 const root = document.querySelector<HTMLElement>("#rules")!;
-const draftKey = "hajimi.profile-draft.v1";
 let editor: ProfileEditor | undefined;
+let activeLocale: Locale | undefined;
 let t: ReturnType<typeof translator>;
 let active: Rule | undefined;
 let selectedRule: Rule | undefined;
@@ -127,20 +130,14 @@ function toggleSwitch(ariaLabel: string, checked: boolean, update: (value: boole
   return wrapper;
 }
 
-const translate = (message: LocalizedMessage) => profileText(t).message(message);
+const translate = (message: LocalizedMessage) =>
+  activeLocale ? formatLocalizedMessage(activeLocale, message) : profileText(t).message(message);
 function note(key: string, params: Record<string, unknown> = {}) {
   notice = { key: `rules.${key}`, params };
 }
 function remember() {
   if (!editor) return;
-  try {
-    const backup = editor.backup();
-    if (backup) localStorage.setItem(draftKey, backup);
-    else localStorage.removeItem(draftKey);
-    storageFailed = false;
-  } catch {
-    storageFailed = true;
-  }
+  storageFailed = !writeProfileDraft(localStorage, editor.backup());
 }
 function changed() {
   notice = undefined;
@@ -405,6 +402,7 @@ function browseFolderButton(
 
 type SyncHooks = {
   syncSummary: () => void;
+  syncAdvancedConditions?: () => void;
   onQuickPatternInput?: (value: string) => void;
   onAdvancedPatternInput?: (value: string) => void;
   onQuickTargetInput?: (value: string) => void;
@@ -601,9 +599,14 @@ function ruleForm(rule: Rule, title: HTMLElement, syncSummary: () => void, ancho
   matchInput.placeholder = r(matchState.isRegex ? "quick_regex_placeholder" : "quick_match_placeholder");
 
   let isRegex = matchState.isRegex;
+  const matchHint = el("p", r(isRegex ? "quick_regex_hint" : "quick_match_hint"), "field-hint");
   matchInput.oninput = () => {
-    writeQuickMatch(rule, matchInput.value, isRegex);
-    hooks.onQuickPatternInput?.(matchInput.value);
+    const change = writeQuickMatch(rule, matchInput.value, isRegex);
+    if (change === "inserted" || change === "removed") {
+      hooks.syncAdvancedConditions?.();
+    } else if (change === "updated") {
+      hooks.onQuickPatternInput?.(matchInput.value);
+    }
     syncSummary();
     changed();
   };
@@ -614,8 +617,14 @@ function ruleForm(rule: Rule, title: HTMLElement, syncSummary: () => void, ancho
   regexBox.checked = isRegex;
   regexBox.onchange = () => {
     isRegex = regexBox.checked;
-    writeQuickMatch(rule, matchInput.value, isRegex);
-    redraw(anchorId);
+    matchInput.placeholder = r(isRegex ? "quick_regex_placeholder" : "quick_match_placeholder");
+    matchHint.textContent = r(isRegex ? "quick_regex_hint" : "quick_match_hint");
+    const change = writeQuickMatch(rule, matchInput.value, isRegex);
+    if (change !== "unchanged") {
+      hooks.syncAdvancedConditions?.();
+      syncSummary();
+      changed();
+    }
   };
   regexSwitch.append(regexBox, el("span", r("quick_regex_toggle")));
 
@@ -629,7 +638,7 @@ function ruleForm(rule: Rule, title: HTMLElement, syncSummary: () => void, ancho
   matchWrap.append(
     matchHead,
     matchInput,
-    el("p", r(isRegex ? "quick_regex_hint" : "quick_match_hint"), "field-hint"),
+    matchHint,
   );
 
   // ③ Action
@@ -769,12 +778,13 @@ function ruleForm(rule: Rule, title: HTMLElement, syncSummary: () => void, ancho
   });
 
   const advSummary = el("summary", "", "advanced-summary");
+  const advBadge = badge(
+    r("advanced_summary", { conditions: rule.conditions.length, actions: rule.actions.length }),
+    hasAdvancedConfig(rule) ? "accent" : "neutral",
+  );
   advSummary.append(
     el("span", r("advanced_toggle"), "advanced-summary-title"),
-    badge(
-      r("advanced_summary", { conditions: rule.conditions.length, actions: rule.actions.length }),
-      hasAdvancedConfig(rule) ? "accent" : "neutral",
-    ),
+    advBadge,
   );
   advanced.append(advSummary);
 
@@ -809,9 +819,21 @@ function ruleForm(rule: Rule, title: HTMLElement, syncSummary: () => void, ancho
     }),
   );
 
+  let conditionsSection = itemList(rule, "conditions", hooks);
+  hooks.syncAdvancedConditions = () => {
+    const next = itemList(rule, "conditions", hooks);
+    conditionsSection.replaceWith(next);
+    conditionsSection = next;
+    advBadge.textContent = r("advanced_summary", {
+      conditions: rule.conditions.length,
+      actions: rule.actions.length,
+    });
+    advBadge.dataset.tone = hasAdvancedConfig(rule) ? "accent" : "neutral";
+  };
+
   advBody.append(
     basic,
-    itemList(rule, "conditions", hooks),
+    conditionsSection,
     itemList(rule, "actions", hooks),
   );
   advanced.append(advBody);
@@ -1207,22 +1229,33 @@ export function openQuickRuleForPattern(pattern: string) {
   target?.select();
 }
 
+export function clearRulesDraft() {
+  storageFailed = !clearProfileDraft(localStorage);
+  active = undefined;
+  selectedRule = undefined;
+  copyTargetRule = undefined;
+  editor?.discard();
+}
+
 export function renderRules(locale: Locale) {
+  activeLocale = locale;
   t = translator(locale);
   render();
 }
-export async function loadRules() {
+export async function loadRules(options: { discardDraft?: boolean } = {}) {
   notice = undefined;
+  if (options.discardDraft) {
+    clearRulesDraft();
+  }
   try {
     const state = await getProfiles();
-    let backup: string | null = null;
-    try {
-      backup = localStorage.getItem(draftKey);
-    } catch {
-      storageFailed = true;
-    }
-    editor = new ProfileEditor(state, backup);
-    if (backup) note("restored");
+    const loaded = loadProfileEditorWithDraft(state, localStorage, options);
+    editor = loaded.editor;
+    storageFailed = loaded.storageFailed;
+    active = undefined;
+    selectedRule = undefined;
+    copyTargetRule = undefined;
+    if (loaded.restored) note("restored");
   } catch (error) {
     note(error === "rules.precision" ? "precision" : "load_failed");
   }

@@ -1,3 +1,6 @@
+import type { BackupRestoreSummary } from "../api/dialogs.ts";
+import type { TranslateFn } from "./viewFormat.ts";
+
 export type FloatingStyle = "glass" | "fluent_dark" | "fluent_light" | "classic";
 export type FloatingSize = "small" | "medium" | "large";
 
@@ -85,6 +88,40 @@ export function normalizeProfileImages(value: unknown): Record<string, string> {
     }
   }
   return result;
+}
+
+export function pruneProfileImages(
+  value: unknown,
+  availableProfiles: ReadonlyArray<readonly [string, string]>,
+): Record<string, string> {
+  const normalized = normalizeProfileImages(value);
+  const validIds = new Set(availableProfiles.map(([id]) => id));
+  const result: Record<string, string> = {};
+  for (const [id, imagePath] of Object.entries(normalized)) {
+    if (validIds.has(id)) {
+      result[id] = imagePath;
+    }
+  }
+  return result;
+}
+
+export function formatBackupRestoreMessage(summary: BackupRestoreSummary, t: TranslateFn): string {
+  const params: Record<string, unknown> = {
+    profiles: summary.profiles_count,
+    watches: summary.watches_restored,
+    skipped: summary.watches_skipped,
+    downgraded: summary.watches_downgraded,
+  };
+  if (summary.watches_skipped > 0 && summary.watches_downgraded > 0) {
+    return t("settings.backup_restored_skipped_and_downgraded", params);
+  }
+  if (summary.watches_downgraded > 0) {
+    return t("settings.backup_restored_downgraded", params);
+  }
+  if (summary.watches_skipped > 0) {
+    return t("settings.backup_restored_with_skipped", params);
+  }
+  return t("settings.backup_restored", params);
 }
 
 export function syncRadioCards(cards: readonly RadioCardTarget[], selected: string): void {

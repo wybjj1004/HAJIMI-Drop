@@ -9,6 +9,7 @@ import {
   normalizeFloatingSize,
   normalizeFloatingStyle,
   normalizeProfileImages,
+  pruneProfileImages,
   resolveScopedImage,
   syncRadioCards,
   syncTooltip,
@@ -52,6 +53,7 @@ let selectedSize: FloatingSize = "medium";
 let globalImagePath = "";
 let profileImageMap: Record<string, string> = {};
 let availableProfiles: [string, string][] = [];
+let profilesLoaded = false;
 let hydrated = false;
 let previewTimer: ReturnType<typeof setTimeout> | undefined;
 
@@ -110,7 +112,15 @@ function syncImageInputForScope() {
   image.value = resolveScopedImage(imageScope.value, globalImagePath, profileImageMap);
 }
 
+function sanitizeProfileImages(): Record<string, string> {
+  profileImageMap = profilesLoaded
+    ? pruneProfileImages(profileImageMap, availableProfiles)
+    : normalizeProfileImages(profileImageMap);
+  return profileImageMap;
+}
+
 function renderScopeOptions() {
+  sanitizeProfileImages();
   const previous = imageScope.value;
   const t = locale ? translator(locale) : undefined;
   const globalLabel = t ? t("settings.floating_image_scope_global") : "";
@@ -139,7 +149,7 @@ function buildPayload(): FloatingSettingsPayload {
     wheel_switch_profile: wheelSwitch.checked,
     lock_position: lockPosition.checked,
     auto_hide_edge: autoHideEdge.checked,
-    profile_images: { ...profileImageMap },
+    profile_images: { ...sanitizeProfileImages() },
   };
 }
 
@@ -296,6 +306,8 @@ export async function refreshFloatingProfiles() {
   try {
     const state = await getProfiles();
     availableProfiles = state.profiles;
+    profilesLoaded = true;
+    sanitizeProfileImages();
     renderScopeOptions();
   } catch {
     /* Leave existing options intact when profile host is unavailable. */
@@ -309,6 +321,7 @@ export async function loadFloatingTarget() {
     syncSizeButtons(normalizeFloatingSize(value.size));
     globalImagePath = value.image ?? "";
     profileImageMap = normalizeProfileImages(value.profile_images);
+    sanitizeProfileImages();
     opacity.value = String(value.opacity);
     previewSetting.checked = value.always_preview;
     wheelSwitch.checked = value.wheel_switch_profile ?? true;
@@ -327,11 +340,14 @@ export async function loadFloatingTarget() {
 document.querySelector<HTMLFormElement>("#floating-settings")!.addEventListener("submit", async (event) => {
   event.preventDefault();
   status.textContent = "";
+  if (!profilesLoaded) await refreshFloatingProfiles();
   const settings = buildPayload();
   try {
     await invoke("set_floating_settings", { settings });
-    status.textContent = translator(locale!)("settings.floating_saved");
+    if (locale) status.textContent = translator(locale)("settings.floating_saved");
   } catch (error) {
-    status.textContent = translator(locale!)(typeof error === "string" ? error : "settings.save_failed");
+    if (locale) {
+      status.textContent = translator(locale)(typeof error === "string" ? error : "settings.save_failed");
+    }
   }
 });

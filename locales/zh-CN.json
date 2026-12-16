@@ -51,6 +51,8 @@
     "backup_exported": "已备份 {profiles} 个配置与 {watches} 个监控目录到 {path}",
     "backup_restored": "已恢复 {profiles} 个配置与 {watches} 个监控目录。",
     "backup_restored_with_skipped": "已恢复 {profiles} 个配置与 {watches} 个监控目录（已安全跳过 {skipped} 个本机不存在或无效的目录）。",
+    "backup_restored_downgraded": "已恢复 {profiles} 个配置与 {watches} 个监控目录（出于安全保护，已将 {downgraded} 个自动执行监控目录降级为仅收集待确认模式）。",
+    "backup_restored_skipped_and_downgraded": "已恢复 {profiles} 个配置与 {watches} 个监控目录（已安全跳过 {skipped} 个本机不存在或无效的目录；出于安全保护，已将 {downgraded} 个自动执行监控目录降级为仅收集待确认模式）。",
     "language": "界面语言",
     "refresh": "刷新列表",
     "hint": "将语言包（.json）放入数据目录的 locales 文件夹后，刷新列表即可选择。",
@@ -331,7 +333,36 @@
   },
   "planner": {
     "rejected": "拒绝生成此计划（{reason}）",
-    "review_required": "整个动作链需要审批"
+    "review_required": "整个动作链需要审批",
+    "reasons": {
+      "source_authority": "无法安全验证源文件身份",
+      "mtime_range": "文件修改时间超出支持范围",
+      "source_snapshot_changed": "源文件在规划期间发生变化",
+      "archive_manifest_invalid": "无法安全读取归档清单",
+      "target_authority": "无法安全检查目标路径",
+      "namespace_changed": "目标路径在规划期间发生变化",
+      "ancestor_authority": "无法安全验证上级目录",
+      "input_limit": "输入项目数量超过安全上限",
+      "content_observation_invalid": "源文件内容校验无效",
+      "duplicate_source": "重复的源路径",
+      "overlapping_sources": "源路径相互包含重叠",
+      "duplicate_namespace": "计划内存在重复的目标路径",
+      "chain_stopped": "前序动作已停止，未继续执行",
+      "directory_manifest_required": "缺少目录内容清单",
+      "source_path": "源路径无效",
+      "quarantine_conflict": "隔离区临时路径冲突",
+      "extraction_manifest_required": "缺少归档解压清单",
+      "unsupported_action": "动作类型不受支持",
+      "source_target_overlap": "源路径与目标路径重叠",
+      "protected_source": "源路径受保护，禁止修改",
+      "namespace_ancestor_conflict": "目标路径与上级目录冲突",
+      "target_path": "目标路径无效",
+      "rename_limit": "自动重命名尝试次数超过上限",
+      "planned_target_protected": "目标路径受保护，禁止覆盖",
+      "target_is_directory": "目标位置已存在同名文件夹",
+      "absolute_path_required": "需要绝对路径",
+      "normalized_leaf_path_required": "需要规范化的完整文件或目录路径"
+    }
   },
   "legacy_import": {
     "invalid": "无效或不支持的 INI 输入（{reason}）",
@@ -360,7 +391,26 @@
     "settings_save_failed": "无法保存悬浮框设置。"
   },
   "platform": {
-    "operation_failed": "平台操作失败（{operation}：{reason}）"
+    "operation_failed": "平台操作失败（{operation}：{reason}）",
+    "operations": {
+      "trash": "移至回收站",
+      "secret_read": "读取凭据",
+      "secret_write": "写入凭据",
+      "secret_delete": "删除凭据",
+      "autostart_read": "读取开机自启",
+      "autostart_write": "更新开机自启",
+      "lock_probe": "文件占用探测",
+      "file_dialog": "系统文件对话框",
+      "image_decode": "图像解码",
+      "sendto_read": "读取「发送到」菜单",
+      "sendto_write": "更新「发送到」菜单"
+    },
+    "reasons": {
+      "unavailable": "系统功能不可用",
+      "permission_denied": "权限不足",
+      "invalid_input": "参数无效",
+      "io": "系统读写错误"
+    }
   },
   "status": {
     "planned": "已规划",
@@ -390,14 +440,47 @@
     "replace_existing": "高危：覆盖现有目标或将其移至回收站"
   },
   "fs": {
-    "operation_failed": "文件操作失败：{reason}；目标已提交：{committed}"
+    "operation_failed": "文件操作失败：{reason}；目标已提交：{committed}",
+    "reasons": {
+      "conflict": "目标路径已存在冲突",
+      "unsupported": "文件系统或文件类型不受支持",
+      "permission_denied": "权限不足",
+      "invalid_path": "路径无效或含非法成分",
+      "verification": "写入后完整性校验未通过",
+      "source_changed": "源文件在操作期间发生变化",
+      "cancelled": "操作已取消",
+      "io": "磁盘读写失败",
+      "platform": "系统文件接口错误"
+    }
   },
   "executor": {
-    "result": "执行结果：{reason}"
+    "result": "执行结果：{reason}",
+    "reasons": {
+      "started": "已开始",
+      "succeeded": "已成功",
+      "skipped": "已跳过",
+      "preview_rejected": "预览阶段已拒绝执行",
+      "ancestor_changed": "上级目录在执行前发生变化",
+      "operation_failed": "文件操作失败",
+      "target_changed": "目标路径在执行前发生变化",
+      "source_changed": "源文件在执行前发生变化",
+      "unavailable_step_input": "前序步骤未产生可用输入",
+      "committed_evidence_unavailable": "无法记录已提交结果证据",
+      "partial_failure": "部分或全部步骤失败",
+      "completed": "已完成"
+    }
   },
   "ledger": {
     "operation_failed": "账本操作失败：{reason}",
-    "schema_unsupported": "不支持账本版本 {actual}；支持版本：{expected}"
+    "schema_unsupported": "不支持账本版本 {actual}；支持版本：{expected}",
+    "reasons": {
+      "busy": "账本数据库正忙",
+      "unsupported_schema": "不支持的账本结构版本",
+      "invalid_input": "账本参数无效",
+      "invalid_data": "账本数据损坏或格式无效",
+      "not_found": "未找到对应账本记录",
+      "storage": "账本存储读写失败"
+    }
   },
   "undo": {
     "record_missing": "执行记录不存在，已跳过撤销",
@@ -633,7 +716,7 @@
     "placeholder_photo_created_ym": "照片创建年月",
     "advanced_toggle": "高级条件与多步流水线",
     "advanced_summary": "{conditions} 个条件 · {actions} 步动作",
-    "opaque_quick_hint": "主动作为保留的自定义动作，请在下方高级区域查看。",
+    "opaque_quick_hint": "主要动作属于保留的自定义动作，请展开高级选项编辑。",
     "summary_any_item": "所有适用项",
     "summary_action_with_target": "{action}到 {target}",
     "rule_duplicate": "复制规则",
@@ -660,5 +743,9 @@
   },
   "archive": {
     "bomb_suspected": "已拒绝归档：检测到异常的解压膨胀比，疑似压缩炸弹。"
+  },
+  "common": {
+    "yes": "是",
+    "no": "否"
   }
 }

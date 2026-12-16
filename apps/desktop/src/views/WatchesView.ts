@@ -16,6 +16,7 @@ import {
   applyWatchMode,
   cancelIgnoreDrawer,
   createIgnoreDrawerState,
+  formatLocalizedMessage,
   pruneIgnoreDrawers,
   WATCH_MODES,
   type IgnoreDrawerState,
@@ -341,7 +342,7 @@ function watchForm(form: HTMLElement) {
       } else {
         if (drawerState.error) {
           const err = message(drawerState.error);
-          body.append(banner("error", t(err.key, err.params), "error"));
+          body.append(banner("error", formatLocalizedMessage(locale, err), "error"));
         }
         const area = node("textarea");
         area.className = "mono-input";
@@ -462,7 +463,7 @@ function reviewForm(form: HTMLElement) {
   }
 
   if (outcome) {
-    form.append(renderResult(outcome, t, () => {
+    form.append(renderResult(outcome, locale, () => {
       outcome = undefined;
       draw("review");
     }));
@@ -487,7 +488,7 @@ function reviewForm(form: HTMLElement) {
     meta.append(
       badge(item.profile_id, "neutral", "mono-badge"),
       node("span", new Date(item.time).toLocaleString(), "meta-time"),
-      badge(t(item.reason.key, item.reason.params), "caution"),
+      badge(formatLocalizedMessage(locale, item.reason), "caution"),
     );
     card.append(head, meta);
 
@@ -507,7 +508,7 @@ function reviewForm(form: HTMLElement) {
             node("strong", hit.name),
             badge(hit.rule_id, "neutral", "mono-badge"),
           );
-          m.append(mh, node("p", t(hit.reason.key, hit.reason.params), "preview-note"));
+          m.append(mh, node("p", formatLocalizedMessage(locale, hit.reason), "preview-note"));
           matches.append(m);
         }
         inspectBox.append(matches);
@@ -515,7 +516,7 @@ function reviewForm(form: HTMLElement) {
 
       if (chain.steps.length) {
         const steps = node("ol", "", "preview-steps");
-        for (const step of chain.steps) steps.append(renderStep(step, t));
+        for (const step of chain.steps) steps.append(renderStep(step, locale));
         inspectBox.append(steps);
       }
 
@@ -531,7 +532,7 @@ function reviewForm(form: HTMLElement) {
           );
           riskBox.append(riskHead);
           for (const risk of chain.risks) {
-            riskBox.append(node("p", t(risk.key, risk.params), "risk-detail"));
+            riskBox.append(node("p", formatLocalizedMessage(locale, risk), "risk-detail"));
           }
           riskBox.append(
             check(t("settings.preview_select_chain"), session.chosen, (value) => {
@@ -586,7 +587,7 @@ function draw(page: Page) {
   statusWrap.setAttribute("role", "status");
   if (state.failure) {
     const err = message(state.failure);
-    statusWrap.append(banner("error", t(err.key, err.params), "error"));
+    statusWrap.append(banner("error", formatLocalizedMessage(locale, err), "error"));
   } else if (state.status) {
     statusWrap.append(node("p", t(state.status), "section-status"));
   }
@@ -609,13 +610,17 @@ export function renderWatches(
   draw("review");
 }
 
-export function loadWatches(page: Page) {
+export function loadWatches(page: Page): Promise<void> {
   if (page === "review") {
-    void perform(page, () => list(0));
-  } else {
-    void perform(page, async () => {
-      watches = await api.watches();
-      ignoreDrawers.clear();
+    return perform(page, async () => {
+      outcome = undefined;
+      await list(0);
     });
   }
+  return perform(page, async () => {
+    watches = await api.watches();
+    draft = undefined;
+    removing = undefined;
+    ignoreDrawers.clear();
+  });
 }

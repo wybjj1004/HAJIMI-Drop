@@ -1,6 +1,8 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
+import { clearMocks, mockIPC } from "@tauri-apps/api/mocks";
 import {
+  canApprovePlan,
   createPreviewController,
   dropPreviewApi,
   type DropExecutionResult,
@@ -25,7 +27,12 @@ const result: DropExecutionResult = {
 };
 
 function fakeApi(overrides: Partial<typeof dropPreviewApi> = {}): typeof dropPreviewApi {
-  return { ...dropPreviewApi, subscribe: async () => {}, ...overrides };
+  return {
+    ...dropPreviewApi,
+    subscribe: async () => {},
+    dismissResult: async () => {},
+    ...overrides,
+  };
 }
 
 test("a denied event subscription still restores pending plans and recent results", async () => {
@@ -205,4 +212,127 @@ test("reject removes the plan and refresh failures cannot keep a stale approval 
   await controller.refresh("old");
   assert.deepEqual(controller.snapshot().pending, []);
   assert.equal(controller.snapshot().error, "drop.planning_failed");
+});
+
+test("dropPreviewApi.dismissResult invokes dismiss_drop_execution_result with exact id payload", async (context) => {
+  Object.defineProperty(globalThis, "window", { configurable: true, value: {} });
+  context.after(() => {
+    clearMocks();
+    Reflect.deleteProperty(globalThis, "window");
+  });
+
+  const calls: Array<[string, unknown]> = [];
+  mockIPC((command, payload) => {
+    calls.push([command, payload]);
+    return null;
+  });
+
+  await dropPreviewApi.dismissResult("plan-42");
+  assert.deepEqual(calls, [["dismiss_drop_execution_result", { id: "plan-42" }]]);
+});
+
+test("dismissResult persists dismissal to host so reopening never resurrects old execution results", async () => {
+  const hostRecent = new Map<string, DropExecutionResult>([[result.id, result]]);
+  const dismissedIds: string[] = [];
+  const api = fakeApi({
+    list: async () => [],
+    recent: async () => [...hostRecent.values()],
+    dismissResult: async (id) => {
+      dismissedIds.push(id);
+      hostRecent.delete(id);
+    },
+  });
+
+  const firstSession = createPreviewController(api);
+  await firstSession.load();
+  assert.deepEqual(firstSession.snapshot().outcomes, [result]);
+
+  await firstSession.dismissResult(result.id);
+  assert.deepEqual(dismissedIds, [result.id]);
+  assert.deepEqual(firstSession.snapshot().outcomes, []);
+
+  // Reopening Settings WebView creates a fresh controller and reloads from host.
+  const reopenedSession = createPreviewController(api);
+  await reopenedSession.load();
+  assert.deepEqual(reopenedSession.snapshot().outcomes, []);
+});
+
+test("approval button eligibility requires >= 1 selected chain and explicit confirmation for every selected high-risk chain", () => {
+  const multiPlan: DropPreview = {
+    id: "multi",
+    chains: [
+      preview.chains[0],
+      preview.chains[1],
+      {
+        chain_index: 2,
+        source: "danger2.bat",
+        selected_by_default: false,
+        requires_high_risk_approval: true,
+        risks: [],
+        matches: [],
+        steps: [
+          {
+            rule_id: "r2",
+            action: "action.delete_permanent",
+            from: "danger2.bat",
+            to: null,
+            status: "planned",
+            conflict: false,
+            conflict_policy: null,
+            within_plan: false,
+            reason: null,
+            warning_details: [],
+          },
+        ],
+      },
+      {
+        chain_index: 3,
+        source: "unmatched.bin",
+        selected_by_default: false,
+        requires_high_risk_approval: false,
+        risks: [],
+        matches: [],
+        steps: [],
+      },
+    ],
+  };
+
+  // Pure helper checks
+  assert.equal(canApprovePlan(multiPlan, new Set(), new Set()), false);
+  assert.equal(canApprovePlan(multiPlan, new Set([3]), new Set()), false);
+  assert.equal(canApprovePlan(multiPlan, new Set([0]), new Set()), true);
+  assert.equal(canApprovePlan(multiPlan, new Set([0, 1]), new Set()), false);
+  assert.equal(canApprovePlan(multiPlan, new Set([0, 1]), new Set([1])), true);
+  assert.equal(canApprovePlan(multiPlan, new Set([1, 2]), new Set([1])), false);
+  assert.equal(canApprovePlan(multiPlan, new Set([1, 2]), new Set([1, 2])), true);
+
+  // Live controller sync checks as checkboxes toggle
+  const controller = createPreviewController(fakeApi());
+  controller.receive(multiPlan);
+  // Default selects safe chain 0 -> enabled
+  assert.equal(controller.canApprove("multi"), true);
+
+  // Unchecking chain 0 leaves 0 selected -> disabled
+  controller.setSelected("multi", multiPlan.chains[0], false);
+  assert.equal(controller.canApprove("multi"), false);
+
+  // Selecting high-risk chain 1 without confirmation -> disabled
+  controller.setSelected("multi", multiPlan.chains[1], true);
+  assert.equal(controller.canApprove("multi"), false);
+
+  // Checking high-risk confirmation for chain 1 -> enabled
+  controller.setRiskApproved("multi", multiPlan.chains[1], true);
+  assert.equal(controller.canApprove("multi"), true);
+
+  // Selecting second high-risk chain 2 without confirming it -> disabled again
+  controller.setSelected("multi", multiPlan.chains[2], true);
+  assert.equal(controller.canApprove("multi"), false);
+
+  // Confirming chain 2 -> enabled
+  controller.setRiskApproved("multi", multiPlan.chains[2], true);
+  assert.equal(controller.canApprove("multi"), true);
+
+  // Unchecking confirmation on chain 1 -> disabled
+  controller.setRiskApproved("multi", multiPlan.chains[1], false);
+  assert.equal(controller.canApprove("multi"), false);
 });

@@ -91,23 +91,36 @@ export function readQuickMatch(rule: Rule): QuickMatchState {
   };
 }
 
+export type QuickMatchChange = "unchanged" | "updated" | "inserted" | "removed";
+
 /**
  * Losslessly updates the primary match condition (first name_glob/name_regex)
  * without touching any other advanced conditions (size, date, exif, etc.).
+ * Clearing the field removes the primary match condition instead of leaving an
+ * empty pattern that breaks FilterMode::All rules.
  */
-export function writeQuickMatch(rule: Rule, pattern: string, isRegex: boolean): void {
+export function writeQuickMatch(rule: Rule, pattern: string, isRegex: boolean): QuickMatchChange {
   const targetType = isRegex ? "name_regex" : "name_glob";
   const index = findPrimaryMatchIndex(rule);
+  if (pattern.trim().length === 0) {
+    if (index >= 0) {
+      rule.conditions.splice(index, 1);
+      return "removed";
+    }
+    return "unchanged";
+  }
   if (index >= 0) {
     const existing = rule.conditions[index];
+    const changed = existing.type !== targetType || existing.pattern !== pattern;
     existing.type = targetType;
     existing.pattern = pattern;
     if (typeof existing.case_sensitive !== "boolean") {
       existing.case_sensitive = false;
     }
-    return;
+    return changed ? "updated" : "unchanged";
   }
   rule.conditions.unshift({ type: targetType, pattern, case_sensitive: false });
+  return "inserted";
 }
 
 export function readQuickAction(rule: Rule): QuickActionState {

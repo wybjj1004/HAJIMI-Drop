@@ -94,11 +94,80 @@ test("4-field quick match inserts a new condition cleanly when only non-name con
     continue_matching: false,
   };
   assert.deepEqual(readQuickMatch(rule), { pattern: "", isRegex: false, conditionIndex: -1 });
-  writeQuickMatch(rule, "*.zip; /temp_*", false);
+  assert.equal(writeQuickMatch(rule, "*.zip; /temp_*", false), "inserted");
   assert.equal(rule.conditions.length, 2);
   assert.equal(rule.conditions[0].type, "name_glob");
   assert.equal(rule.conditions[0].pattern, "*.zip; /temp_*");
   assert.equal(rule.conditions[1].type, "size");
+});
+
+test("quick match insertion shifts extension-only conditions and triggers advanced index resync", () => {
+  const rule: Rule = {
+    id: "r-ext",
+    name: "PDFs",
+    enabled: true,
+    target_kind: "file",
+    filter_mode: "all",
+    conditions: [{ type: "extension", values: ["pdf"], case_sensitive: false }],
+    actions: [action("move")],
+    continue_matching: false,
+  };
+
+  let resyncCount = 0;
+  let removeHandlers: Array<() => void> = [];
+  const bindAdvancedRemoveHandlers = () => {
+    removeHandlers = rule.conditions.map((_, i) => () => {
+      rule.conditions.splice(i, 1);
+    });
+  };
+  bindAdvancedRemoveHandlers();
+
+  const change = writeQuickMatch(rule, "*.pdf", false);
+  assert.equal(change, "inserted");
+  if (change === "inserted" || change === "removed") {
+    resyncCount++;
+    bindAdvancedRemoveHandlers();
+  }
+  assert.equal(resyncCount, 1);
+  assert.deepEqual(
+    rule.conditions.map((c) => c.type),
+    ["name_glob", "extension"],
+  );
+
+  // Removing the extension condition now uses its synced index (1), keeping the newly typed name_glob intact.
+  removeHandlers[1]();
+  assert.equal(rule.conditions.length, 1);
+  assert.equal(rule.conditions[0].type, "name_glob");
+  assert.equal(rule.conditions[0].pattern, "*.pdf");
+});
+
+test("clearing quick match removes the primary condition cleanly without leaving empty patterns", () => {
+  const rule: Rule = {
+    id: "r-clear",
+    name: "Docs",
+    enabled: true,
+    target_kind: "file",
+    filter_mode: "all",
+    conditions: [
+      { type: "name_glob", pattern: "*.docx", case_sensitive: false },
+      { type: "extension", values: ["docx"], case_sensitive: false },
+    ],
+    actions: [action("move")],
+    continue_matching: false,
+  };
+
+  assert.equal(writeQuickMatch(rule, "", false), "removed");
+  assert.deepEqual(rule.conditions, [{ type: "extension", values: ["docx"], case_sensitive: false }]);
+
+  // Whitespace-only input on a rule with no primary match never inserts an empty condition.
+  assert.equal(writeQuickMatch(rule, "   \t ", false), "unchanged");
+  assert.deepEqual(rule.conditions, [{ type: "extension", values: ["docx"], case_sensitive: false }]);
+
+  // Inserting regex and clearing with whitespace removes it cleanly.
+  assert.equal(writeQuickMatch(rule, "^report_\\d+$", true), "inserted");
+  assert.equal(rule.conditions[0].type, "name_regex");
+  assert.equal(writeQuickMatch(rule, "   ", true), "removed");
+  assert.deepEqual(rule.conditions, [{ type: "extension", values: ["docx"], case_sensitive: false }]);
 });
 
 test("4-field quick action updates action[0] while preserving action[1..] and opaque actions", () => {

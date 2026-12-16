@@ -1,7 +1,7 @@
 import { translator, type Locale } from "../i18n";
 import { historyFilter, operations as api, type Row, undoHint, type UndoOutcome } from "../api/operations";
 import { badge, banner, button, field, group, icon, message, node, pathFlow } from "./panel";
-import { statusTone, undoStatusCapsule } from "./viewFormat";
+import { formatLocalizedMessage, statusTone, undoStatusCapsule } from "./viewFormat";
 
 const root = document.querySelector<HTMLElement>("#history")!;
 let locale: Locale;
@@ -118,7 +118,7 @@ function draw() {
   live.setAttribute("role", "status");
   if (failure) {
     const err = message(failure);
-    live.append(banner("error", t(err.key, err.params), "error"));
+    live.append(banner("error", formatLocalizedMessage(locale, err), "error"));
   } else if (busy || !rows.length) {
     const empty = node("div", "", "fluent-card empty-card");
     empty.append(node("p", t(busy ? "monitor.wait" : run !== null ? "journal.noActions" : "journal.empty")));
@@ -144,7 +144,7 @@ function draw() {
         line.append(
           badge(`#${result.execution_record_id}`, "neutral", "mono-badge"),
           badge(t(`status.${result.status}`), statusTone(result.status)),
-          node("span", t(result.message.key, result.message.params), "undo-report-msg"),
+          node("span", formatLocalizedMessage(locale, result.message), "undo-report-msg"),
         );
         list.append(line);
       }
@@ -182,7 +182,7 @@ function draw() {
     );
     if (row.committed) actionLine.append(badge(t("settings.preview_committed"), "ok"));
     body.append(actionLine, pathFlow(row.source, row.target ?? undefined));
-    if (row.message.key) body.append(node("p", t(row.message.key, row.message.params), "history-msg"));
+    if (row.message.key) body.append(node("p", formatLocalizedMessage(locale, row.message), "history-msg"));
 
     card.append(head, body);
 
@@ -237,10 +237,10 @@ export function renderHistory(next: Locale) {
   draw();
 }
 
-export function loadHistory(id?: number) {
-  if (busy) return;
+export function loadHistory(id?: number): Promise<void> {
+  if (busy) return Promise.resolve();
   loaded = true;
   run = id ?? null;
   if (id !== undefined) fields.fill("");
-  void query();
+  return query();
 }

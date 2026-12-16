@@ -209,3 +209,172 @@ test("sticky save controls reduce the scroll area and never accept a drop", () =
   f.send("pointerup", 401);
   assert.equal(f.editor.dirty, false);
 });
+
+function containerFixture(options: {
+  initialScrollTop?: number;
+  containerTop?: number;
+  clientHeight?: number;
+  scrollHeight?: number;
+  footerTop?: number;
+  listOffsetTop?: number;
+  useContentClass?: boolean;
+} = {}) {
+  const names = ["Sort", "Archive", "Final pass"];
+  const json = JSON.stringify({
+    id: "p",
+    name: "P",
+    schema_version: 1,
+    rules: names.map((name) => ({ id: name, name, actions: [], conditions: [] })),
+  });
+  const editor = new ProfileEditor({ profiles: [["p", "P"]], path: null, json });
+  const rules = editor.draft!.rules;
+  const containerTop = options.containerTop ?? 0;
+  const clientHeight = options.clientHeight ?? 500;
+  const scrollHeight = options.scrollHeight ?? 1200;
+  const footerTop = options.footerTop ?? (containerTop + clientHeight);
+  const listOffsetTop = options.listOffsetTop ?? 80;
+  const useContentClass = options.useContentClass ?? true;
+  const container = {
+    scrollTop: options.initialScrollTop ?? 200,
+    clientHeight,
+    scrollHeight,
+    parentElement: null as unknown,
+    getBoundingClientRect: () => ({ top: containerTop, bottom: containerTop + clientHeight }),
+  };
+  const cards = names.map(() => ({
+    classList: new class extends Set<string> {
+      remove(name: string) {
+        this.delete(name);
+      }
+    }(),
+  }));
+  let captured: number | undefined;
+  const handles = cards.map((card) =>
+    Object.assign(new EventTarget(), {
+      closest: () => card,
+      setPointerCapture(id: number) {
+        captured = id;
+      },
+      hasPointerCapture(id: number) {
+        return captured === id;
+      },
+      releasePointerCapture() {
+        captured = undefined;
+      },
+    })
+  );
+  let windowScrollCalls = 0;
+  let frame: FrameRequestCallback | undefined;
+  const view = Object.assign(new EventTarget(), {
+    innerHeight: containerTop + clientHeight,
+    getComputedStyle: () => ({ overflowY: "auto" }),
+    scrollBy() {
+      windowScrollCalls++;
+    },
+    requestAnimationFrame(fn: FrameRequestCallback) {
+      frame = fn;
+      return 1;
+    },
+    cancelAnimationFrame() {
+      frame = undefined;
+    },
+  });
+  const list = Object.assign(new EventTarget(), {
+    isConnected: true,
+    parentElement: container,
+    closest: (selector: string) => (useContentClass && selector === ".content" ? container : null),
+    ownerDocument: {
+      defaultView: view,
+      elementFromPoint(x: number, y: number) {
+        if (x < 20 || y < containerTop || y >= footerTop) return null;
+        const card = cards[Math.floor((y + container.scrollTop - 200) / 100)];
+        return { closest: () => card ?? null };
+      },
+    },
+    querySelectorAll: () => cards,
+    nextElementSibling: {
+      getBoundingClientRect: () => ({ top: footerTop, height: Math.max(0, containerTop + clientHeight - footerTop) }),
+    },
+    getBoundingClientRect: () => ({
+      top: containerTop + listOffsetTop - container.scrollTop,
+      bottom: containerTop + listOffsetTop + 1070 - container.scrollTop,
+    }),
+  });
+  const cancel = bindRuleDrag(list as unknown as HTMLElement, (from, to) => {
+    move(rules, from, to);
+  });
+  function pointer(type: string, y: number, x = 100, id = 9) {
+    return Object.assign(new Event(type, { cancelable: true }), {
+      clientX: x,
+      clientY: y,
+      button: 0,
+      isPrimary: true,
+      pointerId: id,
+    });
+  }
+  function start(i: number) {
+    const event = pointer("pointerdown", 220 + i * 100);
+    Object.defineProperty(event, "target", {
+      value: {
+        closest: (selector: string) => (selector === ".drag-handle" ? handles[i] : null),
+      },
+    });
+    list.dispatchEvent(event);
+  }
+  function send(type: string, y: number, x = 100) {
+    view.dispatchEvent(pointer(type, y, x));
+  }
+  return {
+    container,
+    cards,
+    cancel,
+    start,
+    send,
+    tick() {
+      const fn = frame;
+      frame = undefined;
+      fn?.(0);
+    },
+    get windowScrollCalls() {
+      return windowScrollCalls;
+    },
+  };
+}
+
+test("dragging near top and bottom edges of .content scrolls container scrollTop instead of window", () => {
+  // Bottom edge (respecting sticky save bar) scrolls .content down
+  const down = containerFixture({ initialScrollTop: 200, containerTop: 20, clientHeight: 500, footerTop: 460 });
+  down.start(0);
+  down.send("pointermove", 435);
+  down.tick();
+  assert.equal(down.container.scrollTop, 212);
+  assert.equal(down.windowScrollCalls, 0);
+  down.tick();
+  assert.equal(down.container.scrollTop, 224);
+  down.send("pointerup", 435);
+  down.tick();
+  assert.equal(down.container.scrollTop, 224);
+
+  // Top edge scrolls .content up and clamps at 0
+  const up = containerFixture({ initialScrollTop: 20, containerTop: 20, clientHeight: 500, listOffsetTop: 0 });
+  up.start(1);
+  up.send("pointermove", 35);
+  up.tick();
+  assert.equal(up.container.scrollTop, 8);
+  assert.equal(up.windowScrollCalls, 0);
+  up.tick();
+  assert.equal(up.container.scrollTop, 0);
+  up.tick();
+  assert.equal(up.container.scrollTop, 0);
+  up.send("pointerup", 35);
+});
+
+test("dragging inside a generic scrollable ancestor without .content class scrolls that ancestor", () => {
+  const f = containerFixture({ initialScrollTop: 150, useContentClass: false });
+  f.start(0);
+  f.send("pointermove", 485);
+  f.tick();
+  assert.equal(f.container.scrollTop, 162);
+  assert.equal(f.windowScrollCalls, 0);
+  f.send("pointerup", 485);
+});

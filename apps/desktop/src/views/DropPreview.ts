@@ -11,16 +11,18 @@ import {
   type PreviewSnapshot,
 } from "../api";
 import { badge, banner, icon, node, pathFlow, pathLabel } from "./panel";
-import { extractUnmatchedPattern, formatByteSize, formatLocalTimestamp, statusTone } from "./viewFormat";
+import {
+  extractUnmatchedPattern,
+  formatByteSize,
+  formatLocalTimestamp,
+  formatLocalizedMessage,
+  statusTone,
+} from "./viewFormat";
 
 const controller = createPreviewController(undefined, renderSnapshot);
 let locale: Locale | undefined;
 let initialized = false;
 let onCreateRule: ((pattern: string) => void) | undefined;
-
-function translatedMessage(message: LocalizedMessage, t: ReturnType<typeof translator>) {
-  return t(message.key, message.params);
-}
 
 function actionButton(
   label: string,
@@ -51,14 +53,15 @@ function checkbox(
   return wrapper;
 }
 
-function detailLine(label: string, message: LocalizedMessage, t: ReturnType<typeof translator>, tone?: "caution" | "error") {
+function detailLine(label: string, message: LocalizedMessage, activeLocale: Locale, tone?: "caution" | "error") {
   const row = node("p", "", tone ? "preview-note preview-note-warn" : "preview-note");
   if (tone) row.dataset.tone = tone;
-  row.append(node("strong", `${label}: `), document.createTextNode(translatedMessage(message, t)));
+  row.append(node("strong", `${label}: `), document.createTextNode(formatLocalizedMessage(activeLocale, message)));
   return row;
 }
 
-export function renderStep(step: DropPreviewStep, t: ReturnType<typeof translator>) {
+export function renderStep(step: DropPreviewStep, activeLocale: Locale) {
+  const t = translator(activeLocale);
   const block = node("li", "", "preview-step");
   if (step.conflict) block.dataset.conflict = "true";
 
@@ -88,10 +91,10 @@ export function renderStep(step: DropPreviewStep, t: ReturnType<typeof translato
     block.append(banner("warning", detail, step.within_plan ? "caution" : "error"));
   }
   if (step.reason) {
-    block.append(detailLine(t("settings.preview_reason"), step.reason, t));
+    block.append(detailLine(t("settings.preview_reason"), step.reason, activeLocale));
   }
   for (const warning of step.warning_details) {
-    block.append(detailLine(t("settings.preview_warning"), warning, t, "caution"));
+    block.append(detailLine(t("settings.preview_warning"), warning, activeLocale, "caution"));
   }
   return block;
 }
@@ -101,8 +104,9 @@ function renderChain(
   chain: DropPreviewChain,
   index: number,
   snapshot: PreviewSnapshot,
-  t: ReturnType<typeof translator>,
+  activeLocale: Locale,
 ) {
+  const t = translator(activeLocale);
   const host = node("section", "", "preview-chain");
   const chosen = controller.isSelected(plan.id, chain);
   const locked = snapshot.busyId === plan.id;
@@ -168,7 +172,7 @@ function renderChain(
         node("strong", match.name),
         badge(match.rule_id, "neutral", "mono-badge"),
       );
-      section.append(matchHead, detailLine(t("settings.preview_reason"), match.reason, t));
+      section.append(matchHead, detailLine(t("settings.preview_reason"), match.reason, activeLocale));
       matches.append(section);
     }
     children.push(matches);
@@ -177,7 +181,7 @@ function renderChain(
   const unmatched = chain.matches.length === 0 || chain.steps.length === 0;
   if (chain.steps.length) {
     const list = node("ol", "", "preview-steps");
-    for (const step of chain.steps) list.append(renderStep(step, t));
+    for (const step of chain.steps) list.append(renderStep(step, activeLocale));
     children.push(list);
   }
 
@@ -213,7 +217,7 @@ function renderChain(
     );
     riskBox.append(riskHead);
     for (const risk of chain.risks) {
-      riskBox.append(node("p", translatedMessage(risk, t), "risk-detail"));
+      riskBox.append(node("p", formatLocalizedMessage(activeLocale, risk), "risk-detail"));
     }
     if (chain.requires_high_risk_approval) {
       riskBox.append(
@@ -233,7 +237,8 @@ function renderChain(
   return host;
 }
 
-function renderPlan(plan: DropPreview, snapshot: PreviewSnapshot, t: ReturnType<typeof translator>) {
+function renderPlan(plan: DropPreview, snapshot: PreviewSnapshot, activeLocale: Locale) {
+  const t = translator(activeLocale);
   const card = node("article", "", "preview-card");
   const total = plan.chains.length;
   const chosen = plan.chains.filter((chain) => controller.isSelected(plan.id, chain)).length;
@@ -261,7 +266,7 @@ function renderPlan(plan: DropPreview, snapshot: PreviewSnapshot, t: ReturnType<
   heading.append(titleGroup, headActions);
 
   card.append(heading, node("p", t("settings.preview_description"), "preview-subtitle"));
-  plan.chains.forEach((chain, index) => card.append(renderChain(plan, chain, index, snapshot, t)));
+  plan.chains.forEach((chain, index) => card.append(renderChain(plan, chain, index, snapshot, activeLocale)));
   if (snapshot.error) card.append(banner("error", t(snapshot.error), "error"));
 
   const actions = node("div", "", "preview-actions");
@@ -270,7 +275,7 @@ function renderPlan(plan: DropPreview, snapshot: PreviewSnapshot, t: ReturnType<
       disabled: snapshot.busyId !== undefined,
     }),
     actionButton(t("settings.preview_approve"), () => controller.approve(plan.id), {
-      disabled: snapshot.busyId !== undefined,
+      disabled: !controller.canApprove(plan.id),
       primary: true,
     }),
   );
@@ -278,7 +283,8 @@ function renderPlan(plan: DropPreview, snapshot: PreviewSnapshot, t: ReturnType<
   return card;
 }
 
-export function renderResult(outcome: PreviewOutcome, t: ReturnType<typeof translator>, done?: () => void) {
+export function renderResult(outcome: PreviewOutcome, activeLocale: Locale, done?: () => void) {
+  const t = translator(activeLocale);
   const card = node("article", "", "preview-card preview-result");
   if ("unknown" in outcome) {
     card.dataset.tone = "error";
@@ -331,7 +337,7 @@ export function renderResult(outcome: PreviewOutcome, t: ReturnType<typeof trans
       meta.append(badge(t(`status.${step.status}`), statusTone(step.status)));
       if (step.committed) meta.append(badge(t("settings.preview_committed"), "ok"));
       if (step.message?.key && step.message.key !== `status.${step.status}`) {
-        meta.append(node("span", translatedMessage(step.message, t), "result-step-msg"));
+        meta.append(node("span", formatLocalizedMessage(activeLocale, step.message), "result-step-msg"));
       }
       row.append(
         pathFlow(step.from, step.to, t(`status.${step.status}`)),
@@ -371,8 +377,8 @@ function renderSnapshot(snapshot: PreviewSnapshot) {
         ? ""
         : t("settings.preview_empty");
   list.replaceChildren();
-  snapshot.pending.forEach((plan) => list.append(renderPlan(plan, snapshot, t)));
-  snapshot.outcomes.forEach((outcome) => list.append(renderResult(outcome, t)));
+  snapshot.pending.forEach((plan) => list.append(renderPlan(plan, snapshot, locale!)));
+  snapshot.outcomes.forEach((outcome) => list.append(renderResult(outcome, locale!)));
   if ((snapshot.pending.length || snapshot.outcomes.length) && !dialog.open) dialog.showModal();
   if (!snapshot.pending.length && !snapshot.outcomes.length && dialog.open) dialog.close();
 }
@@ -393,7 +399,7 @@ export async function loadPendingDropPreviews() {
     document.querySelector<HTMLDialogElement>("#drop-preview")!.addEventListener("cancel", (event) => {
       event.preventDefault();
       if (controller.snapshot().pending.length) void controller.rejectAll();
-      else controller.snapshot().outcomes.forEach((outcome) => controller.dismissResult(outcome.id));
+      else controller.snapshot().outcomes.forEach((outcome) => void controller.dismissResult(outcome.id));
     });
   }
   await controller.load();

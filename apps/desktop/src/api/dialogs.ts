@@ -21,6 +21,7 @@ export type BackupRestoreSummary = {
   profiles_count: number;
   watches_restored: number;
   watches_skipped: number;
+  watches_downgraded: number;
   language: string | null;
 };
 
