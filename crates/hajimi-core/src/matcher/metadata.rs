@@ -5,7 +5,7 @@ use super::{
 };
 use crate::{
     fs_ops::{BoundFile, FsPlatform, NodeKind, NodeMetadata},
-    Condition, CoreError, FilterMode, Rule, TargetKind,
+    AudioTagField, Condition, CoreError, FilterMode, Rule, TargetKind,
 };
 use sha2::{Digest, Sha256};
 use std::{
@@ -34,6 +34,7 @@ pub struct FileObservations {
     pub sha256: Option<String>,
     pub text: Option<String>,
     pub exif: std::collections::BTreeMap<String, String>,
+    pub audio_tags: std::collections::BTreeMap<AudioTagField, String>,
 }
 
 /// One candidate, one lifetime of observations; successes AND failures are cached separately.
@@ -157,6 +158,14 @@ impl<'a> LazyFileContext<'a> {
 
     pub(crate) fn has_cached_exif(&self) -> bool {
         self.exif.get().is_some_and(Option::is_some)
+    }
+
+    pub fn audio_tag(&self, tag: AudioTagField) -> Option<String> {
+        if self.candidate.is_dir {
+            return None;
+        }
+        self.observations
+            .and_then(|observations| observations.audio_tags.get(&tag).cloned())
     }
 
     /// Lowercase 64-digit SHA-256, suitable for TemplateContext.hash. Fixed 64 KiB buffer.
@@ -514,8 +523,19 @@ pub struct MetadataMatcher {
 enum CompiledCondition {
     Basic(BasicCondition),
     Hash(String),
-    Text { value: String, sensitive: bool },
-    Exif { tag: String, value: String },
+    Text {
+        value: String,
+        sensitive: bool,
+    },
+    Exif {
+        tag: String,
+        value: String,
+    },
+    AudioTag {
+        tag: AudioTagField,
+        value: String,
+        sensitive: bool,
+    },
 }
 
 impl MetadataMatcher {
@@ -553,6 +573,26 @@ impl MetadataMatcher {
                             tag: tag.clone(),
                             value: value.clone(),
                         }
+                    }
+                    Condition::AudioTag {
+                        tag,
+                        value,
+                        case_sensitive,
+                    } => CompiledCondition::AudioTag {
+                        tag: *tag,
+                        value: if *case_sensitive {
+                            value.clone()
+                        } else {
+                            value.to_lowercase()
+                        },
+                        sensitive: *case_sensitive,
+                    },
+                    Condition::Unknown(unknown) => {
+                        return Err(config_error(
+                            "matcher.condition_unsupported",
+                            index,
+                            unknown.condition_type(),
+                        ));
                     }
                     _ => CompiledCondition::Basic(BasicCondition::compile(condition, index)?),
                 })
@@ -605,6 +645,18 @@ impl MetadataMatcher {
                         }
                         CompiledCondition::Exif { tag, value } => {
                             context.exif_value(tag)? == *value
+                        }
+                        CompiledCondition::AudioTag {
+                            tag,
+                            value,
+                            sensitive,
+                        } => {
+                            let actual = context.audio_tag(*tag)?;
+                            if *sensitive {
+                                actual.contains(value)
+                            } else {
+                                actual.to_lowercase().contains(value)
+                            }
                         }
                     })
                 })

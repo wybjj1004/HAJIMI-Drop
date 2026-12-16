@@ -161,6 +161,20 @@ impl BasicCondition {
             Condition::Exif { .. } => {
                 return Err(config_error("matcher.condition_unsupported", index, "exif"))
             }
+            Condition::AudioTag { .. } => {
+                return Err(config_error(
+                    "matcher.condition_unsupported",
+                    index,
+                    "audio_tag",
+                ))
+            }
+            Condition::Unknown(unknown) => {
+                return Err(config_error(
+                    "matcher.condition_unsupported",
+                    index,
+                    unknown.condition_type(),
+                ))
+            }
         })
     }
 

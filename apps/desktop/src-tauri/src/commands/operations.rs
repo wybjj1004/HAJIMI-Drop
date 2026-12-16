@@ -70,6 +70,51 @@ pub struct Filter {
     pub run: Option<i64>,
     pub offset: u64,
 }
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum UndoState {
+    Available,
+    RecoveryRequired,
+    UndoEntry,
+    NotApplied,
+    AlreadyUndone,
+    TrashRecovery,
+    NotSupported,
+}
+
+impl UndoState {
+    pub fn classify(
+        action: &ActionSpec,
+        phase: RecordPhase,
+        status: ActionStatus,
+        committed: bool,
+        uncertain: bool,
+        claimed: bool,
+    ) -> Self {
+        if uncertain {
+            return Self::RecoveryRequired;
+        }
+        if phase == RecordPhase::Undo {
+            return Self::UndoEntry;
+        }
+        if phase != RecordPhase::Execution || status != ActionStatus::Succeeded || !committed {
+            return Self::NotApplied;
+        }
+        if claimed {
+            return Self::AlreadyUndone;
+        }
+        match action {
+            ActionSpec::Delete {
+                permanent: false, ..
+            } => Self::TrashRecovery,
+            ActionSpec::Move { .. } | ActionSpec::Copy { .. } | ActionSpec::Rename { .. } => {
+                Self::Available
+            }
+            _ => Self::NotSupported,
+        }
+    }
+}
+
 #[derive(Serialize)]
 pub struct Row {
     pub id: i64,
@@ -86,6 +131,7 @@ pub struct Row {
     message: LocalizedMessage,
     uncertain: bool,
     claimed: bool,
+    pub undo_state: UndoState,
 }
 #[derive(Serialize)]
 pub struct UndoOutcome {
@@ -433,6 +479,15 @@ impl Host {
                     entry.insert((run.profile_id, self.uncertain(d.run_id)?));
                 }
                 let (profile_id, uncertain) = &runs[&d.run_id];
+                let claimed = self.ledger.undo_requested(record.id).map_err(storage)?;
+                let undo_state = UndoState::classify(
+                    &d.action,
+                    d.phase,
+                    d.status,
+                    d.committed,
+                    *uncertain,
+                    claimed,
+                );
                 Ok(Row {
                     id: record.id,
                     run_id: d.run_id,
@@ -447,7 +502,8 @@ impl Host {
                     committed: d.committed,
                     message: d.message,
                     uncertain: *uncertain,
-                    claimed: self.ledger.undo_requested(record.id).map_err(storage)?,
+                    claimed,
+                    undo_state,
                 })
             })
             .collect()
@@ -517,4 +573,252 @@ fn unique_watch_id(path: &Path, existing: &mut HashSet<String>) -> String {
         }
     }
     unreachable!("unbounded suffix space")
+}
+
+#[cfg(test)]
+mod undo_state_tests {
+    use super::UndoState;
+    use hajimi_core::{
+        ledger::{ActionStatus, RecordPhase},
+        ActionSpec, ClipboardMode, ConflictPolicy, ContinueWith, ListFormat, OnError,
+        PlaylistFormat,
+    };
+
+    #[test]
+    fn undo_state_covers_all_statuses_and_marks_all_m2_actions_not_supported() {
+        let move_action = ActionSpec::Move {
+            destination: "C:\\Out\\a.txt".into(),
+            conflict_policy: ConflictPolicy::RenameNew,
+            on_error: OnError::Stop,
+        };
+        let copy_action = ActionSpec::Copy {
+            destination: "C:\\Out\\a.txt".into(),
+            conflict_policy: ConflictPolicy::RenameNew,
+            continue_with: ContinueWith::Original,
+            on_error: OnError::Stop,
+        };
+        let rename_action = ActionSpec::Rename {
+            template: "b.txt".into(),
+            conflict_policy: ConflictPolicy::RenameNew,
+            on_error: OnError::Stop,
+        };
+        let trash_action = ActionSpec::Delete {
+            permanent: false,
+            on_error: OnError::Stop,
+        };
+        let perm_delete = ActionSpec::Delete {
+            permanent: true,
+            on_error: OnError::Stop,
+        };
+
+        assert_eq!(
+            UndoState::classify(
+                &move_action,
+                RecordPhase::Execution,
+                ActionStatus::Succeeded,
+                true,
+                true,
+                false
+            ),
+            UndoState::RecoveryRequired
+        );
+        assert_eq!(
+            UndoState::classify(
+                &move_action,
+                RecordPhase::Undo,
+                ActionStatus::Succeeded,
+                true,
+                false,
+                false
+            ),
+            UndoState::UndoEntry
+        );
+        assert_eq!(
+            UndoState::classify(
+                &move_action,
+                RecordPhase::Execution,
+                ActionStatus::Failed,
+                false,
+                false,
+                false
+            ),
+            UndoState::NotApplied
+        );
+        assert_eq!(
+            UndoState::classify(
+                &move_action,
+                RecordPhase::Execution,
+                ActionStatus::Succeeded,
+                false,
+                false,
+                false
+            ),
+            UndoState::NotApplied
+        );
+        assert_eq!(
+            UndoState::classify(
+                &move_action,
+                RecordPhase::Execution,
+                ActionStatus::Succeeded,
+                true,
+                false,
+                true
+            ),
+            UndoState::AlreadyUndone
+        );
+        assert_eq!(
+            UndoState::classify(
+                &trash_action,
+                RecordPhase::Execution,
+                ActionStatus::Succeeded,
+                true,
+                false,
+                false
+            ),
+            UndoState::TrashRecovery
+        );
+        for reversible in [&move_action, &copy_action, &rename_action] {
+            assert_eq!(
+                UndoState::classify(
+                    reversible,
+                    RecordPhase::Execution,
+                    ActionStatus::Succeeded,
+                    true,
+                    false,
+                    false
+                ),
+                UndoState::Available
+            );
+        }
+
+        let non_reversible = [
+            perm_delete,
+            ActionSpec::Ignore {
+                on_error: OnError::Stop,
+            },
+            ActionSpec::Encrypt {
+                destination: "C:\\a.hjenc".into(),
+                secret_ref: "k1".into(),
+                delete_source: false,
+                conflict_policy: ConflictPolicy::RenameNew,
+                on_error: OnError::Stop,
+            },
+            ActionSpec::Decrypt {
+                destination: "C:\\a.txt".into(),
+                secret_ref: "k1".into(),
+                delete_source: false,
+                conflict_policy: ConflictPolicy::RenameNew,
+                on_error: OnError::Stop,
+            },
+            ActionSpec::Split {
+                destination_dir: "C:\\Parts".into(),
+                chunk_bytes: 4096,
+                delete_source: false,
+                conflict_policy: ConflictPolicy::RenameNew,
+                on_error: OnError::Stop,
+            },
+            ActionSpec::Join {
+                destination: "C:\\Out\\a.bin".into(),
+                delete_parts: false,
+                conflict_policy: ConflictPolicy::RenameNew,
+                on_error: OnError::Stop,
+            },
+            ActionSpec::CreateShortcut {
+                destination: "C:\\Links\\a.lnk".into(),
+                arguments: String::new(),
+                description: String::new(),
+                conflict_policy: ConflictPolicy::RenameNew,
+                on_error: OnError::Stop,
+            },
+            ActionSpec::CopyToClipboard {
+                mode: ClipboardMode::Paths,
+                on_error: OnError::Stop,
+            },
+            ActionSpec::ChangeProperties {
+                read_only: Some(true),
+                hidden: None,
+                modified_unix_seconds: None,
+                on_error: OnError::Stop,
+            },
+            ActionSpec::Print {
+                on_error: OnError::Stop,
+            },
+            ActionSpec::OpenWith {
+                executable: "C:\\App\\view.exe".into(),
+                arguments: vec![],
+                on_error: OnError::Stop,
+            },
+            ActionSpec::CreateList {
+                destination: "C:\\Out\\list.txt".into(),
+                format: ListFormat::Txt,
+                conflict_policy: ConflictPolicy::RenameNew,
+                on_error: OnError::Stop,
+            },
+            ActionSpec::CreatePlaylist {
+                destination: "C:\\Out\\mix.m3u8".into(),
+                format: PlaylistFormat::M3u8,
+                conflict_policy: ConflictPolicy::RenameNew,
+                on_error: OnError::Stop,
+            },
+            ActionSpec::CreateGallery {
+                destination: "C:\\Out\\gallery.html".into(),
+                title: String::new(),
+                conflict_policy: ConflictPolicy::RenameNew,
+                on_error: OnError::Stop,
+            },
+        ];
+        for action in &non_reversible {
+            assert_eq!(
+                UndoState::classify(
+                    action,
+                    RecordPhase::Execution,
+                    ActionStatus::Succeeded,
+                    true,
+                    false,
+                    false
+                ),
+                UndoState::NotSupported
+            );
+        }
+
+        // Verify snake_case JSON serialization for every UndoState variant.
+        assert_eq!(
+            serde_json::to_string(&UndoState::Available).ok().as_deref(),
+            Some("\"available\"")
+        );
+        assert_eq!(
+            serde_json::to_string(&UndoState::RecoveryRequired)
+                .ok()
+                .as_deref(),
+            Some("\"recovery_required\"")
+        );
+        assert_eq!(
+            serde_json::to_string(&UndoState::UndoEntry).ok().as_deref(),
+            Some("\"undo_entry\"")
+        );
+        assert_eq!(
+            serde_json::to_string(&UndoState::NotApplied)
+                .ok()
+                .as_deref(),
+            Some("\"not_applied\"")
+        );
+        assert_eq!(
+            serde_json::to_string(&UndoState::AlreadyUndone)
+                .ok()
+                .as_deref(),
+            Some("\"already_undone\"")
+        );
+        assert_eq!(
+            serde_json::to_string(&UndoState::TrashRecovery)
+                .ok()
+                .as_deref(),
+            Some("\"trash_recovery\"")
+        );
+        assert_eq!(
+            serde_json::to_string(&UndoState::NotSupported)
+                .ok()
+                .as_deref(),
+            Some("\"not_supported\"")
+        );
+    }
 }

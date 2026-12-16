@@ -718,8 +718,13 @@ fn evaluate_cheap_conditions(
         match condition {
             Condition::HashSha256 { .. }
             | Condition::TextContains { .. }
-            | Condition::Exif { .. } => {
+            | Condition::Exif { .. }
+            | Condition::AudioTag { .. } => {
                 has_content = true;
+            }
+            Condition::Unknown(_) => {
+                // Defer invalid rule configuration reporting to Planner.
+                return Ok(Some(false));
             }
             Condition::Attribute {
                 attribute: FileAttribute::Hidden,
@@ -814,9 +819,25 @@ fn rule_actions_use_hash(rule: &Rule) -> bool {
             ActionSpec::Move { destination, .. }
             | ActionSpec::Copy { destination, .. }
             | ActionSpec::Compress { destination, .. }
-            | ActionSpec::Extract { destination, .. } => destination,
+            | ActionSpec::Extract { destination, .. }
+            | ActionSpec::Encrypt { destination, .. }
+            | ActionSpec::Decrypt { destination, .. }
+            | ActionSpec::Join { destination, .. }
+            | ActionSpec::CreateShortcut { destination, .. }
+            | ActionSpec::CreateList { destination, .. }
+            | ActionSpec::CreatePlaylist { destination, .. }
+            | ActionSpec::CreateGallery { destination, .. } => destination,
+            ActionSpec::Split {
+                destination_dir, ..
+            } => destination_dir,
             ActionSpec::Rename { template, .. } => template,
-            ActionSpec::Delete { .. } | ActionSpec::Ignore { .. } | ActionSpec::Unknown(_) => {
+            ActionSpec::Delete { .. }
+            | ActionSpec::Ignore { .. }
+            | ActionSpec::CopyToClipboard { .. }
+            | ActionSpec::ChangeProperties { .. }
+            | ActionSpec::Print { .. }
+            | ActionSpec::OpenWith { .. }
+            | ActionSpec::Unknown(_) => {
                 return false;
             }
         };

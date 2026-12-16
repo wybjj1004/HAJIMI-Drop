@@ -229,3 +229,105 @@ fn observed_numeric_wire_actions_and_profile_metadata_are_not_fake_associations(
         == Some("profile_metadata_not_imported")));
     Ok(())
 }
+
+#[test]
+fn legacy_import_refuses_rc4_crypto_marks_high_risk_and_maps_safe_m2_actions() -> TestResult {
+    use hajimi_core::{ClipboardMode, ListFormat, PlaylistFormat};
+
+    // Legacy RC4 Encrypt/Decrypt must be explicitly refused with dedicated security warning.
+    for action in ["Encrypt", "Decrypt"] {
+        let ini = format!("[Secret]\nRules=*.txt\nAction={action}\nDestination=C:\\Vault");
+        let r = import_legacy_dropit_ini(&ini)?;
+        assert!(!r.profile.rules[0].enabled);
+        assert!(matches!(
+            r.profile.rules[0].actions.as_slice(),
+            [ActionSpec::Unknown(_)]
+        ));
+        assert!(r.profile.rules[0].actions[0].ensure_supported().is_err());
+        assert!(r.warnings.iter().any(|w| w
+            .message
+            .params
+            .get("reason")
+            .and_then(serde_json::Value::as_str)
+            == Some("legacy_rc4_crypto_unsupported")));
+    }
+
+    // Print and validated local .exe Open With map to M2 actions but remain disabled + high-risk warned.
+    let ini = concat!(
+        "[PrintPdf]\nState=Enabled\nRules=*.pdf\nAction=Print\nDestination=-\n",
+        "[OpenViewer]\nState=Enabled\nRules=*.png\nAction=Open With\nDestination=\"C:\\Program Files\\Viewer\\view.exe\" --fit\n",
+        "[ShellRejected]\nState=Enabled\nRules=*.txt\nAction=Open With\nDestination=C:\\Windows\\System32\\cmd.exe\n",
+        "[MakeList]\nRules=*.txt\nAction=Create List\nDestination=C:\\Out\\files.csv\n",
+        "[MakePlaylist]\nRules=*.mp3\nAction=Create Playlist\nDestination=C:\\Out\\mix.m3u8\n",
+        "[MakeGallery]\nRules=*.jpg\nAction=Create Gallery\nDestination=C:\\Out\\photos.html\n",
+        "[MakeLink]\nRules=*.doc\nAction=Create Shortcut\nDestination=C:\\Links\n",
+        "[CopyClip]\nRules=*.txt\nAction=Copy to Clipboard\nDestination=File Names\n",
+        "[JoinParts]\nRules=*.part0001\nAction=Join\nDestination=C:\\Out\\merged.bin\n"
+    );
+    let r = import_legacy_dropit_ini(ini)?;
+    assert_eq!(r.profile.rules.len(), 9);
+    assert!(r.profile.rules.iter().all(|rule| !rule.enabled));
+    assert!(matches!(
+        r.profile.rules[0].actions[0],
+        ActionSpec::Print { .. }
+    ));
+    assert!(matches!(
+        &r.profile.rules[1].actions[0],
+        ActionSpec::OpenWith { executable, arguments, .. }
+            if executable == "C:\\Program Files\\Viewer\\view.exe" && arguments == &["--fit"]
+    ));
+    // Shell interpreter Open With must still be downgraded to Unknown.
+    assert!(matches!(
+        r.profile.rules[2].actions[0],
+        ActionSpec::Unknown(_)
+    ));
+    assert!(matches!(
+        &r.profile.rules[3].actions[0],
+        ActionSpec::CreateList {
+            format: ListFormat::Csv,
+            ..
+        }
+    ));
+    assert!(matches!(
+        &r.profile.rules[4].actions[0],
+        ActionSpec::CreatePlaylist {
+            format: PlaylistFormat::M3u8,
+            ..
+        }
+    ));
+    assert!(matches!(
+        &r.profile.rules[5].actions[0],
+        ActionSpec::CreateGallery { .. }
+    ));
+    assert!(matches!(
+        &r.profile.rules[6].actions[0],
+        ActionSpec::CreateShortcut { destination, .. } if destination == "C:\\Links/{name}.lnk"
+    ));
+    assert!(matches!(
+        &r.profile.rules[7].actions[0],
+        ActionSpec::CopyToClipboard {
+            mode: ClipboardMode::Names,
+            ..
+        }
+    ));
+    assert!(matches!(
+        &r.profile.rules[8].actions[0],
+        ActionSpec::Join {
+            delete_parts: false,
+            ..
+        }
+    ));
+    assert_eq!(
+        r.warnings
+            .iter()
+            .filter(|w| w
+                .message
+                .params
+                .get("reason")
+                .and_then(serde_json::Value::as_str)
+                == Some("high_risk_action_requires_review"))
+            .count(),
+        2
+    );
+    Ok(())
+}

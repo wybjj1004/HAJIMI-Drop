@@ -300,6 +300,19 @@
     "ignore": "忽略",
     "compress": "压缩",
     "extract": "解压",
+    "encrypt": "加密",
+    "decrypt": "解密",
+    "split": "分割文件",
+    "join": "合并文件",
+    "create_shortcut": "创建快捷方式",
+    "copy_to_clipboard": "复制到剪贴板",
+    "change_properties": "修改文件属性",
+    "print": "打印",
+    "open_with": "使用程序打开",
+    "create_list": "生成文件列表",
+    "create_playlist": "生成播放列表",
+    "create_gallery": "生成图片画廊",
+    "secret_ref_invalid": "密钥引用无效：仅允许 1–128 位 ASCII 字母、数字及 . _ -",
     "unsupported": "不支持的动作：{action_type}；已阻止执行"
   },
   "legacy_template": {
@@ -361,7 +374,8 @@
       "planned_target_protected": "目标路径受保护，禁止覆盖",
       "target_is_directory": "目标位置已存在同名文件夹",
       "absolute_path_required": "需要绝对路径",
-      "normalized_leaf_path_required": "需要规范化的完整文件或目录路径"
+      "normalized_leaf_path_required": "需要规范化的完整文件或目录路径",
+      "invalid_chunk_size": "分卷大小无效（至少 4096 字节）"
     }
   },
   "legacy_import": {
@@ -437,6 +451,8 @@
     "permanent_delete": "高危：永久删除不可恢复",
     "deceptive_executable": "高危：疑似伪装扩展名的可执行文件",
     "external_script": "高危：运行外部程序或脚本",
+    "print_action": "高危：发送文件到系统打印队列",
+    "delete_source": "高危：处理完成后删除源文件或分卷",
     "replace_existing": "高危：覆盖现有目标或将其移至回收站"
   },
   "fs": {
@@ -511,6 +527,8 @@
       "unsupported_rules": "条件不支持或无法验证",
       "unsupported_or_missing_rules": "条件缺失或不支持",
       "unsafe_unknown_or_incomplete_action": "动作不支持、不完整或需要授权",
+      "legacy_rc4_crypto_unsupported": "旧版 RC4 / .fcrt 加解密存在严重安全缺陷，已拒绝迁移；请改用现代 AEAD 加密并重新配置密钥引用",
+      "high_risk_action_requires_review": "高危动作已保持禁用，启用前请人工核对目标与权限",
       "import_disabled_pending_review": "导入规则已禁用，须人工复核",
       "profile_metadata_not_imported": "Profile 元数据未导入",
       "parent_path_unavailable": "不支持父目录路径",
@@ -582,7 +600,8 @@
       "attribute": "文件属性",
       "hash_sha256": "SHA-256 哈希",
       "text_contains": "文本包含",
-      "exif": "图像元数据"
+      "exif": "图像元数据",
+      "audio_tag": "音频 ID3 标签"
     },
     "action_fields": {
       "destination": "目标路径",

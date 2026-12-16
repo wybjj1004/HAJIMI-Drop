@@ -444,8 +444,20 @@ fn on_error(action: &ActionSpec) -> OnError {
         | ActionSpec::Delete { on_error, .. }
         | ActionSpec::Ignore { on_error }
         | ActionSpec::Compress { on_error, .. }
-        | ActionSpec::Extract { on_error, .. } => *on_error,
-        _ => OnError::Stop,
+        | ActionSpec::Extract { on_error, .. }
+        | ActionSpec::Encrypt { on_error, .. }
+        | ActionSpec::Decrypt { on_error, .. }
+        | ActionSpec::Split { on_error, .. }
+        | ActionSpec::Join { on_error, .. }
+        | ActionSpec::CreateShortcut { on_error, .. }
+        | ActionSpec::CopyToClipboard { on_error, .. }
+        | ActionSpec::ChangeProperties { on_error, .. }
+        | ActionSpec::Print { on_error }
+        | ActionSpec::OpenWith { on_error, .. }
+        | ActionSpec::CreateList { on_error, .. }
+        | ActionSpec::CreatePlaylist { on_error, .. }
+        | ActionSpec::CreateGallery { on_error, .. } => *on_error,
+        ActionSpec::Unknown(_) => OnError::Stop,
     }
 }
 fn perform(

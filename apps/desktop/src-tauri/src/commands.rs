@@ -1024,6 +1024,18 @@ fn action_key(action: &ActionSpec) -> &'static str {
         ActionSpec::Ignore { .. } => "action.ignore",
         ActionSpec::Compress { .. } => "action.compress",
         ActionSpec::Extract { .. } => "action.extract",
+        ActionSpec::Encrypt { .. } => "action.encrypt",
+        ActionSpec::Decrypt { .. } => "action.decrypt",
+        ActionSpec::Split { .. } => "action.split",
+        ActionSpec::Join { .. } => "action.join",
+        ActionSpec::CreateShortcut { .. } => "action.create_shortcut",
+        ActionSpec::CopyToClipboard { .. } => "action.copy_to_clipboard",
+        ActionSpec::ChangeProperties { .. } => "action.change_properties",
+        ActionSpec::Print { .. } => "action.print",
+        ActionSpec::OpenWith { .. } => "action.open_with",
+        ActionSpec::CreateList { .. } => "action.create_list",
+        ActionSpec::CreatePlaylist { .. } => "action.create_playlist",
+        ActionSpec::CreateGallery { .. } => "action.create_gallery",
         ActionSpec::Unknown(_) => "action.unsupported",
     }
 }

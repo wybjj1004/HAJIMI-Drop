@@ -1,8 +1,8 @@
 //! Startup preferences (Windows HKCU autostart + start-hidden-to-tray) and native Win32
 //! folder/image picker Tauri commands.
-#![allow(unsafe_code)] // Atomic MoveFileExW persistence is confined to save_startup_config_unlocked.
 
 use crate::{
+    atomic_io::write_atomic_replace,
     i18n::{Language, Locale},
     paths::{entry, is_unsafe_local_path, DataPaths, Mode},
 };
@@ -14,17 +14,11 @@ use hajimi_platform::{
 };
 use serde::{Deserialize, Serialize};
 use std::{
-    env,
-    fs::{self, OpenOptions},
-    io::{self, Write},
-    os::windows::ffi::OsStrExt,
+    env, fs, io,
     path::{Path, PathBuf},
     sync::Mutex,
 };
 use tauri::{Runtime, State, WebviewWindow};
-use windows_sys::Win32::Storage::FileSystem::{
-    MoveFileExW, MOVEFILE_REPLACE_EXISTING, MOVEFILE_WRITE_THROUGH,
-};
 
 pub const STARTUP_FILE: &str = "startup.json";
 const AUTOSTART_NAME: &str = "HAJIMI-Drop";
@@ -32,7 +26,6 @@ const IMAGE_FILTER_SPEC: &str = "*.bmp;*.png;*.jpg;*.jpeg;*.ico";
 const BMP_FILTER_SPEC: &str = "*.bmp";
 
 static STARTUP_LOCK: Mutex<()> = Mutex::new(());
-static STARTUP_TMP_SEQ: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
 
 #[derive(Debug, Default, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default, deny_unknown_fields)]
@@ -88,46 +81,8 @@ fn mutate_startup_config(
 }
 
 fn save_startup_config_unlocked(path: &Path, config: &StartupConfig) -> io::Result<()> {
-    let parent = path
-        .parent()
-        .ok_or_else(|| io::Error::from(io::ErrorKind::InvalidInput))?;
-    if !entry(parent)?.is_some_and(|meta| meta.is_dir())
-        || entry(path)?.is_some_and(|meta| !meta.is_file())
-    {
-        return Err(io::Error::from(io::ErrorKind::InvalidInput));
-    }
     let bytes = serde_json::to_vec(config).map_err(io::Error::other)?;
-    let temp = path.with_extension(format!(
-        "{}.{}.tmp",
-        std::process::id(),
-        STARTUP_TMP_SEQ.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
-    ));
-    let mut file = OpenOptions::new()
-        .write(true)
-        .create_new(true)
-        .open(&temp)?;
-    let result = file.write_all(&bytes).and_then(|()| file.sync_all());
-    drop(file);
-    if let Err(err) = result {
-        let _ = fs::remove_file(&temp);
-        return Err(err);
-    }
-    let temp_wide: Vec<u16> = temp.as_os_str().encode_wide().chain([0]).collect();
-    let path_wide: Vec<u16> = path.as_os_str().encode_wide().chain([0]).collect();
-    // SAFETY: both UTF-16 buffers are NUL-terminated and live for the duration of MoveFileExW.
-    if unsafe {
-        MoveFileExW(
-            temp_wide.as_ptr(),
-            path_wide.as_ptr(),
-            MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH,
-        )
-    } == 0
-    {
-        let err = io::Error::last_os_error();
-        let _ = fs::remove_file(&temp);
-        return Err(err);
-    }
-    Ok(())
+    write_atomic_replace(path, &bytes)
 }
 
 /// Returns whether the floating drop target should be shown immediately when installed at startup.

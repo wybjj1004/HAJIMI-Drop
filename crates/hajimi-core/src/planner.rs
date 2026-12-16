@@ -1,7 +1,8 @@
 //! Pure deterministic preview. A plan is not filesystem authority.
 use crate::{
     matcher::{FileObservations, RuleMatch},
-    ActionSpec, ConflictPolicy, CoreError, LocalizedMessage, Profile,
+    validate_secret_ref, ActionSpec, AudioTagField, ConflictPolicy, CoreError, LocalizedMessage,
+    Profile,
 };
 use chrono::NaiveDateTime;
 
@@ -53,6 +54,16 @@ pub struct Conflict {
     pub policy: ConflictPolicy,
     pub within_plan: bool,
 }
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(tag = "kind", content = "value", rename_all = "snake_case")]
+pub enum PlanOutput {
+    LocalFile(String),
+    LocalMulti(Vec<String>),
+    BatchAggregate(String),
+    SideEffectOnly,
+    RemoteTarget(String),
+}
+
 #[derive(Debug, Clone, PartialEq)]
 pub struct PlanStep {
     pub rule_index: usize,
@@ -60,6 +71,7 @@ pub struct PlanStep {
     pub action: ActionSpec,
     pub from: String,
     pub to: Option<String>,
+    pub output: PlanOutput,
     pub status: StepStatus,
     pub conflict: Option<Conflict>,
     pub warnings: Vec<LocalizedMessage>,
@@ -102,16 +114,49 @@ impl Planner {
             existing: vec![],
         };
         Self::build_plan(&input)?;
+        let sample_id3 = std::collections::BTreeMap::from([
+            (AudioTagField::Title, "Title".to_owned()),
+            (AudioTagField::Artist, "Artist".to_owned()),
+            (AudioTagField::Album, "Album".to_owned()),
+            (AudioTagField::Year, "2026".to_owned()),
+            (AudioTagField::Genre, "Rock".to_owned()),
+            (AudioTagField::Track, "01".to_owned()),
+        ]);
+        let sample_exif = std::collections::BTreeMap::from([
+            ("Make".to_owned(), "Camera".to_owned()),
+            ("Model".to_owned(), "ModelX".to_owned()),
+            ("DateTimeOriginal".to_owned(), "2026-01-01".to_owned()),
+        ]);
         for rule in input.profile.rules.iter().filter(|r| r.enabled) {
             for action in &rule.actions {
+                if let ActionSpec::Encrypt { secret_ref, .. }
+                | ActionSpec::Decrypt { secret_ref, .. } = action
+                {
+                    validate_secret_ref(secret_ref)?;
+                }
+                if let ActionSpec::Split { chunk_bytes, .. } = action {
+                    if *chunk_bytes < 4096 {
+                        return Err(problem("invalid_chunk_size").into());
+                    }
+                }
                 let (text, mode) = match action {
                     ActionSpec::Rename { template, .. } => (template, TemplateMode::Rename),
                     ActionSpec::Move { destination, .. }
                     | ActionSpec::Copy { destination, .. }
                     | ActionSpec::Compress { destination, .. }
-                    | ActionSpec::Extract { destination, .. } => {
+                    | ActionSpec::Extract { destination, .. }
+                    | ActionSpec::Encrypt { destination, .. }
+                    | ActionSpec::Decrypt { destination, .. }
+                    | ActionSpec::Join { destination, .. }
+                    | ActionSpec::CreateShortcut { destination, .. }
+                    | ActionSpec::CreateList { destination, .. }
+                    | ActionSpec::CreatePlaylist { destination, .. }
+                    | ActionSpec::CreateGallery { destination, .. } => {
                         (destination, TemplateMode::Destination)
                     }
+                    ActionSpec::Split {
+                        destination_dir, ..
+                    } => (destination_dir, TemplateMode::Destination),
                     _ => continue,
                 };
                 // Validate static path structure even for rules that no input will match.
@@ -123,6 +168,8 @@ impl Planner {
                     modified: Some(Default::default()),
                     counter: Some(1),
                     hash: Some("abcdef"),
+                    id3: Some(&sample_id3),
+                    exif: Some(&sample_exif),
                 };
                 let path = Template::parse(text)?.expand(&sample, mode)?.value;
                 if mode == TemplateMode::Destination
@@ -340,8 +387,16 @@ impl Planner {
             return Err(problem("input_limit").into());
         }
         for rule in input.profile.rules.iter().filter(|r| r.enabled) {
+            for condition in &rule.conditions {
+                condition.ensure_supported()?;
+            }
             for action in &rule.actions {
                 action.ensure_supported()?;
+                if let ActionSpec::Encrypt { secret_ref, .. }
+                | ActionSpec::Decrypt { secret_ref, .. } = action
+                {
+                    validate_secret_ref(secret_ref)?;
+                }
             }
         }
         let evaluator = Evaluator::compile(&input.profile)?;
@@ -365,6 +420,8 @@ impl Planner {
                     .exif
                     .iter()
                     .any(|(k, v)| k.len() > 64 || v.len() > 8192)
+                || content.audio_tags.len() > 16
+                || content.audio_tags.values().any(|v| v.len() > 8192)
             {
                 return Err(problem("content_observation_invalid").into());
             }
@@ -457,21 +514,14 @@ impl Planner {
                 chain.matches.push(hit);
                 for (action_index, action) in rule.actions.iter().enumerate() {
                     if !alive {
-                        if matches!(
-                            action,
-                            ActionSpec::Delete {
-                                permanent: true,
-                                ..
-                            }
-                        ) {
-                            risk(&mut chain, "risk.permanent_delete");
-                        }
+                        record_action_risks(&mut chain, action);
                         chain.steps.push(PlanStep {
                             rule_index,
                             action_index,
                             action: action.clone(),
                             from: current.clone(),
                             to: None,
+                            output: PlanOutput::SideEffectOnly,
                             status: StepStatus::NotReached(problem("chain_stopped")),
                             conflict: None,
                             warnings: vec![],
@@ -484,16 +534,12 @@ impl Planner {
                         action: action.clone(),
                         from: current.clone(),
                         to: None,
+                        output: PlanOutput::SideEffectOnly,
                         status: StepStatus::Planned,
                         conflict: None,
                         warnings: vec![],
                     };
-                    if let ActionSpec::Delete {
-                        permanent: true, ..
-                    } = action
-                    {
-                        risk(&mut chain, "risk.permanent_delete");
-                    }
+                    record_action_risks(&mut chain, action);
                     let outcome = plan_action(
                         action,
                         source,
@@ -582,6 +628,31 @@ fn risk(chain: &mut PlanChain, key: &str) {
         chain.risks.push(LocalizedMessage::new(key));
     }
 }
+fn record_action_risks(chain: &mut PlanChain, action: &ActionSpec) {
+    match action {
+        ActionSpec::Delete {
+            permanent: true, ..
+        } => risk(chain, "risk.permanent_delete"),
+        ActionSpec::OpenWith { .. } => risk(chain, "risk.external_script"),
+        ActionSpec::Print { .. } => risk(chain, "risk.print_action"),
+        ActionSpec::Encrypt {
+            delete_source: true,
+            ..
+        }
+        | ActionSpec::Decrypt {
+            delete_source: true,
+            ..
+        }
+        | ActionSpec::Split {
+            delete_source: true,
+            ..
+        }
+        | ActionSpec::Join {
+            delete_parts: true, ..
+        } => risk(chain, "risk.delete_source"),
+        _ => {}
+    }
+}
 fn on_error(action: &ActionSpec) -> crate::OnError {
     match action {
         ActionSpec::Move { on_error, .. }
@@ -590,7 +661,19 @@ fn on_error(action: &ActionSpec) -> crate::OnError {
         | ActionSpec::Delete { on_error, .. }
         | ActionSpec::Ignore { on_error }
         | ActionSpec::Compress { on_error, .. }
-        | ActionSpec::Extract { on_error, .. } => *on_error,
+        | ActionSpec::Extract { on_error, .. }
+        | ActionSpec::Encrypt { on_error, .. }
+        | ActionSpec::Decrypt { on_error, .. }
+        | ActionSpec::Split { on_error, .. }
+        | ActionSpec::Join { on_error, .. }
+        | ActionSpec::CreateShortcut { on_error, .. }
+        | ActionSpec::CopyToClipboard { on_error, .. }
+        | ActionSpec::ChangeProperties { on_error, .. }
+        | ActionSpec::Print { on_error }
+        | ActionSpec::OpenWith { on_error, .. }
+        | ActionSpec::CreateList { on_error, .. }
+        | ActionSpec::CreatePlaylist { on_error, .. }
+        | ActionSpec::CreateGallery { on_error, .. } => *on_error,
         ActionSpec::Unknown(_) => crate::OnError::Stop,
     }
 }
@@ -656,7 +739,19 @@ fn plan_action(
             ..
         } if verified => (destination, *conflict_policy, TemplateMode::Destination),
         ActionSpec::Extract { .. } => return Err(problem("extraction_manifest_required")),
-        ActionSpec::Unknown(_) => return Err(problem("unsupported_action")),
+        ActionSpec::Encrypt { .. }
+        | ActionSpec::Decrypt { .. }
+        | ActionSpec::Split { .. }
+        | ActionSpec::Join { .. }
+        | ActionSpec::CreateShortcut { .. }
+        | ActionSpec::CopyToClipboard { .. }
+        | ActionSpec::ChangeProperties { .. }
+        | ActionSpec::Print { .. }
+        | ActionSpec::OpenWith { .. }
+        | ActionSpec::CreateList { .. }
+        | ActionSpec::CreatePlaylist { .. }
+        | ActionSpec::CreateGallery { .. }
+        | ActionSpec::Unknown(_) => return Err(problem("unsupported_action")),
     };
     let (parent_path, filename) = current
         .rsplit_once('/')
@@ -671,6 +766,8 @@ fn plan_action(
         modified: seconds.and_then(datetime),
         counter: source.counter,
         hash: source.content.sha256.as_deref(),
+        id3: (!source.content.audio_tags.is_empty()).then_some(&source.content.audio_tags),
+        exif: (!source.content.exif.is_empty()).then_some(&source.content.exif),
     };
     let expanded = Template::parse(template)
         .and_then(|t| t.expand(&context, mode))
@@ -683,6 +780,7 @@ fn plan_action(
     };
     let mut target = checked_path(&path, false).map_err(|e| e.message)?;
     step.to = Some(target.clone());
+    step.output = PlanOutput::LocalFile(target.clone());
     let from_key = identity(current);
     let key = identity(&target);
     if related(&from_key, &key) {
@@ -745,6 +843,7 @@ fn plan_action(
                 target = replacement.ok_or_else(|| problem("rename_limit"))?;
                 target = checked_path(&target, false).map_err(|e| e.message)?;
                 step.to = Some(target.clone());
+                step.output = PlanOutput::LocalFile(target.clone());
             }
             ConflictPolicy::Overwrite | ConflictPolicy::TrashExisting => {
                 if occupied.planned || occupied.source {

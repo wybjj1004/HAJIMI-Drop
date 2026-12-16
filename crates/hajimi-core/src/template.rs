@@ -1,8 +1,9 @@
 //! Deterministic templates: `{{` / `}}` escape braces; backslashes are path separators.
 //! Dates accept YYYY, MM, DD, HH, mm, ss and `-_. `, not strftime.
-use crate::{CoreError, LocalizedMessage};
+use crate::{AudioTagField, CoreError, LocalizedMessage};
 use chrono::NaiveDateTime;
 use serde_json::{json, Value};
+use std::collections::BTreeMap;
 
 /// Rename produces exactly one portable component. Destination preserves trusted path structure.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -22,6 +23,8 @@ pub struct TemplateContext<'a> {
     pub modified: Option<NaiveDateTime>,
     pub counter: Option<u64>,
     pub hash: Option<&'a str>,
+    pub id3: Option<&'a BTreeMap<AudioTagField, String>>,
+    pub exif: Option<&'a BTreeMap<String, String>>,
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -31,11 +34,30 @@ pub struct TemplateExpansion {
     pub warnings: Vec<LocalizedMessage>,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum ExifTemplateField {
+    Make,
+    Model,
+    Date,
+}
+
+impl ExifTemplateField {
+    const fn template_key(self) -> &'static str {
+        match self {
+            Self::Make => "exif:make",
+            Self::Model => "exif:model",
+            Self::Date => "exif:date",
+        }
+    }
+}
+
 #[derive(Debug, Clone)]
 enum Part {
     Literal(String),
     Field(String),
     Date { field: String, format: String },
+    Id3(AudioTagField),
+    Exif(ExifTemplateField),
 }
 
 /// Parsed once, reusable with different contexts and action modes.
@@ -51,6 +73,18 @@ impl Template {
         self.parts
             .iter()
             .any(|part| matches!(part, Part::Field(field) if field == "hash"))
+    }
+
+    /// Returns `true` if the parsed template AST contains any `{id3:*}` placeholder
+    /// (escaped literals like `{{id3:artist}}` return `false`).
+    pub fn uses_id3(&self) -> bool {
+        self.parts.iter().any(|part| matches!(part, Part::Id3(_)))
+    }
+
+    /// Returns `true` if the parsed template AST contains any `{exif:*}` placeholder
+    /// (escaped literals like `{{exif:make}}` return `false`).
+    pub fn uses_exif(&self) -> bool {
+        self.parts.iter().any(|part| matches!(part, Part::Exif(_)))
     }
 
     /// Syntax errors report UTF-8 byte offsets. Path validation happens in `expand`.
@@ -95,6 +129,41 @@ impl Template {
                         field: kind.into(),
                         format: date_format(kind, format)?,
                     });
+                } else if kind == "id3" {
+                    let tag = match format {
+                        "title" => AudioTagField::Title,
+                        "artist" => AudioTagField::Artist,
+                        "album" => AudioTagField::Album,
+                        "year" => AudioTagField::Year,
+                        "genre" => AudioTagField::Genre,
+                        "track" => AudioTagField::Track,
+                        _ => {
+                            let mut error = message(
+                                "template.placeholder_unknown",
+                                "position",
+                                json!(position),
+                            );
+                            error.params.insert("placeholder".into(), json!(field));
+                            return Err(error.into());
+                        }
+                    };
+                    parts.push(Part::Id3(tag));
+                } else if kind == "exif" {
+                    let exif_field = match format {
+                        "make" => ExifTemplateField::Make,
+                        "model" => ExifTemplateField::Model,
+                        "date" => ExifTemplateField::Date,
+                        _ => {
+                            let mut error = message(
+                                "template.placeholder_unknown",
+                                "position",
+                                json!(position),
+                            );
+                            error.params.insert("placeholder".into(), json!(field));
+                            return Err(error.into());
+                        }
+                    };
+                    parts.push(Part::Exif(exif_field));
                 } else if matches!(
                     field,
                     "name" | "ext" | "filename" | "parent" | "counter" | "hash"
@@ -166,6 +235,20 @@ impl Template {
                         .map_err(|_| date_error(field))?;
                     (field.as_str(), text)
                 }
+                Part::Id3(tag) => {
+                    let key = tag.template_key();
+                    let value = context
+                        .id3
+                        .and_then(|tags| tags.get(tag))
+                        .ok_or_else(|| missing(key))?;
+                    (key, value.clone())
+                }
+                Part::Exif(exif_field) => {
+                    let key = exif_field.template_key();
+                    let value =
+                        exif_value(context.exif, *exif_field).ok_or_else(|| missing(key))?;
+                    (key, value.to_owned())
+                }
             };
             component_has_field = true;
             let cleaned = sanitize(&raw, field == "ext");
@@ -230,6 +313,17 @@ fn date_format(field: &str, input: &str) -> Result<String, CoreError> {
         return Err(date_error(field));
     }
     Ok(format)
+}
+
+fn exif_value(exif: Option<&BTreeMap<String, String>>, field: ExifTemplateField) -> Option<&str> {
+    let map = exif?;
+    let keys: &[&str] = match field {
+        ExifTemplateField::Make => &["Make", "make"],
+        ExifTemplateField::Model => &["Model", "model"],
+        ExifTemplateField::Date => &["DateTimeOriginal", "DateTimeDigitized", "DateTime", "date"],
+    };
+    keys.iter()
+        .find_map(|key| map.get(*key).map(String::as_str))
 }
 
 fn field_value(context: &TemplateContext<'_>, field: &str) -> Result<String, CoreError> {

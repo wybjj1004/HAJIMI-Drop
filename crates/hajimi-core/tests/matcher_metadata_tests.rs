@@ -706,3 +706,86 @@ fn lazy_file_context_with_platform_routes_reads_through_fs_platform() -> TestRes
     assert_eq!(fs_deny.open_calls.get(), 2);
     Ok(())
 }
+
+#[test]
+fn audio_tag_condition_matches_case_sensitivity_and_unknown_fails_closed() -> TestResult {
+    use hajimi_core::{
+        matcher::{BasicMatcher, FileObservations, MetadataMatcher},
+        AudioTagField, Condition, Rule, TargetKind,
+    };
+
+    let mut obs = FileObservations::default();
+    obs.audio_tags
+        .insert(AudioTagField::Artist, "Daft Punk".into());
+    obs.audio_tags
+        .insert(AudioTagField::Title, "Around the World".into());
+    let ctx = LazyFileContext::from_observations(candidate("/music/track.mp3"), &obs);
+
+    assert!(matches(
+        FilterMode::All,
+        vec![Condition::AudioTag {
+            tag: AudioTagField::Artist,
+            value: "daft".into(),
+            case_sensitive: false,
+        }],
+        &ctx
+    )?);
+    assert!(!matches(
+        FilterMode::All,
+        vec![Condition::AudioTag {
+            tag: AudioTagField::Artist,
+            value: "daft".into(),
+            case_sensitive: true,
+        }],
+        &ctx
+    )?);
+    // Missing tag is unknown (three-valued), so FilterMode::None must NOT match.
+    assert!(!matches(
+        FilterMode::None,
+        vec![Condition::AudioTag {
+            tag: AudioTagField::Album,
+            value: "Discovery".into(),
+            case_sensitive: false,
+        }],
+        &ctx
+    )?);
+
+    // BasicMatcher rejects AudioTag cleanly.
+    let audio_rule = Rule {
+        id: "r".into(),
+        name: "r".into(),
+        enabled: true,
+        target_kind: TargetKind::File,
+        filter_mode: FilterMode::All,
+        conditions: vec![Condition::AudioTag {
+            tag: AudioTagField::Artist,
+            value: "Daft".into(),
+            case_sensitive: false,
+        }],
+        actions: vec![],
+        continue_matching: false,
+    };
+    let err = BasicMatcher::compile(&audio_rule)
+        .err()
+        .ok_or("basic matcher accepted audio_tag")?;
+    assert_eq!(err.message.key, "matcher.condition_unsupported");
+
+    // MetadataMatcher fails closed on Condition::Unknown.
+    let unknown: Condition = serde_json::from_value(serde_json::json!({
+        "type": "future_probe",
+        "arg": 1
+    }))?;
+    let unknown_rule = Rule {
+        conditions: vec![unknown],
+        ..audio_rule
+    };
+    let err = MetadataMatcher::compile(&unknown_rule)
+        .err()
+        .ok_or("metadata matcher accepted unknown condition")?;
+    assert_eq!(err.message.key, "matcher.condition_unsupported");
+    assert_eq!(
+        err.message.params["condition_type"],
+        serde_json::json!("future_probe")
+    );
+    Ok(())
+}

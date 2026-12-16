@@ -2,6 +2,7 @@
 //! posts them to the host worker; planning and filesystem work stay outside Win32.
 #![allow(unsafe_code)]
 use crate::{
+    atomic_io::write_atomic_replace,
     lifecycle::DesktopHost,
     paths::{is_unsafe_local_path, DataPaths},
 };
@@ -11,13 +12,12 @@ use std::{
     cell::RefCell,
     collections::{BTreeMap, HashSet},
     ffi::OsString,
-    fs::{self, OpenOptions},
-    io::{self, Write},
-    os::windows::ffi::{OsStrExt, OsStringExt},
+    fs, io,
+    os::windows::ffi::OsStringExt,
     path::{Path, PathBuf},
     ptr::{null, null_mut},
     sync::{
-        atomic::{AtomicBool, AtomicU64, Ordering},
+        atomic::{AtomicBool, Ordering},
         mpsc::{self, Sender},
         Arc, Mutex,
     },
@@ -31,7 +31,6 @@ use windows_sys::{
             GetLastError, ERROR_CLASS_ALREADY_EXISTS, HWND, LPARAM, LRESULT, POINT, RECT, WPARAM,
         },
         Graphics::Gdi::*,
-        Storage::FileSystem::{MoveFileExW, MOVEFILE_REPLACE_EXISTING, MOVEFILE_WRITE_THROUGH},
         System::LibraryLoader::GetModuleHandleW,
         UI::{
             HiDpi::{
@@ -53,7 +52,6 @@ const EDGE_PEEK_LOGICAL: i32 = 10;
 const MAX_CACHED_ICON_DIM: u32 = 256;
 const MAX_PROFILE_IMAGES: usize = 256;
 static SETTINGS_LOCK: Mutex<()> = Mutex::new(());
-static SETTINGS_TMP_SEQ: AtomicU64 = AtomicU64::new(0);
 static SHUTTING_DOWN: AtomicBool = AtomicBool::new(false);
 
 #[derive(Debug, Default, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -388,33 +386,7 @@ fn save_settings_unlocked(path: &Path, settings: &FloatingSettings) -> io::Resul
     let mut value = settings.clone();
     value.clamp();
     let bytes = serde_json::to_vec(&value).map_err(io::Error::other)?;
-    let seq = SETTINGS_TMP_SEQ.fetch_add(1, Ordering::Relaxed);
-    let temp = path.with_extension(format!("{}-{seq}.tmp", std::process::id()));
-    let mut file = OpenOptions::new()
-        .write(true)
-        .create_new(true)
-        .open(&temp)?;
-    let result = file.write_all(&bytes).and_then(|()| file.sync_all());
-    drop(file);
-    if let Err(err) = result {
-        let _ = fs::remove_file(&temp);
-        return Err(err);
-    }
-    let temp_wide: Vec<_> = temp.as_os_str().encode_wide().chain([0]).collect();
-    let path_wide: Vec<_> = path.as_os_str().encode_wide().chain([0]).collect();
-    if unsafe {
-        MoveFileExW(
-            temp_wide.as_ptr(),
-            path_wide.as_ptr(),
-            MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH,
-        )
-    } == 0
-    {
-        let error = io::Error::last_os_error();
-        let _ = fs::remove_file(&temp);
-        return Err(error);
-    }
-    Ok(())
+    write_atomic_replace(path, &bytes)
 }
 
 pub fn physical_size(logical: i32, dpi: u32) -> i32 {
@@ -1172,6 +1144,7 @@ pub fn probe_drop(app: &AppHandle, paths: &[PathBuf]) -> io::Result<()> {
 
 #[cfg(feature = "lifecycle-probe")]
 fn probe_drop_on_window_thread(paths: &[PathBuf]) -> io::Result<()> {
+    use std::os::windows::ffi::OsStrExt;
     use windows_sys::Win32::{
         Foundation::GlobalFree,
         System::Memory::{GlobalAlloc, GlobalLock, GlobalUnlock, GMEM_MOVEABLE},
@@ -2599,7 +2572,8 @@ mod tests {
         ] {
             bmp[offset] = value;
         }
-        OpenOptions::new()
+        use std::io::Write;
+        fs::OpenOptions::new()
             .write(true)
             .create_new(true)
             .open(&path)?

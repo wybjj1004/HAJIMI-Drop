@@ -20,11 +20,12 @@ pub use i18n::LocalizedMessage;
 pub use legacy_import::{import_legacy_dropit_ini, ImportWarning, LegacyImport};
 pub use legacy_template::{convert_legacy_template, LegacyTemplateConversion};
 pub use model::{
-    ActionSpec, ArchiveFormat, Comparison, Condition, ConflictPolicy, ContinueWith, DateField,
-    FileAttribute, FilterMode, MonitorMode, OnError, Profile, Rule, TargetKind, UnknownAction,
-    SCHEMA_VERSION,
+    validate_secret_ref, ActionSpec, ArchiveFormat, AudioTagField, ClipboardMode, Comparison,
+    Condition, ConflictPolicy, ContinueWith, DateField, FileAttribute, FilterMode, ListFormat,
+    MonitorMode, OnError, PlaylistFormat, Profile, Rule, TargetKind, UnknownAction,
+    UnknownCondition, MAX_SECRET_REF_LEN, SCHEMA_VERSION,
 };
-pub use planner::discover_targets_fixed_point;
+pub use planner::{discover_targets_fixed_point, PlanOutput};
 pub use template::{
     is_windows_reserved_name, Template, TemplateContext, TemplateExpansion, TemplateMode,
 };

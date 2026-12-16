@@ -300,6 +300,19 @@
     "ignore": "Ignore",
     "compress": "Compress",
     "extract": "Extract",
+    "encrypt": "Encrypt",
+    "decrypt": "Decrypt",
+    "split": "Split File",
+    "join": "Join Files",
+    "create_shortcut": "Create Shortcut",
+    "copy_to_clipboard": "Copy to Clipboard",
+    "change_properties": "Change Properties",
+    "print": "Print",
+    "open_with": "Open With",
+    "create_list": "Create List",
+    "create_playlist": "Create Playlist",
+    "create_gallery": "Create Gallery",
+    "secret_ref_invalid": "Invalid credential reference: use 1–128 ASCII letters, digits, or . _ -",
     "unsupported": "Unsupported action: {action_type}; execution is blocked"
   },
   "legacy_template": {
@@ -361,7 +374,8 @@
       "planned_target_protected": "Planned destination path is protected",
       "target_is_directory": "Destination path is an existing directory",
       "absolute_path_required": "Absolute path is required",
-      "normalized_leaf_path_required": "Normalized leaf path is required"
+      "normalized_leaf_path_required": "Normalized leaf path is required",
+      "invalid_chunk_size": "Chunk size is invalid (minimum 4096 bytes)"
     }
   },
   "legacy_import": {
@@ -437,6 +451,8 @@
     "permanent_delete": "High Risk: Permanent delete cannot be undone",
     "deceptive_executable": "High Risk: Misleading double-extension executable",
     "external_script": "High Risk: Runs external program or script",
+    "print_action": "High Risk: Sends files to the system print queue",
+    "delete_source": "High Risk: Deletes the source file or parts after completion",
     "replace_existing": "High Risk: Replaces or trashes an existing target"
   },
   "fs": {
@@ -511,6 +527,8 @@
       "unsupported_rules": "Conditions are unsupported or could not be validated",
       "unsupported_or_missing_rules": "Conditions are missing or unsupported",
       "unsafe_unknown_or_incomplete_action": "Action is unsupported, incomplete or requires authorization",
+      "legacy_rc4_crypto_unsupported": "Legacy RC4 / .fcrt encryption is insecure and was refused; configure modern AEAD encryption with a credential reference instead",
+      "high_risk_action_requires_review": "High-risk action remains disabled and requires manual review before enabling",
       "import_disabled_pending_review": "Imported rule is disabled pending review",
       "profile_metadata_not_imported": "Profile metadata was not imported",
       "parent_path_unavailable": "Parent path unavailable",
@@ -582,7 +600,8 @@
       "attribute": "File attribute",
       "hash_sha256": "SHA-256 hash",
       "text_contains": "Text contains",
-      "exif": "Image metadata"
+      "exif": "Image metadata",
+      "audio_tag": "Audio ID3 tag"
     },
     "action_fields": {
       "destination": "Destination path",

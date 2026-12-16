@@ -5,7 +5,15 @@ export type Folder = {id: string; path: string; mode: "auto" | "review" | "pause
 export type Watches = {folders: Folder[]; profiles: [string,string][]; paused: boolean};
 export type Review = {id: number; run_id: number; profile_id: string; path: string; time: number; reason: LocalizedMessage; inspectable: boolean};
 export type Decision = {decision: "approved" | "rejected" | null; run_id: number | null; uncertain: boolean};
-export type Row = {id: number; run_id: number; profile_id: string; rule: string; source: string; target: string | null; time: number; action: string; phase: string; status: string; committed: boolean; message: LocalizedMessage; uncertain: boolean; claimed: boolean};
+export type UndoState =
+  | "available"
+  | "recovery_required"
+  | "undo_entry"
+  | "not_applied"
+  | "already_undone"
+  | "trash_recovery"
+  | "not_supported";
+export type Row = {id: number; run_id: number; profile_id: string; rule: string; source: string; target: string | null; time: number; action: string; phase: string; status: string; committed: boolean; message: LocalizedMessage; uncertain: boolean; claimed: boolean; undo_state?: UndoState};
 export type UndoOutcome = {results: {execution_record_id: number; status: string; message: LocalizedMessage}[]; uncertain: boolean; cleanup_failures: number};
 export function newFolder(profile: string): Folder {
   return {id: crypto.randomUUID(), path: "", profile_id: profile, mode: "review", recursive: false};

@@ -1,8 +1,8 @@
 //! One-click full backup & restore of profiles, watches, floating settings, startup preferences,
 //! and display language. Never auto-enables OS autostart/SendTo or executes any rules on restore.
-#![allow(unsafe_code)] // Atomic MoveFileExW export write is confined to write_backup_file.
 
 use crate::{
+    atomic_io::write_atomic_replace,
     commands::{
         profiles::{validate_profile_identity, MAX_BACKUP_PROFILES, MAX_BACKUP_WATCHES},
         Host,
@@ -21,18 +21,11 @@ use serde::{
 };
 use std::{
     collections::HashSet,
-    fmt,
-    fs::{self, OpenOptions},
-    io::Write,
-    os::windows::ffi::OsStrExt,
+    fmt, fs,
     path::Path,
-    sync::atomic::{AtomicU64, Ordering},
     time::{SystemTime, UNIX_EPOCH},
 };
 use tauri::{AppHandle, Runtime, State, WebviewWindow};
-use windows_sys::Win32::Storage::FileSystem::{
-    MoveFileExW, MOVEFILE_REPLACE_EXISTING, MOVEFILE_WRITE_THROUGH,
-};
 
 pub const BACKUP_SCHEMA_VERSION: u32 = 1;
 pub const MAX_BACKUP_BYTES: u64 = 16 * 1024 * 1024;
@@ -40,8 +33,6 @@ pub const MAX_BACKUP_PROFILE_IMAGES: usize = 256;
 const DEFAULT_BACKUP_FILENAME: &str = "hajimi-drop-backup.json";
 const BACKUP_EXTENSION: &str = "json";
 const BACKUP_FILTER_SPEC: &str = "*.json";
-
-static TEMP_COUNTER: AtomicU64 = AtomicU64::new(1);
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -451,7 +442,7 @@ pub fn build_backup_bundle(host: &Host, paths: &DataPaths) -> Result<BackupBundl
     })
 }
 
-/// Atomically serialize and write `bundle` to `target` using temp file + `MoveFileExW`.
+/// Atomically serialize and write `bundle` to `target` using shared `atomic_io`.
 pub fn write_backup_file(
     target: &Path,
     bundle: &BackupBundle,
@@ -459,51 +450,12 @@ pub fn write_backup_file(
     if !target.is_absolute() {
         return Err("backup.export_failed");
     }
-    let parent = target.parent().ok_or("backup.export_failed")?;
-    if !entry(parent)
-        .map_err(|_| "backup.export_failed")?
-        .is_some_and(|meta| meta.is_dir())
-        || entry(target)
-            .map_err(|_| "backup.export_failed")?
-            .is_some_and(|meta| !meta.is_file())
-    {
-        return Err("backup.export_failed");
-    }
     let path_str = target
         .to_str()
         .ok_or("settings.dialog_path_unrepresentable")?
         .to_owned();
     let bytes = serde_json::to_vec_pretty(bundle).map_err(|_| "backup.export_failed")?;
-    let temp = parent.join(format!(
-        ".hajimi-backup-{}-{}.tmp",
-        std::process::id(),
-        TEMP_COUNTER.fetch_add(1, Ordering::Relaxed)
-    ));
-    let mut file = OpenOptions::new()
-        .write(true)
-        .create_new(true)
-        .open(&temp)
-        .map_err(|_| "backup.export_failed")?;
-    let written = file.write_all(&bytes).and_then(|()| file.sync_all());
-    drop(file);
-    if written.is_err() {
-        let _ = fs::remove_file(&temp);
-        return Err("backup.export_failed");
-    }
-    let temp_wide: Vec<u16> = temp.as_os_str().encode_wide().chain([0]).collect();
-    let target_wide: Vec<u16> = target.as_os_str().encode_wide().chain([0]).collect();
-    // SAFETY: both NUL-terminated UTF-16 paths remain alive through MoveFileExW.
-    if unsafe {
-        MoveFileExW(
-            temp_wide.as_ptr(),
-            target_wide.as_ptr(),
-            MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH,
-        )
-    } == 0
-    {
-        let _ = fs::remove_file(&temp);
-        return Err("backup.export_failed");
-    }
+    write_atomic_replace(target, &bytes).map_err(|_| "backup.export_failed")?;
     Ok(BackupExportSummary {
         path: path_str,
         profiles_count: bundle.profiles.len(),
