@@ -1,33 +1,64 @@
 import { choices, profileText } from "../api/profileText";
+import { pickFolder } from "../api/dialogs";
 import { bindRuleDrag } from "./ruleDrag";
 import { type Locale, translator } from "../i18n/index";
 import type { LocalizedMessage } from "../api";
 import {
   action,
   actions,
+  clearProfileDraft,
   condition,
   conditions,
+  copyRuleToProfile,
   decodeFile,
   getProfiles,
   type Item,
+  loadProfileEditorWithDraft,
   move,
   newRule,
   ProfileEditor,
   type Rule,
   stringify,
+  writeProfileDraft,
 } from "../api/profiles";
 import { badge, banner, icon } from "./panel";
-import { summarizeActions, summarizeConditions } from "./viewFormat";
+import { formatLocalizedMessage, summarizeActions, summarizeConditions, summarizeRuleNatural } from "./viewFormat";
+import {
+  applyPickedFolder,
+  classifyRulesShortcut,
+  createRuleForPattern,
+  createStarterRule,
+  duplicateRule,
+  extractInitialDir,
+  findPrimaryMatchIndex,
+  hasAdvancedConfig,
+  insertPlaceholderAt,
+  isCtrlToggleClick,
+  isEditableTarget,
+  PLACEHOLDER_GROUPS,
+  QUICK_ACTIONS,
+  readQuickAction,
+  readQuickMatch,
+  setQuickActionType,
+  STARTER_TEMPLATES,
+  writeQuickCompressFormat,
+  writeQuickDeletePermanent,
+  writeQuickMatch,
+  writeQuickTarget,
+} from "./ruleForm";
 
 const root = document.querySelector<HTMLElement>("#rules")!;
-const draftKey = "hajimi.profile-draft.v1";
 let editor: ProfileEditor | undefined;
+let activeLocale: Locale | undefined;
 let t: ReturnType<typeof translator>;
 let active: Rule | undefined;
+let selectedRule: Rule | undefined;
+let copyTargetRule: Rule | undefined;
 let busy = false;
 let notice: LocalizedMessage | undefined;
 let storageFailed = false;
 let cancelDrag: (() => void) | undefined;
+const advancedOpen = new WeakSet<Rule>();
 const r = (key: string, params?: Record<string, unknown>) => t(`rules.${key}`, params);
 
 function el<K extends keyof HTMLElementTagNameMap>(tag: K, text = "", cls = "") {
@@ -63,7 +94,7 @@ function input(value: string, update: (text: string) => void, multiline = false)
   };
   return control;
 }
-function select(value: string, options: string[], update: (v: string) => void, label = (v: string) => r(v)) {
+function select(value: string, options: readonly string[], update: (v: string) => void, label = (v: string) => r(v)) {
   const control = el("select");
   for (const v of options) control.add(new Option(label(v), v));
   control.value = value;
@@ -99,20 +130,14 @@ function toggleSwitch(ariaLabel: string, checked: boolean, update: (value: boole
   return wrapper;
 }
 
-const translate = (message: LocalizedMessage) => profileText(t).message(message);
+const translate = (message: LocalizedMessage) =>
+  activeLocale ? formatLocalizedMessage(activeLocale, message) : profileText(t).message(message);
 function note(key: string, params: Record<string, unknown> = {}) {
   notice = { key: `rules.${key}`, params };
 }
 function remember() {
   if (!editor) return;
-  try {
-    const backup = editor.backup();
-    if (backup) localStorage.setItem(draftKey, backup);
-    else localStorage.removeItem(draftKey);
-    storageFailed = false;
-  } catch {
-    storageFailed = true;
-  }
+  storageFailed = !writeProfileDraft(localStorage, editor.backup());
 }
 function changed() {
   notice = undefined;
@@ -137,6 +162,8 @@ function updateStatus() {
     const cancel = button(r(editor.importing ? "import_cancel" : "discard"), () => {
       editor!.discard();
       active = undefined;
+      selectedRule = undefined;
+      copyTargetRule = undefined;
       redraw();
     });
     const save = button(r(editor.conflict ? "fork_draft" : editor.importing ? "import_confirm" : "save"), () => {
@@ -144,6 +171,8 @@ function updateStatus() {
         if (e.conflict) e.forkDraft();
         await e.save();
         active = undefined;
+        selectedRule = undefined;
+        copyTargetRule = undefined;
         note("saved");
       });
     }, "primary");
@@ -189,6 +218,8 @@ function importButton(legacy: boolean) {
         }
         await e.preview(text, legacy);
         active = undefined;
+        selectedRule = undefined;
+        copyTargetRule = undefined;
       });
     };
     file.click();
@@ -297,46 +328,135 @@ function arrows<T>(items: T[], i: number, anchor: (n: number) => string) {
   });
 }
 
-function templateField(item: Item, key: string) {
-  const box = el("div", "", "template-field");
-  const text = input(String(item[key]), (v) => item[key] = v);
-  text.classList.add("mono-input");
-  const list = el("details", "", "token-picker");
-  list.open = true;
-  list.append(el("summary", r("placeholder_help")));
-  const tokens = ["filename", "name", "ext", "parent", "counter", "hash", "date", "created", "modified"];
-  const chips = el("div", "", "token-chips");
-  for (const name of tokens) {
-    const token = ["date", "created", "modified"].includes(name) ? `{${name}:YYYY-MM-DD}` : `{${name}}`;
-    const control = button(token, () => {
-      text.setRangeText(
-        token,
-        text.selectionStart ?? text.value.length,
-        text.selectionEnd ?? text.value.length,
-        "end",
+function placeholderMenu(
+  targetInput: HTMLInputElement | HTMLTextAreaElement,
+  applyValue: (next: string) => void,
+) {
+  const details = el("details", "", "placeholder-menu");
+  const trigger = el("summary", r("insert_placeholder"), "secondary placeholder-trigger");
+  details.append(trigger);
+
+  const popover = el("div", "", "placeholder-popover");
+  for (const group of PLACEHOLDER_GROUPS) {
+    const section = el("div", "", "placeholder-group");
+    section.append(el("div", t(group.labelKey), "placeholder-group-title"));
+    if (group.noteKey) {
+      section.append(el("p", t(group.noteKey), "placeholder-group-note"));
+    }
+    const items = el("div", "", "placeholder-items");
+    for (const item of group.items) {
+      const btn = el("button", "", "placeholder-item");
+      btn.type = "button";
+      btn.append(
+        el("code", item.token, "placeholder-token"),
+        el("span", t(item.labelKey), "placeholder-label"),
+        el("span", `→ ${item.example}`, "placeholder-example"),
       );
-      item[key] = text.value;
-      text.focus();
-      changed();
-    }, "secondary token-chip");
-    control.title = r(name);
-    chips.append(control);
+      btn.onclick = () => {
+        const { value, cursor } = insertPlaceholderAt(
+          targetInput.value,
+          item.token,
+          targetInput.selectionStart,
+          targetInput.selectionEnd,
+        );
+        targetInput.value = value;
+        applyValue(value);
+        details.open = false;
+        targetInput.focus();
+        targetInput.setSelectionRange(cursor, cursor);
+        changed();
+      };
+      items.append(btn);
+    }
+    section.append(items);
+    popover.append(section);
   }
-  list.append(chips);
+  details.append(popover);
+  return details;
+}
+
+function browseFolderButton(
+  getCurrent: () => string,
+  actionType: string,
+  getFormat: () => string | null,
+  applyValue: (next: string) => void,
+) {
+  return button(r("browse_folder"), () => {
+    void (async () => {
+      try {
+        const chosen = await pickFolder(extractInitialDir(getCurrent()));
+        if (!chosen) return;
+        const next = applyPickedFolder(getCurrent(), chosen, actionType, getFormat());
+        applyValue(next);
+        changed();
+      } catch (err) {
+        notice = {
+          key: typeof err === "string" && err.length ? err : "settings.dialog_unavailable",
+          params: {},
+        };
+        updateStatus();
+      }
+    })();
+  });
+}
+
+type SyncHooks = {
+  syncSummary: () => void;
+  syncAdvancedConditions?: () => void;
+  onQuickPatternInput?: (value: string) => void;
+  onAdvancedPatternInput?: (value: string) => void;
+  onQuickTargetInput?: (value: string) => void;
+  onAdvancedTargetInput?: (value: string) => void;
+};
+
+function templateField(item: Item, key: string, isPrimaryAction: boolean, hooks: SyncHooks) {
+  const box = el("div", "", "template-field");
+  const text = input(String(item[key] ?? ""), (v) => {
+    item[key] = v;
+    if (isPrimaryAction) hooks.onAdvancedTargetInput?.(v);
+    hooks.syncSummary();
+  });
+  text.classList.add("mono-input");
+  if (isPrimaryAction) text.dataset.syncAdvancedTarget = "true";
+
+  const applyValue = (next: string) => {
+    text.value = next;
+    item[key] = next;
+    if (isPrimaryAction) hooks.onAdvancedTargetInput?.(next);
+    hooks.syncSummary();
+  };
+
+  const controls = el("div", "", "target-input-bar");
+  controls.append(text);
+  if (key === "destination") {
+    controls.append(
+      browseFolderButton(
+        () => text.value,
+        item.type,
+        () => (typeof item.format === "string" ? item.format : null),
+        applyValue,
+      ),
+    );
+  }
+  controls.append(placeholderMenu(text, applyValue));
+
+  const wrapper = el("div", "", "rule-field");
+  wrapper.append(el("span", r(`action_fields.${key}`), "field-label-text"), controls);
   box.append(
-    field(r(`action_fields.${key}`), text),
+    wrapper,
     el("p", r(key === "template" ? "rename_hint" : "destination_hint"), "field-hint"),
-    list,
   );
   return box;
 }
-function editFields(item: Item) {
+
+function editFields(item: Item, isPrimaryCondition: boolean, isPrimaryAction: boolean, hooks: SyncHooks) {
   const fields = el("div", "", "rule-grid");
   for (const [key, value] of Object.entries(item)) {
     if (key === "type") continue;
     const label = r(`action_fields.${key}`);
     const update = (v: unknown) => {
       item[key] = v;
+      hooks.syncSummary();
     };
     if (key === "values") {
       const values = value as string[];
@@ -346,7 +466,10 @@ function editFields(item: Item) {
           row(
             field(
               r("extension_value", { n: i + 1 }),
-              input(v, (s) => values[i] = s),
+              input(v, (s) => {
+                values[i] = s;
+                hooks.syncSummary();
+              }),
             ),
             button(r("remove"), () => {
               values.splice(i, 1);
@@ -361,7 +484,7 @@ function editFields(item: Item) {
       }));
       fields.append(extBox);
     } else if (key === "destination" || key === "template") {
-      fields.append(templateField(item, key));
+      fields.append(templateField(item, key, isPrimaryAction, hooks));
     } else if (typeof value === "boolean") {
       fields.append(check(label, value, (v) => {
         update(v);
@@ -373,21 +496,28 @@ function editFields(item: Item) {
         label,
         select(String(value), choices[key], (v) => {
           update(v);
-          changed();
+          if (isPrimaryAction && key === "format") redraw();
+          else changed();
         }, (v) => r(`enum.${v}`)),
       ));
     } else {
-      fields.append(field(label, input(String(value), update, item.type === "text_contains")));
+      const ctrl = input(String(value), (v) => {
+        update(v);
+        if (isPrimaryCondition && key === "pattern") hooks.onAdvancedPatternInput?.(v);
+      }, item.type === "text_contains");
+      if (isPrimaryCondition && key === "pattern") ctrl.dataset.syncAdvancedPattern = "true";
+      fields.append(field(label, ctrl));
     }
   }
   return fields;
 }
 
-function itemList(rule: Rule, group: "conditions" | "actions") {
+function itemList(rule: Rule, group: "conditions" | "actions", hooks: SyncHooks) {
   const items = rule[group];
   const isAction = group === "actions";
   const kinds = isAction ? actions : conditions;
   const make = isAction ? action : condition;
+  const primaryCondIndex = isAction ? -1 : findPrimaryMatchIndex(rule);
   const name = isAction
     ? (v: string) => v === "delete" ? r("delete") : actionName(v)
     : (v: string) => r(`condition.${v}`);
@@ -421,8 +551,9 @@ function itemList(rule: Rule, group: "conditions" | "actions") {
     }, "secondary danger");
     remove.disabled = isAction && items.length === 1;
     block.append(row(badge(`#${i + 1}`, "neutral", "mono-badge"), kind, ...arrows(items, i, anchor), remove));
-    if (supported) block.append(editFields(item));
-    else {
+    if (supported) {
+      block.append(editFields(item, !isAction && i === primaryCondIndex, isAction && i === 0, hooks));
+    } else {
       const raw = el("details");
       raw.append(el("summary", r("opaque")), el("pre", stringify(item)));
       block.append(raw);
@@ -432,22 +563,238 @@ function itemList(rule: Rule, group: "conditions" | "actions") {
   return section;
 }
 
-function ruleForm(rule: Rule, title: HTMLElement, anchorId: string) {
+function ruleForm(rule: Rule, title: HTMLElement, syncSummary: () => void, anchorId: string) {
   const section = el("div", "", "rule-editor");
+  const hooks: SyncHooks = { syncSummary };
 
+  // Classic DropIt 4-field rapid form
+  const quickCard = el("section", "", "editor-section quick-rule-section");
+  const quickGrid = el("div", "", "quick-rule-grid");
+
+  // ① Rule Name
+  const nameInput = input(rule.name, (v) => {
+    rule.name = v;
+    title.textContent = v;
+    syncSummary();
+  });
+  nameInput.classList.add("quick-name-input");
+  const nameWrap = el("div", "", "quick-field");
+  nameWrap.append(
+    el("div", "", "quick-field-head"),
+  );
+  nameWrap.firstElementChild!.append(
+    badge("1", "accent", "step-num"),
+    el("label", r("rule_name"), "quick-field-label"),
+  );
+  nameWrap.append(nameInput);
+
+  // ② Match Files (; multi-wildcards + / exclusions + Regex switch)
+  const matchState = readQuickMatch(rule);
+  const matchInput = el("input");
+  matchInput.type = "text";
+  matchInput.value = matchState.pattern;
+  matchInput.spellcheck = false;
+  matchInput.autocomplete = "off";
+  matchInput.className = "mono-input quick-match-input";
+  matchInput.placeholder = r(matchState.isRegex ? "quick_regex_placeholder" : "quick_match_placeholder");
+
+  let isRegex = matchState.isRegex;
+  const matchHint = el("p", r(isRegex ? "quick_regex_hint" : "quick_match_hint"), "field-hint");
+  matchInput.oninput = () => {
+    const change = writeQuickMatch(rule, matchInput.value, isRegex);
+    if (change === "inserted" || change === "removed") {
+      hooks.syncAdvancedConditions?.();
+    } else if (change === "updated") {
+      hooks.onQuickPatternInput?.(matchInput.value);
+    }
+    syncSummary();
+    changed();
+  };
+
+  const regexSwitch = el("label", "", "regex-toggle");
+  const regexBox = el("input");
+  regexBox.type = "checkbox";
+  regexBox.checked = isRegex;
+  regexBox.onchange = () => {
+    isRegex = regexBox.checked;
+    matchInput.placeholder = r(isRegex ? "quick_regex_placeholder" : "quick_match_placeholder");
+    matchHint.textContent = r(isRegex ? "quick_regex_hint" : "quick_match_hint");
+    const change = writeQuickMatch(rule, matchInput.value, isRegex);
+    if (change !== "unchanged") {
+      hooks.syncAdvancedConditions?.();
+      syncSummary();
+      changed();
+    }
+  };
+  regexSwitch.append(regexBox, el("span", r("quick_regex_toggle")));
+
+  const matchHead = el("div", "", "quick-field-head");
+  matchHead.append(
+    badge("2", "accent", "step-num"),
+    el("span", r("quick_match_label"), "quick-field-label"),
+    regexSwitch,
+  );
+  const matchWrap = el("div", "", "quick-field");
+  matchWrap.append(
+    matchHead,
+    matchInput,
+    matchHint,
+  );
+
+  // ③ Action
+  const actionState = readQuickAction(rule);
+  const actionWrap = el("div", "", "quick-field");
+  const actionHead = el("div", "", "quick-field-head");
+  actionHead.append(
+    badge("3", "accent", "step-num"),
+    el("span", r("quick_action_label"), "quick-field-label"),
+  );
+  actionWrap.append(actionHead);
+
+  if (actionState.supported) {
+    const actionControlRow = el("div", "", "quick-action-controls");
+    const actionSelect = select(
+      actionState.type,
+      QUICK_ACTIONS,
+      (v) => {
+        setQuickActionType(rule, v);
+        redraw(anchorId);
+      },
+      (v) => v === "delete" ? r("delete") : actionName(v),
+    );
+    actionControlRow.append(actionSelect);
+
+    if (actionState.type === "compress") {
+      const formatSelect = select(
+        actionState.format ?? "zip",
+        choices.format,
+        (v) => {
+          writeQuickCompressFormat(rule, v);
+          redraw(anchorId);
+        },
+        (v) => r(`enum.${v}`),
+      );
+      formatSelect.setAttribute("aria-label", r("action_fields.format"));
+      actionControlRow.append(formatSelect);
+    }
+
+    actionWrap.append(actionControlRow);
+
+    if (actionState.type === "delete") {
+      actionWrap.append(
+        check(r("action_fields.permanent"), actionState.permanent, (v) => {
+          writeQuickDeletePermanent(rule, v);
+          redraw(anchorId);
+        }),
+      );
+      if (actionState.permanent) {
+        actionWrap.append(banner("warning", t("risk.permanent_delete"), "error"));
+      }
+    }
+  } else {
+    actionWrap.append(banner("warning", r("opaque_quick_hint"), "caution"));
+  }
+
+  quickGrid.append(nameWrap, matchWrap, actionWrap);
+
+  // ④ Target Location (when action uses destination or template)
+  let quickTargetInput: HTMLInputElement | undefined;
+  if (actionState.supported && actionState.targetKey) {
+    const targetWrap = el("div", "", "quick-field quick-field-wide");
+    const targetHead = el("div", "", "quick-field-head");
+    targetHead.append(
+      badge("4", "accent", "step-num"),
+      el("span", r(actionState.targetKey === "template" ? "quick_rename_label" : "quick_target_label"), "quick-field-label"),
+    );
+
+    const targetInput = el("input");
+    targetInput.type = "text";
+    targetInput.value = actionState.targetValue;
+    targetInput.spellcheck = false;
+    targetInput.autocomplete = "off";
+    targetInput.className = "mono-input quick-target-input";
+    targetInput.oninput = () => {
+      writeQuickTarget(rule, targetInput.value);
+      hooks.onQuickTargetInput?.(targetInput.value);
+      syncSummary();
+      changed();
+    };
+    quickTargetInput = targetInput;
+
+    const applyTargetValue = (next: string) => {
+      targetInput.value = next;
+      writeQuickTarget(rule, next);
+      hooks.onQuickTargetInput?.(next);
+      syncSummary();
+    };
+
+    const bar = el("div", "", "target-input-bar");
+    bar.append(targetInput);
+    if (actionState.targetKey === "destination") {
+      bar.append(
+        browseFolderButton(
+          () => targetInput.value,
+          actionState.type,
+          () => readQuickAction(rule).format,
+          applyTargetValue,
+        ),
+      );
+    }
+    bar.append(placeholderMenu(targetInput, applyTargetValue));
+
+    targetWrap.append(
+      targetHead,
+      bar,
+      el("p", r(actionState.targetKey === "template" ? "rename_hint" : "destination_hint"), "field-hint"),
+    );
+    quickGrid.append(targetWrap);
+  }
+
+  quickCard.append(quickGrid);
+  section.append(quickCard);
+
+  // Bidirectional live DOM sync between Quick 4-field controls and Advanced inputs
+  hooks.onQuickPatternInput = (v) => {
+    const adv = section.querySelector<HTMLInputElement | HTMLTextAreaElement>("[data-sync-advanced-pattern]");
+    if (adv && adv.value !== v) adv.value = v;
+  };
+  hooks.onAdvancedPatternInput = (v) => {
+    if (matchInput.value !== v) matchInput.value = v;
+  };
+  hooks.onQuickTargetInput = (v) => {
+    const adv = section.querySelector<HTMLInputElement | HTMLTextAreaElement>("[data-sync-advanced-target]");
+    if (adv && adv.value !== v) adv.value = v;
+  };
+  hooks.onAdvancedTargetInput = (v) => {
+    if (quickTargetInput && quickTargetInput.value !== v) quickTargetInput.value = v;
+  };
+
+  // Collapsible Advanced Section
+  const advanced = el("details", "", "advanced-disclosure");
+  advanced.open = advancedOpen.has(rule);
+  advanced.addEventListener("toggle", () => {
+    if (advanced.open) advancedOpen.add(rule);
+    else advancedOpen.delete(rule);
+  });
+
+  const advSummary = el("summary", "", "advanced-summary");
+  const advBadge = badge(
+    r("advanced_summary", { conditions: rule.conditions.length, actions: rule.actions.length }),
+    hasAdvancedConfig(rule) ? "accent" : "neutral",
+  );
+  advSummary.append(
+    el("span", r("advanced_toggle"), "advanced-summary-title"),
+    advBadge,
+  );
+  advanced.append(advSummary);
+
+  const advBody = el("div", "", "advanced-body");
   const basic = el("section", "", "editor-section");
   const basicHead = el("div", "", "editor-section-head");
   basicHead.append(el("h4", r("basic_info")));
   const grid = el("div", "", "rule-grid");
   grid.append(
-    field(
-      r("rule_name"),
-      input(rule.name, (v) => {
-        rule.name = v;
-        title.textContent = v;
-      }),
-    ),
-    field(r("rule_id"), input(rule.id, (v) => rule.id = v)),
+    field(r("rule_id"), input(rule.id, (v) => { rule.id = v; })),
     field(
       r("target_kind"),
       select(rule.target_kind, ["file", "directory", "both"], (v) => {
@@ -472,11 +819,25 @@ function ruleForm(rule: Rule, title: HTMLElement, anchorId: string) {
     }),
   );
 
-  section.append(
+  let conditionsSection = itemList(rule, "conditions", hooks);
+  hooks.syncAdvancedConditions = () => {
+    const next = itemList(rule, "conditions", hooks);
+    conditionsSection.replaceWith(next);
+    conditionsSection = next;
+    advBadge.textContent = r("advanced_summary", {
+      conditions: rule.conditions.length,
+      actions: rule.actions.length,
+    });
+    advBadge.dataset.tone = hasAdvancedConfig(rule) ? "accent" : "neutral";
+  };
+
+  advBody.append(
     basic,
-    itemList(rule, "conditions"),
-    itemList(rule, "actions"),
+    conditionsSection,
+    itemList(rule, "actions", hooks),
   );
+  advanced.append(advBody);
+  section.append(advanced);
 
   const footer = el("div", "", "editor-danger-row");
   const remove = button(r("rule_remove"), () => {
@@ -486,6 +847,8 @@ function ruleForm(rule: Rule, title: HTMLElement, anchorId: string) {
         const rules = editor!.draft!.rules;
         rules.splice(rules.indexOf(rule), 1);
         active = undefined;
+        if (selectedRule === rule) selectedRule = undefined;
+        if (copyTargetRule === rule) copyTargetRule = undefined;
         redraw();
       }, "secondary danger"),
     );
@@ -496,31 +859,110 @@ function ruleForm(rule: Rule, title: HTMLElement, anchorId: string) {
   return section;
 }
 
+function starterTemplatesSection(profile: ProfileEditor["draft"]) {
+  const wrap = el("section", "", "starter-templates fluent-card");
+  wrap.append(
+    el("h4", r("starter_title")),
+    el("p", r("starter_subtitle"), "section-hint"),
+  );
+  const grid = el("div", "", "starter-grid");
+  for (const tpl of STARTER_TEMPLATES) {
+    const card = el("article", "", "starter-card");
+    card.append(
+      el("strong", t(tpl.titleKey), "starter-card-title"),
+      el("p", t(tpl.descKey), "starter-card-desc"),
+      el("code", `${tpl.pattern} → ${tpl.destination}`, "starter-card-preview"),
+      button(r("starter_apply"), () => {
+        if (!profile) return;
+        const created = createStarterRule(profile, tpl.id, t);
+        profile.rules.push(created);
+        active = created;
+        selectedRule = created;
+        redraw();
+        const target = root.querySelector<HTMLInputElement>(".quick-target-input");
+        target?.focus();
+        target?.select();
+      }, "secondary"),
+    );
+    grid.append(card);
+  }
+  wrap.append(grid);
+  return wrap;
+}
+
+function copyToProfileBar(rule: Rule, otherProfiles: [string, string][]) {
+  const bar = el("div", "", "copy-profile-bar");
+  const picker = select(
+    otherProfiles[0][0],
+    otherProfiles.map(([id]) => id),
+    () => {},
+    (id) => {
+      const found = otherProfiles.find(([pid]) => pid === id);
+      return found ? `${found[1]} · ${found[0]}` : id;
+    },
+  );
+  const confirm = button(r("copy_to_profile_confirm"), () => {
+    const targetId = picker.value;
+    const targetName = otherProfiles.find(([pid]) => pid === targetId)?.[1] ?? targetId;
+    void run(async () => {
+      await copyRuleToProfile(targetId, rule);
+      copyTargetRule = undefined;
+      note("copied_to_profile", { rule: rule.name, profile: targetName });
+    });
+  }, "primary");
+  const cancel = button(r("cancel"), () => {
+    copyTargetRule = undefined;
+    render();
+  });
+  bar.append(field(r("copy_to_profile_label"), picker), row(cancel, confirm));
+  return bar;
+}
+
+function isInteractiveControl(target: EventTarget | null): boolean {
+  return target instanceof Element && Boolean(target.closest("button, input, select, textarea, label.rule-switch, a"));
+}
+
+function addNewRuleAndFocus() {
+  if (!editor?.draft || editor.importing) return;
+  const rules = editor.draft.rules;
+  const created = newRule(editor.draft, r("rule_default", { n: rules.length + 1 }));
+  created.actions = [action("move")];
+  active = created;
+  selectedRule = created;
+  copyTargetRule = undefined;
+  rules.push(created);
+  redraw();
+  const name = root.querySelector<HTMLInputElement>(".quick-name-input");
+  name?.focus();
+  name?.select();
+}
+
 function ruleList(e: ProfileEditor) {
   const profile = e.draft!;
   const rules = profile.rules;
+  const otherProfiles = e.state.profiles.filter(([id]) => id !== profile.id);
   const section = el("section", "", "rule-list");
-  const add = button(r("rule_add"), () => {
-    active = newRule(profile, r("rule_default", { n: rules.length + 1 }));
-    rules.push(active);
-    redraw();
-    const name = root.querySelector<HTMLInputElement>(".rule-editor input");
-    name?.focus();
-    name?.select();
-  }, "primary");
+  const add = button(r("rule_add"), () => addNewRuleAndFocus(), "primary");
   add.prepend(icon("add"));
 
   const listHead = el("div", "", "section-head");
   listHead.append(el("h3", r("rule_count", { count: rules.length })), add);
   section.append(listHead, el("p", r(rules.length ? "order" : "no_rules"), "section-hint"));
+  if (rules.length) {
+    section.append(el("p", r("shortcuts_hint"), "section-hint shortcuts-hint"));
+  } else {
+    section.append(starterTemplatesSection(profile));
+  }
 
   const anchor = (i: number) => `rule-${i}`;
   rules.forEach((rule, i) => {
     const expanded = active === rule;
+    const isSelected = selectedRule === rule;
     const card = el("article", "", "rule-card");
     card.id = anchor(i);
     card.dataset.enabled = String(rule.enabled);
     card.dataset.expanded = String(expanded);
+    card.dataset.selected = String(isSelected);
 
     // Drag grip + priority badge
     const grip = el("div", "", "drag-handle rule-grip");
@@ -531,6 +973,7 @@ function ruleList(e: ProfileEditor) {
       rule.enabled = v;
       card.dataset.enabled = String(v);
     });
+    const toggleInput = enableToggle.querySelector<HTMLInputElement>("input")!;
 
     // Main summary block (also draggable via .drag-handle)
     const main = el("div", "", "drag-handle rule-main");
@@ -539,42 +982,95 @@ function ruleList(e: ProfileEditor) {
     titleLine.append(title);
     if (rule.continue_matching) titleLine.append(badge(r("continue_badge"), "accent"));
 
-    const condSummary = summarizeConditions(rule, t);
-    const actSummary = summarizeActions(rule, actionName);
     const pills = el("div", "", "rule-summary-pills");
-    pills.append(
-      badge(condSummary.modeTag, "neutral", "mono-badge"),
-      el("span", condSummary.detail, "rule-cond-detail"),
-    );
+    const naturalSummary = el("p", "", "rule-natural-summary");
 
-    const actionWrap = el("span", "", "rule-action-summary");
-    actionWrap.append(
-      badge(actSummary.label, actSummary.permanentDelete ? "error" : "accent"),
-    );
-    if (actSummary.destination) {
+    function renderSummaryContent() {
+      const condSummary = summarizeConditions(rule, t);
+      const actSummary = summarizeActions(rule, actionName);
+      const fullSentence = summarizeRuleNatural(rule, t, actionName);
+      naturalSummary.textContent = fullSentence;
+      main.title = fullSentence;
+
+      pills.replaceChildren();
+      if (rule.conditions.length > 1 || rule.filter_mode !== "all") {
+        pills.append(badge(condSummary.modeTag, "neutral", "mono-badge"));
+      }
+      pills.append(el("span", condSummary.detail, "rule-cond-detail"));
+      const actionWrap = el("span", "", "rule-action-summary");
       actionWrap.append(
         el("span", "→", "rule-arrow"),
-        el("code", actSummary.destination, "rule-dest-chip"),
+        badge(actSummary.label, actSummary.permanentDelete ? "error" : "accent"),
       );
+      if (actSummary.destination) {
+        actionWrap.append(el("code", actSummary.destination, "rule-dest-chip"));
+      }
+      pills.append(actionWrap);
     }
-    pills.append(actionWrap);
-    main.append(titleLine, pills);
+    renderSummaryContent();
+    main.append(titleLine, pills, naturalSummary);
 
-    // Compact reorder & expand controls on the right
+    // Compact row actions: ↑ ↓ Duplicate Copy-to Edit
+    const dupBtn = button(r("rule_duplicate"), () => {
+      const cloned = duplicateRule(profile, rule, r("copy_suffix"));
+      selectedRule = cloned;
+      active = cloned;
+      copyTargetRule = undefined;
+      redraw(anchor(i + 1));
+    });
+    const copyBtn = otherProfiles.length > 0
+      ? button(r("copy_to_profile"), () => {
+        copyTargetRule = copyTargetRule === rule ? undefined : rule;
+        selectedRule = rule;
+        render();
+      })
+      : null;
+
     const edit = button(r(expanded ? "rule_close" : "rule_edit"), () => {
       active = expanded ? undefined : rule;
+      selectedRule = rule;
       render();
       root.querySelector(`#${anchor(i)} .drag-handle`)?.scrollIntoView({ block: "nearest" });
     });
     edit.setAttribute("aria-expanded", String(expanded));
+
     const controls = el("div", "", "rule-row-actions");
-    controls.append(...arrows(rules, i, anchor), edit);
+    controls.append(...arrows(rules, i, anchor), dupBtn);
+    if (copyBtn) controls.append(copyBtn);
+    controls.append(edit);
 
     const summaryRow = el("div", "", "rule-summary-row");
     summaryRow.append(grip, enableToggle, main, controls);
-    card.append(summaryRow);
 
-    if (expanded) card.append(ruleForm(rule, title, anchor(i)));
+    summaryRow.addEventListener("click", (event) => {
+      if (isInteractiveControl(event.target)) return;
+      if (isCtrlToggleClick(event)) {
+        event.preventDefault();
+        rule.enabled = !rule.enabled;
+        toggleInput.checked = rule.enabled;
+        card.dataset.enabled = String(rule.enabled);
+        changed();
+        return;
+      }
+      selectedRule = rule;
+      root.querySelectorAll<HTMLElement>(".rule-card").forEach((node) => {
+        node.dataset.selected = String(node === card);
+      });
+    });
+
+    summaryRow.addEventListener("dblclick", (event) => {
+      if (isInteractiveControl(event.target)) return;
+      active = active === rule ? undefined : rule;
+      selectedRule = rule;
+      render();
+      root.querySelector(`#${anchor(i)} .drag-handle`)?.scrollIntoView({ block: "nearest" });
+    });
+
+    card.append(summaryRow);
+    if (copyTargetRule === rule && otherProfiles.length > 0) {
+      card.append(copyToProfileBar(rule, otherProfiles));
+    }
+    if (expanded) card.append(ruleForm(rule, title, renderSummaryContent, anchor(i)));
     section.append(card);
   });
 
@@ -610,6 +1106,8 @@ function render() {
       void run(async (ed) => {
         await ed.select(id);
         active = undefined;
+        selectedRule = undefined;
+        copyTargetRule = undefined;
         note("selected");
       });
     }, (id) => `${names.get(id)} · ${id}`);
@@ -624,6 +1122,8 @@ function render() {
     button(r("new_profile"), () => {
       e.create(r("new_profile"));
       active = undefined;
+      selectedRule = undefined;
+      copyTargetRule = undefined;
       redraw();
       const name = root.querySelector<HTMLInputElement>("#profile-name");
       name?.focus();
@@ -679,22 +1179,83 @@ function render() {
   updateStatus();
 }
 
+// Guarded keyboard shortcuts for the Rules page (Ctrl+N new rule, Delete remove selected rule).
+window.addEventListener("keydown", (event) => {
+  const cmd = classifyRulesShortcut({
+    key: event.key,
+    ctrlKey: event.ctrlKey,
+    altKey: event.altKey,
+    metaKey: event.metaKey,
+    shiftKey: event.shiftKey,
+    targetEditable: isEditableTarget(event.target),
+    rulesVisible: !root.hidden,
+    dialogOpen: Boolean(document.querySelector("dialog[open]")),
+    hasProfile: Boolean(editor?.draft),
+    importing: Boolean(editor?.importing),
+    hasSelected: Boolean(selectedRule && editor?.draft?.rules.includes(selectedRule)),
+    busy,
+  });
+  if (!cmd || !editor?.draft) return;
+  event.preventDefault();
+  if (cmd === "new") {
+    addNewRuleAndFocus();
+  } else if (cmd === "delete" && selectedRule) {
+    const rules = editor.draft.rules;
+    const idx = rules.indexOf(selectedRule);
+    if (idx < 0) return;
+    const removed = rules.splice(idx, 1)[0];
+    if (active === removed) active = undefined;
+    if (copyTargetRule === removed) copyTargetRule = undefined;
+    selectedRule = rules[idx] ?? rules[idx - 1];
+    redraw();
+  }
+});
+
+export function openQuickRuleForPattern(pattern: string) {
+  if (!t || !editor || editor.importing) return;
+  if (!editor.draft) {
+    editor.create(r("new_profile"));
+  }
+  const profile = editor.draft!;
+  const created = createRuleForPattern(profile, pattern, r("quick_rule_for", { pattern }));
+  profile.rules.push(created);
+  active = created;
+  selectedRule = created;
+  copyTargetRule = undefined;
+  redraw(`rule-${profile.rules.length - 1}`);
+  const target = root.querySelector<HTMLInputElement>(".quick-target-input")
+    ?? root.querySelector<HTMLInputElement>(".quick-name-input");
+  target?.focus();
+  target?.select();
+}
+
+export function clearRulesDraft() {
+  storageFailed = !clearProfileDraft(localStorage);
+  active = undefined;
+  selectedRule = undefined;
+  copyTargetRule = undefined;
+  editor?.discard();
+}
+
 export function renderRules(locale: Locale) {
+  activeLocale = locale;
   t = translator(locale);
   render();
 }
-export async function loadRules() {
+export async function loadRules(options: { discardDraft?: boolean } = {}) {
   notice = undefined;
+  if (options.discardDraft) {
+    clearRulesDraft();
+  }
   try {
     const state = await getProfiles();
-    let backup: string | null = null;
-    try {
-      backup = localStorage.getItem(draftKey);
-    } catch {
-      storageFailed = true;
-    }
-    editor = new ProfileEditor(state, backup);
-    if (backup) note("restored");
+    const loaded = loadProfileEditorWithDraft(state, localStorage, options);
+    editor = loaded.editor;
+    storageFailed = loaded.storageFailed;
+    active = undefined;
+    selectedRule = undefined;
+    copyTargetRule = undefined;
+    if (loaded.restored) note("restored");
   } catch (error) {
     note(error === "rules.precision" ? "precision" : "load_failed");
   }

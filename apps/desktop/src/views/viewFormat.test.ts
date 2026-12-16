@@ -1,12 +1,26 @@
 import assert from "node:assert/strict";
+import fs from "node:fs";
+import path from "node:path";
 import { test } from "node:test";
+import type { Folder } from "../api/operations.ts";
 import type { Rule } from "../api/profiles.ts";
 import {
+  applyWatchMode,
+  cancelIgnoreDrawer,
+  createIgnoreDrawerState,
+  extractUnmatchedPattern,
+  formatByteSize,
+  formatLocalTimestamp,
+  formatLocalizedMessage,
+  pruneIgnoreDrawers,
   splitPath,
   statusTone,
   summarizeActions,
   summarizeCondition,
   summarizeConditions,
+  summarizeRuleNatural,
+  undoStatusCapsule,
+  WATCH_MODES,
   watchModeTone,
 } from "./viewFormat.ts";
 
@@ -25,6 +39,8 @@ const dict: Record<string, string> = {
   "rules.condition.exif": "EXIF",
   "rules.enum.modified": "Modified",
   "rules.enum.hidden": "Hidden",
+  "rules.summary_any_item": "All matching items",
+  "rules.summary_action_with_target": "{action} to {target}",
 };
 
 const t = (key: string, params: Record<string, unknown> = {}) =>
@@ -119,4 +135,249 @@ test("summarizeActions extracts action chain, target destination, and permanent-
     destination: undefined,
     permanentDelete: true,
   });
+});
+
+test("summarizeRuleNatural produces readable single-line rule sentences", () => {
+  const photoRule: Rule = {
+    id: "r1",
+    name: "Photos",
+    enabled: true,
+    target_kind: "file",
+    filter_mode: "all",
+    conditions: [{ type: "name_glob", pattern: "*.jpg; *.png" }],
+    actions: [{ type: "move", destination: "D:\\Photos\\{modified:YYYY-MM}" }],
+    continue_matching: false,
+  };
+  assert.equal(
+    summarizeRuleNatural(photoRule, t, actionName),
+    "Photos · *.jpg; *.png → MOVE to D:\\Photos\\{modified:YYYY-MM}",
+  );
+  const noCond: Rule = {
+    ...photoRule,
+    conditions: [],
+    actions: [{ type: "delete", permanent: false }],
+  };
+  assert.equal(
+    summarizeRuleNatural(noCond, t, actionName),
+    "Photos · All matching items → Recycle Bin",
+  );
+});
+
+test("formatByteSize, formatLocalTimestamp, and extractUnmatchedPattern handle edge cases", () => {
+  assert.equal(formatByteSize(0), "0 B");
+  assert.equal(formatByteSize(512), "512 B");
+  assert.equal(formatByteSize(1536), "1.5 KB");
+  assert.equal(formatByteSize(1_488_978), "1.42 MB");
+  assert.equal(formatByteSize(-10), "0 B");
+
+  const ts = formatLocalTimestamp(Date.UTC(2026, 11, 16, 8, 30));
+  assert.match(ts, /^\d{4}-\d{2}-\d{2} \d{2}:\d{2}$/);
+  assert.equal(formatLocalTimestamp(Number.NaN), "");
+
+  assert.equal(extractUnmatchedPattern("C:\\Inbox\\Quarterly.PDF"), "*.pdf");
+  assert.equal(extractUnmatchedPattern("C:\\Inbox\\archive.tar.gz"), "*.gz");
+  assert.equal(extractUnmatchedPattern("C:\\Inbox\\README"), "README");
+  assert.equal(extractUnmatchedPattern("C:\\Inbox\\.gitignore"), ".gitignore");
+  assert.equal(extractUnmatchedPattern("C:\\Inbox\\trailing."), "trailing.");
+});
+
+test("applyWatchMode updates only target folder mode and returns null on no-op", () => {
+  assert.deepEqual(WATCH_MODES, ["auto", "review", "paused"]);
+  const folders: Folder[] = [
+    { id: "w1", path: "C:\\Inbox", profile_id: "default", mode: "review", recursive: false },
+    { id: "w2", path: "C:\\Photos", profile_id: "photos", mode: "paused", recursive: true },
+  ];
+  assert.equal(applyWatchMode(folders, "w1", "review"), null);
+  assert.equal(applyWatchMode(folders, "missing", "auto"), null);
+
+  const updated = applyWatchMode(folders, "w1", "auto");
+  assert.ok(updated);
+  assert.equal(updated[0].mode, "auto");
+  assert.equal(updated[1].mode, "paused");
+  assert.equal(folders[0].mode, "review");
+});
+
+test("ignore drawer state helpers reset unsaved edits on cancel and prune removed folders", () => {
+  const initial = createIgnoreDrawerState();
+  assert.deepEqual(initial, { open: false, loaded: false, loading: false, before: null, text: "" });
+
+  const dirty = {
+    open: true,
+    loaded: true,
+    loading: false,
+    before: "*.tmp\n",
+    text: "*.tmp\n*.bak\n",
+    error: new Error("boom"),
+  };
+  const cancelled = cancelIgnoreDrawer(dirty);
+  assert.equal(cancelled.open, false);
+  assert.equal(cancelled.text, "*.tmp\n");
+  assert.equal(cancelled.error, undefined);
+
+  const drawers = new Map([
+    ["keep", dirty],
+    ["gone", createIgnoreDrawerState()],
+  ]);
+  pruneIgnoreDrawers(drawers, [
+    { id: "keep", path: "C:\\Keep", profile_id: "p", mode: "review", recursive: false },
+  ]);
+  assert.deepEqual([...drawers.keys()], ["keep"]);
+});
+
+test("undoStatusCapsule classifies all history row states without fabricating undoability", () => {
+  const base = {
+    action: "action.move",
+    phase: "execution",
+    status: "succeeded",
+    committed: true,
+    uncertain: false,
+    claimed: false,
+  };
+  assert.deepEqual(undoStatusCapsule(base), {
+    key: "journal.undo_capsule_reversible",
+    tone: "ok",
+    canUndo: true,
+    needsRecovery: false,
+  });
+  assert.deepEqual(undoStatusCapsule({ ...base, action: "action.copy" }).canUndo, true);
+  assert.deepEqual(undoStatusCapsule({ ...base, action: "action.rename" }).canUndo, true);
+  assert.deepEqual(undoStatusCapsule({ ...base, claimed: true }), {
+    key: "journal.undo_capsule_undone",
+    tone: "neutral",
+    canUndo: false,
+    needsRecovery: false,
+  });
+  assert.deepEqual(undoStatusCapsule({ ...base, action: "action.delete_trash" }), {
+    key: "journal.undo_capsule_trash",
+    tone: "caution",
+    canUndo: false,
+    needsRecovery: false,
+  });
+  assert.deepEqual(undoStatusCapsule({ ...base, action: "action.delete_permanent" }), {
+    key: "journal.undo_capsule_unsupported",
+    tone: "neutral",
+    canUndo: false,
+    needsRecovery: false,
+  });
+  assert.deepEqual(undoStatusCapsule({ ...base, uncertain: true }), {
+    key: "journal.undo_capsule_recovery",
+    tone: "error",
+    canUndo: false,
+    needsRecovery: true,
+  });
+  assert.deepEqual(undoStatusCapsule({ ...base, phase: "undo" }), {
+    key: "journal.undo_capsule_undo_entry",
+    tone: "accent",
+    canUndo: false,
+    needsRecovery: false,
+  });
+  assert.deepEqual(undoStatusCapsule({ ...base, status: "failed", committed: false }), {
+    key: "journal.undo_capsule_ineligible",
+    tone: "neutral",
+    canUndo: false,
+    needsRecovery: false,
+  });
+});
+
+test("formatLocalizedMessage translates reason keys, booleans, archive errors, and 1-based indices in zh-CN and en-US", () => {
+  const repoRoot = path.resolve(import.meta.dirname, "../../../..");
+  function flatten(value: object, prefix = "", out: Record<string, string> = {}) {
+    for (const [k, v] of Object.entries(value)) {
+      if (k === "_meta") continue;
+      const full = prefix ? `${prefix}.${k}` : k;
+      if (typeof v === "string") out[full] = v;
+      else if (typeof v === "object" && v !== null) flatten(v, full, out);
+    }
+    return out;
+  }
+
+  for (const code of ["zh-CN", "en-US"] as const) {
+    const raw = JSON.parse(fs.readFileSync(path.join(repoRoot, `locales/${code}.json`), "utf8"));
+    const locale = { meta: raw._meta, messages: flatten(raw) };
+
+    // 1-based condition_index (never "条件 0" or "Condition 0")
+    const anyMatched = formatLocalizedMessage(locale, {
+      key: "evaluator.any_matched",
+      params: { condition_index: 0 },
+    });
+    assert.match(anyMatched, /1/);
+    assert.doesNotMatch(anyMatched, /0/);
+
+    // Template path validation reason
+    const pathInvalid = formatLocalizedMessage(locale, {
+      key: "template.path_invalid",
+      params: { reason: "absolute_leaf_required" },
+    });
+    assert.doesNotMatch(pathInvalid, /absolute_leaf_required|rules\.validation/);
+
+    // Planner rejection reason
+    const overlap = formatLocalizedMessage(locale, {
+      key: "planner.rejected",
+      params: { reason: "source_target_overlap" },
+    });
+    assert.doesNotMatch(overlap, /source_target_overlap|planner\.reasons/);
+
+    // Filesystem operation error with boolean committed flag (never raw "false" / "true")
+    const fsErrFalse = formatLocalizedMessage(locale, {
+      key: "fs.operation_failed",
+      params: { reason: "permission_denied", committed: false },
+    });
+    assert.doesNotMatch(fsErrFalse, /permission_denied|false|true|fs\.reasons/i);
+    assert.ok(fsErrFalse.includes(raw.common.no));
+
+    const fsErrTrue = formatLocalizedMessage(locale, {
+      key: "fs.operation_failed",
+      params: { reason: "conflict", committed: true },
+    });
+    assert.doesNotMatch(fsErrTrue, /\b(false|true)\b|fs\.reasons/i);
+    assert.ok(fsErrTrue.includes(raw.fs.reasons.conflict));
+    assert.ok(fsErrTrue.includes(raw.common.yes));
+
+    // Executor result reason
+    const execResult = formatLocalizedMessage(locale, {
+      key: "executor.result",
+      params: { reason: "source_changed" },
+    });
+    assert.doesNotMatch(execResult, /source_changed|executor\.reasons/);
+
+    // Ledger and platform errors
+    const ledgerErr = formatLocalizedMessage(locale, {
+      key: "ledger.operation_failed",
+      params: { reason: "busy" },
+    });
+    assert.doesNotMatch(ledgerErr, /ledger\.reasons/);
+    assert.ok(ledgerErr.includes(raw.ledger.reasons.busy));
+
+    const platformErr = formatLocalizedMessage(locale, {
+      key: "platform.operation_failed",
+      params: { operation: "trash", reason: "unavailable" },
+    });
+    assert.doesNotMatch(platformErr, /platform\.operations|platform\.reasons/);
+    assert.ok(platformErr.includes(raw.platform.operations.trash));
+    assert.ok(platformErr.includes(raw.platform.reasons.unavailable));
+
+    // Archive bomb key and template field translation
+    const bomb = formatLocalizedMessage(locale, { key: "archive.bomb_suspected", params: {} });
+    assert.equal(bomb, raw.archive.bomb_suspected);
+
+    const sanitized = formatLocalizedMessage(locale, {
+      key: "template.value_sanitized",
+      params: { field: "filename" },
+    });
+    assert.ok(sanitized.includes(raw.rules.filename));
+
+    // Missing params object handled safely
+    assert.equal(
+      formatLocalizedMessage(locale, { key: "journal.interval" }),
+      raw.journal.interval,
+    );
+
+    // Unknown future reason never leaks "rules.validation." prefix
+    const unknownReason = formatLocalizedMessage(locale, {
+      key: "planner.rejected",
+      params: { reason: "future_unknown_code" },
+    });
+    assert.doesNotMatch(unknownReason, /rules\.validation|planner\.reasons/);
+    assert.ok(unknownReason.includes("future_unknown_code"));
+  }
 });

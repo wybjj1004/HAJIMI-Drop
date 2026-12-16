@@ -11,7 +11,13 @@ pub mod mock;
 #[cfg(windows)]
 pub mod windows;
 #[cfg(windows)]
+pub mod windows_dialogs;
+#[cfg(windows)]
 pub mod windows_fs;
+#[cfg(windows)]
+pub mod windows_image;
+#[cfg(windows)]
+pub mod windows_sendto;
 
 /// Stable operation codes for localized diagnostics and fault injection.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
@@ -23,6 +29,10 @@ pub enum PlatformOperation {
     AutostartRead,
     AutostartWrite,
     LockProbe,
+    FileDialog,
+    ImageDecode,
+    SendToRead,
+    SendToWrite,
 }
 
 impl PlatformOperation {
@@ -35,6 +45,10 @@ impl PlatformOperation {
             Self::AutostartRead => "autostart_read",
             Self::AutostartWrite => "autostart_write",
             Self::LockProbe => "lock_probe",
+            Self::FileDialog => "file_dialog",
+            Self::ImageDecode => "image_decode",
+            Self::SendToRead => "sendto_read",
+            Self::SendToWrite => "sendto_write",
         }
     }
 }
@@ -114,6 +128,14 @@ pub trait AutostartProvider: Send + Sync {
     fn set_autostart_enabled(&mut self, enabled: bool) -> Result<(), PlatformError>;
 }
 
+/// Current-user Windows Explorer SendTo shortcut integration.
+pub trait SendToProvider: Send + Sync {
+    fn sendto_enabled(&self) -> Result<bool, PlatformError>;
+    /// Idempotently create or remove the application's owned SendTo shortcut.
+    /// Must refuse to overwrite or delete foreign shortcuts with the same filename.
+    fn set_sendto_enabled(&mut self, enabled: bool) -> Result<(), PlatformError>;
+}
+
 pub trait FileLockProbe: Send + Sync {
     /// True if an exclusive write handle can be acquired and immediately released;
     /// false for sharing/lock contention, Err for other probe failures (not found,
@@ -131,4 +153,49 @@ pub trait PlatformServices:
 impl<T: TrashProvider + SecretStore + AutostartProvider + FileLockProbe + ?Sized> PlatformServices
     for T
 {
+}
+
+/// Returns `true` for UNC/network shares (`\\`, `//`, `\/`, `/\`), Win32/NT device paths
+/// (`\\?\`, `\\.\`, `\??\`, `/??/`), empty paths, or paths containing NUL characters.
+/// Reusable across image decoding, config/backup loading, and startup path checks to block
+/// implicit SMB/WebDAV NTLM credential leaks and device-path bypasses.
+pub fn is_unsafe_external_path(path: &Path) -> bool {
+    let raw = path.as_os_str();
+    if raw.is_empty() {
+        return true;
+    }
+    #[cfg(windows)]
+    {
+        use std::os::windows::ffi::OsStrExt;
+        let units: Vec<u16> = raw.encode_wide().collect();
+        if units.is_empty() || units.contains(&0) {
+            return true;
+        }
+        let is_sep = |u: u16| u == u16::from(b'\\') || u == u16::from(b'/');
+        // Reject UNC / extended-length / Win32 device prefixes (\\, //, \/, /\).
+        if units.len() >= 2 && is_sep(units[0]) && is_sep(units[1]) {
+            return true;
+        }
+        // Reject NT object namespace prefix (\??\ or /??/).
+        if units.len() >= 4
+            && is_sep(units[0])
+            && units[1] == u16::from(b'?')
+            && units[2] == u16::from(b'?')
+            && is_sep(units[3])
+        {
+            return true;
+        }
+        false
+    }
+    #[cfg(not(windows))]
+    {
+        let s = raw.to_string_lossy();
+        if s.contains('\0') {
+            return true;
+        }
+        let b = s.as_bytes();
+        let is_sep = |c: u8| c == b'\\' || c == b'/';
+        (b.len() >= 2 && is_sep(b[0]) && is_sep(b[1]))
+            || (b.len() >= 4 && is_sep(b[0]) && b[1] == b'?' && b[2] == b'?' && is_sep(b[3]))
+    }
 }

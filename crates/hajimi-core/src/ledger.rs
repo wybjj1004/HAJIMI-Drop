@@ -252,8 +252,17 @@ impl Ledger {
             return Err(failure(LedgerErrorKind::InvalidInput));
         }
         nonempty(&message.key)?;
-        let changed = self.connection.execute("UPDATE runs SET finished_at_ms=?2,status=?3,message=?4 WHERE id=?1 AND status=?5 AND started_at_ms<=?2",
-            params![id, time, encode(&status)?, encode(&message)?, encode(&RunStatus::Running)?])?;
+        // Never reject finish_run on NTP wall-clock rollback; clamp monotonically to started_at_ms.
+        let changed = self.connection.execute(
+            "UPDATE runs SET finished_at_ms=MAX(started_at_ms,?2),status=?3,message=?4 WHERE id=?1 AND status=?5",
+            params![
+                id,
+                time,
+                encode(&status)?,
+                encode(&message)?,
+                encode(&RunStatus::Running)?
+            ],
+        )?;
         require_changed(changed)
     }
     pub fn run(&self, id: i64) -> Result<Option<Run>> {
@@ -282,7 +291,7 @@ impl Ledger {
         record: &ActionRecordDraft,
         guard: Option<&AntiRetriggerDraft>,
     ) -> Result<i64> {
-        self.append_internal(record, guard, None, None)
+        self.append_internal(record, guard, None, None, None)
     }
     pub(crate) fn append_engine(
         &mut self,
@@ -291,7 +300,16 @@ impl Ledger {
         guard: Option<&AntiRetriggerDraft>,
         claim: Option<i64>,
     ) -> Result<i64> {
-        self.append_internal(record, guard, Some(source), claim)
+        self.append_internal(record, guard, Some(source), claim, None)
+    }
+    pub(crate) fn append_engine_releasing_claim(
+        &mut self,
+        record: &ActionRecordDraft,
+        source: Option<&Manifest>,
+        guard: Option<&AntiRetriggerDraft>,
+        release_claim: Option<(i64, i64)>,
+    ) -> Result<i64> {
+        self.append_internal(record, guard, Some(source), None, release_claim)
     }
     fn append_internal(
         &mut self,
@@ -299,6 +317,7 @@ impl Ledger {
         guard: Option<&AntiRetriggerDraft>,
         engine_source: Option<Option<&Manifest>>,
         claim: Option<i64>,
+        release_claim: Option<(i64, i64)>,
     ) -> Result<i64> {
         nonempty(&record.source.path)?;
         nonempty(&record.rule_id)?;
@@ -332,11 +351,27 @@ impl Ledger {
                 params![execution, id],
             )?;
         }
+        if let Some((execution, intent)) = release_claim {
+            transaction.execute(
+                "DELETE FROM undo_claims WHERE execution_id=?1 AND intent_id=?2",
+                params![execution, intent],
+            )?;
+        }
         if let Some(guard) = guard {
             nonempty(&guard.path)?;
             nonempty(&guard.rule_id)?;
-            transaction.execute("INSERT INTO anti_retrigger(record_id,path,rule_id,created_at_ms,expires_at_ms) VALUES(?1,?2,?3,?4,?5)",
-                params![id, guard.path, guard.rule_id, record.recorded_at_ms, guard.expires_at_ms])?;
+            let path_key = review::key(Path::new(&guard.path))?;
+            transaction.execute(
+                "INSERT INTO anti_retrigger(record_id,path,path_key,rule_id,created_at_ms,expires_at_ms) VALUES(?1,?2,?3,?4,?5,?6)",
+                params![
+                    id,
+                    guard.path,
+                    path_key,
+                    guard.rule_id,
+                    record.recorded_at_ms,
+                    guard.expires_at_ms
+                ],
+            )?;
         }
         transaction.commit()?;
         Ok(id)
@@ -429,61 +464,139 @@ impl Ledger {
     pub fn is_suppressed(&self, path: &str, rule_id: &str, now_ms: i64) -> Result<bool> {
         Ok(self.connection.query_row("SELECT EXISTS(SELECT 1 FROM anti_retrigger WHERE path=?1 AND rule_id=?2 AND created_at_ms<=?3 AND expires_at_ms>?3)", params![path, rule_id, now_ms], |r| r.get(0))?)
     }
-    /// Returns `true` if `path` has a recorded anti-retrigger guard whose file
-    /// fingerprint still matches `fingerprint` (i.e. undone file has not been modified).
-    /// Unlike `is_suppressed` (which preserves S2 TTL semantics), S3 content protection
-    /// remains active across TTL expiry and ledger reopens until file content changes.
+    /// Returns `true` if `path` (or an undone ancestor directory) has a recorded
+    /// anti-retrigger guard whose file fingerprint (`size`, `mtime_nanos`, and `sha256`
+    /// when available) still matches `fingerprint`.
+    /// Unlike `is_suppressed` (which enforces TTL expiry), S3 content+mtime protection
+    /// remains active across TTL expiry and ledger reopens while the undone file itself
+    /// is untouched, while allowing re-downloaded files with a new `mtime_nanos` to trigger.
     pub fn is_anti_retrigger_protected(
         &self,
         path: &Path,
         fingerprint: &ContentFingerprint,
     ) -> Result<bool> {
-        let target_components = crate::watcher::normalize_components(path);
-        let mut statement = self.connection.prepare(
-            "SELECT g.path, a.payload \
-             FROM anti_retrigger g \
-             JOIN action_records a ON a.id = g.record_id \
-             ORDER BY g.record_id DESC",
-        )?;
-        let rows =
-            statement.query_map([], |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?)))?;
-        for row in rows {
-            let (stored_path, payload) = row?;
-            if crate::watcher::normalize_components(Path::new(&stored_path)) != target_components {
+        self.check_anti_retrigger_protected(path, fingerprint, None)
+    }
+    /// Indexed anti-retrigger check bounded by the guard's `[created_at_ms, expires_at_ms)` window.
+    pub fn is_anti_retrigger_protected_at(
+        &self,
+        path: &Path,
+        fingerprint: &ContentFingerprint,
+        now_ms: i64,
+    ) -> Result<bool> {
+        self.check_anti_retrigger_protected(path, fingerprint, Some(now_ms))
+    }
+    pub(crate) fn needs_watch_sha256(
+        &self,
+        path: &Path,
+        size: u64,
+        mtime_nanos: i128,
+    ) -> Result<bool> {
+        if self.watch_receipt_needs_sha256(path, size, mtime_nanos)? {
+            return Ok(true);
+        }
+        for ancestor in path.ancestors() {
+            let Ok(rel) = path.strip_prefix(ancestor) else {
                 continue;
-            }
-            let record: ActionRecordDraft = decode(&payload)?;
-            if let Some(root_entry) = record
-                .verification
-                .as_ref()
-                .and_then(|manifest| manifest.entries.get(Path::new("")))
-            {
-                if let (Some(expected), Some(actual)) = (root_entry.sha256, fingerprint.sha256) {
-                    return Ok(expected == actual);
+            };
+            if let Some((_, Some(entry))) = self.latest_anti_retrigger_entry(ancestor, rel, None)? {
+                if entry.metadata.size == size
+                    && system_time_to_nanos(entry.metadata.modified) == mtime_nanos
+                    && entry.sha256.is_some()
+                {
+                    return Ok(true);
                 }
-                let expected_mtime = system_time_to_nanos(root_entry.metadata.modified);
-                return Ok(root_entry.metadata.size == fingerprint.size
-                    && expected_mtime == fingerprint.mtime_nanos);
             }
-            if record.phase == RecordPhase::Undo {
-                if let Some(intent_id) = record.related_record_id {
-                    if let Some(expected) =
-                        self.engine_source(intent_id)?
-                            .flatten()
-                            .and_then(|manifest| {
-                                manifest.entries.get(Path::new("")).and_then(|e| e.sha256)
-                            })
-                    {
-                        if let Some(actual) = fingerprint.sha256 {
-                            return Ok(expected == actual);
-                        }
-                    }
-                }
+        }
+        Ok(false)
+    }
+    fn check_anti_retrigger_protected(
+        &self,
+        path: &Path,
+        fingerprint: &ContentFingerprint,
+        now_ms: Option<i64>,
+    ) -> Result<bool> {
+        if let Some((record, entry)) =
+            self.latest_anti_retrigger_entry(path, Path::new(""), now_ms)?
+        {
+            if let Some(root_entry) = entry {
+                return Ok(anti_retrigger_entry_matches(&root_entry, fingerprint));
             }
             return Ok(record.source.size == fingerprint.size
                 && record.source.mtime_nanos == fingerprint.mtime_nanos);
         }
+        for ancestor in path.ancestors().skip(1) {
+            let Ok(rel) = path.strip_prefix(ancestor) else {
+                continue;
+            };
+            if rel.as_os_str().is_empty() {
+                continue;
+            }
+            if let Some((_, Some(child_entry))) =
+                self.latest_anti_retrigger_entry(ancestor, rel, now_ms)?
+            {
+                return Ok(anti_retrigger_entry_matches(&child_entry, fingerprint));
+            }
+        }
         Ok(false)
+    }
+    fn latest_anti_retrigger_entry(
+        &self,
+        guard_path: &Path,
+        rel: &Path,
+        now_ms: Option<i64>,
+    ) -> Result<Option<(ActionRecordDraft, Option<crate::fs_ops::Entry>)>> {
+        let path_key = review::key(guard_path)?;
+        let payload: Option<String> = match now_ms {
+            None => self
+                .connection
+                .query_row(
+                    "SELECT a.payload \
+                     FROM anti_retrigger g \
+                     JOIN action_records a ON a.id = g.record_id \
+                     WHERE g.path_key = ?1 \
+                     ORDER BY g.record_id DESC \
+                     LIMIT 1",
+                    [path_key],
+                    |r| r.get(0),
+                )
+                .optional()?,
+            Some(now) => self
+                .connection
+                .query_row(
+                    "SELECT a.payload \
+                     FROM anti_retrigger g \
+                     JOIN action_records a ON a.id = g.record_id \
+                     WHERE g.path_key = ?1 AND g.created_at_ms <= ?2 AND g.expires_at_ms > ?2 \
+                     ORDER BY g.record_id DESC \
+                     LIMIT 1",
+                    params![path_key, now],
+                    |r| r.get(0),
+                )
+                .optional()?,
+        };
+        let Some(payload) = payload else {
+            return Ok(None);
+        };
+        let record: ActionRecordDraft = decode(&payload)?;
+        let entry = record
+            .verification
+            .as_ref()
+            .and_then(|manifest| manifest.entries.get(rel).cloned());
+        let entry = if entry.is_some() {
+            entry
+        } else if record.phase == RecordPhase::Undo {
+            if let Some(intent_id) = record.related_record_id {
+                self.engine_source(intent_id)?
+                    .flatten()
+                    .and_then(|manifest| manifest.entries.get(rel).cloned())
+            } else {
+                None
+            }
+        } else {
+            None
+        };
+        Ok(Some((record, entry)))
     }
     pub fn enqueue_review(&mut self, item: &ReviewDraft) -> Result<i64> {
         insert_review(&self.connection, item)
@@ -517,6 +630,17 @@ impl Ledger {
             params![id, encode(&decision)?],
         )?)
     }
+}
+fn anti_retrigger_entry_matches(
+    entry: &crate::fs_ops::Entry,
+    fingerprint: &ContentFingerprint,
+) -> bool {
+    entry.metadata.size == fingerprint.size
+        && system_time_to_nanos(entry.metadata.modified) == fingerprint.mtime_nanos
+        && match (entry.sha256, fingerprint.sha256) {
+            (Some(expected), Some(actual)) => expected == actual,
+            _ => true,
+        }
 }
 // Journal-mode conversion can return BUSY without invoking SQLite's busy handler.
 // Bound only this initialization retry; normal writes use busy_timeout directly.

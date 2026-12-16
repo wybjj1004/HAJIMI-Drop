@@ -1,8 +1,13 @@
-use glob::{MatchOptions, Pattern};
-use std::fs;
+use crate::matcher::GlobPattern;
+use std::borrow::Cow;
+use std::fs::File;
+use std::io::Read;
 use std::path::Path;
 
 pub const DROPITIGNORE_FILENAME: &str = ".dropitignore";
+const MAX_IGNORE_FILE_BYTES: u64 = 64 * 1024;
+const MAX_IGNORE_RULES: usize = 1024;
+const MAX_IGNORE_PATTERN_BYTES: usize = 512;
 
 const BUILTIN_EXACT_NAMES: &[&str] = &[
     "thumbs.db",
@@ -23,7 +28,7 @@ const BUILTIN_SUFFIXES: &[&str] = &[
 
 #[derive(Debug, Clone)]
 struct IgnoreRule {
-    pattern: Pattern,
+    pattern: GlobPattern,
     match_full_path: bool,
     dir_only: bool,
 }
@@ -41,55 +46,127 @@ impl IgnoreFilter {
     }
 
     pub fn checked(content: &str) -> std::io::Result<Self> {
-        let content = content.trim_start_matches('\u{feff}');
-        let filter = Self::from_dropitignore_str(content);
-        if content.contains('\0')
-            || filter.rules.len()
-                != content
-                    .lines()
-                    .map(str::trim)
-                    .filter(|s| !s.is_empty() && !s.starts_with('#'))
-                    .count()
-        {
-            return Err(std::io::ErrorKind::InvalidData.into());
-        }
-        Ok(filter)
+        Self::parse_lines(content, true, true)
     }
 
     /// Parses `.dropitignore` content (glob syntax; blank lines and `#` comments ignored).
     pub fn from_dropitignore_str(content: &str) -> Self {
+        match Self::parse_lines(content, false, false) {
+            Ok(filter) => filter,
+            Err(_) => Self::builtin_only(),
+        }
+    }
+
+    fn parse_lines(content: &str, strict: bool, enforce_limits: bool) -> std::io::Result<Self> {
+        if (strict || enforce_limits) && content.len() as u64 > MAX_IGNORE_FILE_BYTES {
+            return Err(std::io::ErrorKind::InvalidData.into());
+        }
+        if strict && content.contains('\0') {
+            return Err(std::io::ErrorKind::InvalidData.into());
+        }
+        let content = content.trim_start_matches('\u{feff}');
         let mut rules = Vec::new();
+        let mut consumed = 0usize;
         for raw_line in content.lines() {
+            consumed = consumed.saturating_add(raw_line.len() + 1);
+            if !enforce_limits && consumed as u64 > MAX_IGNORE_FILE_BYTES {
+                break;
+            }
             let trimmed = raw_line.trim();
             if trimmed.is_empty() || trimmed.starts_with('#') {
                 continue;
+            }
+            if trimmed.len() > MAX_IGNORE_PATTERN_BYTES {
+                if strict || enforce_limits {
+                    return Err(std::io::ErrorKind::InvalidData.into());
+                }
+                continue;
+            }
+            if rules.len() >= MAX_IGNORE_RULES {
+                if strict || enforce_limits {
+                    return Err(std::io::ErrorKind::InvalidData.into());
+                }
+                break;
             }
             let normalized = trimmed.replace('\\', "/");
             let dir_only = normalized.ends_with('/');
             let cleaned = normalized.trim_matches('/');
             if cleaned.is_empty() {
+                if strict {
+                    return Err(std::io::ErrorKind::InvalidData.into());
+                }
                 continue;
             }
             let match_full_path = cleaned.contains('/');
-            if let Ok(pattern) = Pattern::new(cleaned) {
-                rules.push(IgnoreRule {
+            match GlobPattern::compile(&fold_ignore(cleaned), false) {
+                Ok(pattern) => rules.push(IgnoreRule {
                     pattern,
                     match_full_path,
                     dir_only,
-                });
+                }),
+                Err(()) if strict => return Err(std::io::ErrorKind::InvalidData.into()),
+                Err(()) => {}
             }
         }
-        Self { rules }
+        Ok(Self { rules })
     }
 
     /// Loads `.dropitignore` from `dir` if present; falls back to built-in rules when absent.
+    /// Rejects symlinks, non-regular files, and files exceeding 64 KiB.
     pub fn from_dir(dir: &Path) -> std::io::Result<Self> {
         let ignore_file = dir.join(DROPITIGNORE_FILENAME);
-        match fs::read_to_string(&ignore_file) {
-            Ok(content) => Ok(Self::from_dropitignore_str(&content)),
-            Err(err) if err.kind() == std::io::ErrorKind::NotFound => Ok(Self::builtin_only()),
-            Err(err) => Err(err),
+        let link_meta = match std::fs::symlink_metadata(&ignore_file) {
+            Ok(meta) => meta,
+            Err(err) if err.kind() == std::io::ErrorKind::NotFound => {
+                return Ok(Self::builtin_only());
+            }
+            Err(err) => return Err(err),
+        };
+        if link_meta.file_type().is_symlink()
+            || !link_meta.is_file()
+            || link_meta.len() > MAX_IGNORE_FILE_BYTES
+        {
+            return Err(std::io::ErrorKind::InvalidData.into());
         }
+        let file = File::open(&ignore_file)?;
+        if file.metadata()?.len() > MAX_IGNORE_FILE_BYTES {
+            return Err(std::io::ErrorKind::InvalidData.into());
+        }
+        Self::read_bounded_ignore(file)
+    }
+
+    /// Loads `.dropitignore` from `dir` through `FsPlatform` (preserving
+    /// `FILE_FLAG_OPEN_REPARSE_POINT`, no cloud placeholder hydration, and byte caps).
+    pub fn from_dir_with_platform(
+        dir: &Path,
+        platform: &dyn crate::fs_ops::FsPlatform,
+    ) -> std::io::Result<Self> {
+        let ignore_file = dir.join(DROPITIGNORE_FILENAME);
+        let meta = match platform.inspect(&ignore_file) {
+            Ok(meta) => meta,
+            Err(err) if err.kind() == std::io::ErrorKind::NotFound => {
+                return Ok(Self::builtin_only());
+            }
+            Err(err) => return Err(err),
+        };
+        if meta.kind != crate::fs_ops::NodeKind::File || meta.size > MAX_IGNORE_FILE_BYTES {
+            return Err(std::io::ErrorKind::InvalidData.into());
+        }
+        let file = platform.open_read(&ignore_file, &meta)?;
+        Self::read_bounded_ignore(file)
+    }
+
+    fn read_bounded_ignore(reader: impl Read) -> std::io::Result<Self> {
+        let mut bytes = Vec::new();
+        reader
+            .take(MAX_IGNORE_FILE_BYTES + 1)
+            .read_to_end(&mut bytes)?;
+        if bytes.len() as u64 > MAX_IGNORE_FILE_BYTES {
+            return Err(std::io::ErrorKind::InvalidData.into());
+        }
+        let content = String::from_utf8(bytes)
+            .map_err(|_| std::io::Error::from(std::io::ErrorKind::InvalidData))?;
+        Self::parse_lines(&content, false, true)
     }
 
     /// Returns `true` if `path` (relative to watch root or absolute) should be ignored.
@@ -101,13 +178,8 @@ impl IgnoreFilter {
             return false;
         }
 
-        let options = MatchOptions {
-            case_sensitive: !cfg!(windows),
-            require_literal_separator: false,
-            require_literal_leading_dot: false,
-        };
-
-        let normalized_path = path.to_string_lossy().replace('\\', "/");
+        let normalized_raw = path.to_string_lossy().replace('\\', "/");
+        let normalized_path = fold_ignore(&normalized_raw);
         let segments: Vec<&str> = normalized_path
             .split('/')
             .filter(|s| !s.is_empty())
@@ -118,12 +190,10 @@ impl IgnoreFilter {
                 let matched = if rule.match_full_path {
                     (1..=segments.len()).any(|len| {
                         let prefix = segments[..len].join("/");
-                        rule.pattern.matches_with(&prefix, options)
+                        rule.pattern.is_match(&prefix)
                     })
                 } else {
-                    segments
-                        .iter()
-                        .any(|seg| rule.pattern.matches_with(seg, options))
+                    segments.iter().any(|seg| rule.pattern.is_match(seg))
                 };
                 if matched {
                     return true;
@@ -132,24 +202,30 @@ impl IgnoreFilter {
             }
 
             if rule.match_full_path {
-                if rule.pattern.matches_with(&normalized_path, options) {
+                if rule.pattern.is_match(&normalized_path) {
                     return true;
                 }
             } else if let Some(file_name) = path.file_name().and_then(|n| n.to_str()) {
-                if rule.pattern.matches_with(file_name, options) {
+                let folded_name = fold_ignore(file_name);
+                if rule.pattern.is_match(&folded_name) {
                     return true;
                 }
                 // Also match any ancestor segment (e.g. `node_modules` ignoring `node_modules/a.js`).
-                if segments
-                    .iter()
-                    .any(|seg| rule.pattern.matches_with(seg, options))
-                {
+                if segments.iter().any(|seg| rule.pattern.is_match(seg)) {
                     return true;
                 }
             }
         }
 
         false
+    }
+}
+
+fn fold_ignore(value: &str) -> Cow<'_, str> {
+    if cfg!(windows) {
+        Cow::Owned(value.to_lowercase())
+    } else {
+        Cow::Borrowed(value)
     }
 }
 

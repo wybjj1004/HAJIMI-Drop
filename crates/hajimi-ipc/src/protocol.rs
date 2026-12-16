@@ -8,6 +8,8 @@ use std::{
 };
 
 pub const MAX_BODY_BYTES: usize = 1024 * 1024;
+pub const MAX_RUN_PATHS: usize = 2048;
+pub const MAX_DROP_PATHS: usize = 2048;
 
 /// Native code units, including unpaired UTF-16 surrogates on Windows.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -86,6 +88,11 @@ pub enum Request {
     },
     GetStatus {},
     ReloadConfig {},
+    /// Secondary-instance / Explorer SendTo path handoff to the active profile's drop pipeline.
+    /// Always goes through the host's ExecutionPlan risk/conflict approval gates.
+    DropPaths {
+        paths: Vec<WirePath>,
+    },
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -100,6 +107,9 @@ pub enum Response {
         pending_review: u64,
     },
     Reloaded {},
+    DropAccepted {
+        preview: bool,
+    },
     /// Whole request refused before execution. No offline fallback.
     Rejected {
         reason: Rejection,
@@ -172,22 +182,37 @@ impl std::error::Error for Error {}
 
 impl Request {
     fn validate(&self) -> Result<(), Error> {
-        if let Self::RunPaths {
-            config,
-            profile_id,
-            paths,
-        } = self
-        {
-            if profile_id.trim().is_empty()
-                || profile_id.contains('\0')
-                || !config.absolute()
-                || paths.is_empty()
-                || paths.iter().any(|p| {
-                    std::mem::discriminant(p) != std::mem::discriminant(config) || !p.absolute()
-                })
-            {
-                return Err(Error::Malformed);
+        match self {
+            Self::RunPaths {
+                config,
+                profile_id,
+                paths,
+            } => {
+                if profile_id.trim().is_empty()
+                    || profile_id.contains('\0')
+                    || !config.absolute()
+                    || paths.is_empty()
+                    || paths.len() > MAX_RUN_PATHS
+                    || paths.iter().any(|p| {
+                        std::mem::discriminant(p) != std::mem::discriminant(config) || !p.absolute()
+                    })
+                {
+                    return Err(Error::Malformed);
+                }
             }
+            Self::DropPaths { paths } => {
+                let Some(first) = paths.first() else {
+                    return Err(Error::Malformed);
+                };
+                if paths.len() > MAX_DROP_PATHS
+                    || paths.iter().any(|p| {
+                        std::mem::discriminant(p) != std::mem::discriminant(first) || !p.absolute()
+                    })
+                {
+                    return Err(Error::Malformed);
+                }
+            }
+            Self::Ping {} | Self::GetStatus {} | Self::ReloadConfig {} => {}
         }
         Ok(())
     }
@@ -206,6 +231,7 @@ impl Response {
     fn validate(&self) -> Result<(), Error> {
         if let Self::RunPaths { outcomes } = self {
             if outcomes.is_empty()
+                || outcomes.len() > MAX_RUN_PATHS
                 || outcomes
                     .iter()
                     .any(|o| matches!(o,Outcome::Applied{run_id} if *run_id<=0))
@@ -220,7 +246,8 @@ impl Response {
             (Self::Rejected { .. }, _)
             | (Self::Pong {}, Request::Ping {})
             | (Self::Status { .. }, Request::GetStatus {})
-            | (Self::Reloaded {}, Request::ReloadConfig {}) => true,
+            | (Self::Reloaded {}, Request::ReloadConfig {})
+            | (Self::DropAccepted { .. }, Request::DropPaths { .. }) => true,
             (Self::RunPaths { outcomes }, Request::RunPaths { paths, .. }) => {
                 outcomes.len() == paths.len()
             }

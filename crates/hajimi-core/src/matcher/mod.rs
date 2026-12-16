@@ -30,6 +30,7 @@ mod evaluator;
 mod metadata;
 
 pub use basic::BasicMatcher;
+pub(crate) use basic::{BasicCondition, GlobPattern};
 pub use evaluator::{Evaluation, Evaluator, RuleMatch};
 pub use metadata::{FileObservations, LazyFileContext, MetadataMatcher};
 

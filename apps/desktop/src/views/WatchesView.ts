@@ -1,5 +1,5 @@
 import { translator, type Locale } from "../i18n";
-import type { DropExecutionResult, DropPreview } from "../api";
+import { pickFolder, type DropExecutionResult, type DropPreview } from "../api";
 import {
   newFolder,
   operations as api,
@@ -11,14 +11,24 @@ import {
 } from "../api/operations";
 import { badge, banner, button, check, field, group, icon, message, node, pathLabel } from "./panel";
 import { renderResult, renderStep } from "./DropPreview";
-import { watchModeTone } from "./viewFormat";
+import { nextRadioIndex } from "./preferencesHelpers";
+import {
+  applyWatchMode,
+  cancelIgnoreDrawer,
+  createIgnoreDrawerState,
+  formatLocalizedMessage,
+  pruneIgnoreDrawers,
+  WATCH_MODES,
+  type IgnoreDrawerState,
+  type WatchMode,
+} from "./viewFormat";
 
 let locale: Locale;
 let history: (run: number) => void;
 let notifyReviewCount: ((count: number) => void) | undefined;
 let watches: Watches = { profiles: [], paused: false, folders: [] };
 let draft: Folder | undefined;
-let ignore: { folder: Folder; before: string | null; text: string } | undefined;
+const ignoreDrawers = new Map<string, IgnoreDrawerState>();
 let removing: string | undefined;
 let rows: Review[] = [];
 let offset = 0;
@@ -59,9 +69,82 @@ async function perform(page: Page, task: () => Promise<void>, success = "") {
 function save(folders: Folder[]) {
   void perform("watches", async () => {
     watches = await api.save(watches.folders, folders);
+    pruneIgnoreDrawers(ignoreDrawers, watches.folders);
     draft = undefined;
     removing = undefined;
   }, "monitor.saved");
+}
+
+async function openIgnoreDrawer(folder: Folder) {
+  const existing = ignoreDrawers.get(folder.id) ?? createIgnoreDrawerState();
+  existing.open = true;
+  existing.error = undefined;
+  ignoreDrawers.set(folder.id, existing);
+  if (existing.loaded || existing.loading) {
+    draw("watches");
+    return;
+  }
+  existing.loading = true;
+  draw("watches");
+  try {
+    const before = await api.read(folder);
+    const current = ignoreDrawers.get(folder.id);
+    if (!current) return;
+    current.before = before;
+    current.text = before ?? "";
+    current.loaded = true;
+    current.error = undefined;
+  } catch (error) {
+    const current = ignoreDrawers.get(folder.id);
+    if (current) current.error = error;
+  } finally {
+    const current = ignoreDrawers.get(folder.id);
+    if (current) current.loading = false;
+    draw("watches");
+  }
+}
+
+function buildModeSegment(
+  folder: Folder,
+  t: ReturnType<typeof translator>,
+  disabled: boolean,
+) {
+  const segment = node("div", "", "segmented-radio-group watch-mode-segment");
+  segment.setAttribute("role", "radiogroup");
+  segment.setAttribute("aria-label", `${t("monitor.mode")} · ${folder.path}`);
+
+  const buttons: HTMLButtonElement[] = WATCH_MODES.map((mode: WatchMode) => {
+    const btn = node("button", t(`watch_mode.${mode}`), "segmented-radio-btn");
+    btn.type = "button";
+    btn.setAttribute("role", "radio");
+    btn.dataset.watchMode = mode;
+    const active = folder.mode === mode;
+    btn.setAttribute("aria-checked", String(active));
+    btn.tabIndex = active ? 0 : -1;
+    btn.disabled = disabled;
+    return btn;
+  });
+
+  const commitMode = (nextMode: WatchMode) => {
+    if (disabled) return;
+    const updated = applyWatchMode(watches.folders, folder.id, nextMode);
+    if (updated) save(updated);
+  };
+
+  buttons.forEach((btn, index) => {
+    const mode = WATCH_MODES[index];
+    btn.addEventListener("click", () => commitMode(mode));
+    btn.addEventListener("keydown", (event) => {
+      const next = nextRadioIndex(index, buttons.length, event.key);
+      if (next === null) return;
+      event.preventDefault();
+      buttons[next].focus();
+      commitMode(WATCH_MODES[next]);
+    });
+  });
+
+  segment.append(...buttons);
+  return segment;
 }
 
 function select(options: [string, string][], value: string, change: (value: string) => void) {
@@ -79,7 +162,7 @@ function watchForm(form: HTMLElement) {
     draw("watches");
   }, true);
   add.prepend(icon("add"));
-  add.disabled = !watches.profiles.length || !!draft || !!ignore || !!removing;
+  add.disabled = !watches.profiles.length || !!draft || !!removing;
 
   const refresh = button(t("monitor.refresh"), () => loadWatches("watches"));
   refresh.prepend(icon("refresh"));
@@ -96,7 +179,7 @@ function watchForm(form: HTMLElement) {
   }
 
   const cancel = () => {
-    draft = ignore = removing = undefined;
+    draft = removing = undefined;
     draw("watches");
   };
   const profileMap = new Map(watches.profiles);
@@ -114,6 +197,34 @@ function watchForm(form: HTMLElement) {
     path.oninput = () => {
       folder.path = path.value;
     };
+
+    let pathControl: HTMLElement = path;
+    if (fresh) {
+      const pathRow = node("div", "", "path-input-row");
+      const browseBtn = button(t("monitor.browse_folder"), () => {
+        browseBtn.disabled = true;
+        void pickFolder(folder.path)
+          .then((picked) => {
+            if (picked) {
+              folder.path = picked;
+              path.value = picked;
+            }
+          })
+          .catch((error) => {
+            panels.watches.failure = typeof error === "string"
+              ? { key: error, params: {} }
+              : { key: "settings.dialog_unavailable", params: {} };
+            draw("watches");
+          })
+          .finally(() => {
+            browseBtn.disabled = false;
+          });
+      });
+      browseBtn.prepend(icon("folder"));
+      pathRow.append(path, browseBtn);
+      pathControl = pathRow;
+    }
+
     const grid = node("div", "", "rule-grid");
     grid.append(
       field(t("monitor.profile"), select(profiles, folder.profile_id, (value) => {
@@ -124,7 +235,7 @@ function watchForm(form: HTMLElement) {
       })),
     );
     box.append(
-      field(t("monitor.path"), path),
+      field(t("monitor.path"), pathControl),
       grid,
       check(t("monitor.recursive"), folder.recursive, (value) => {
         folder.recursive = value;
@@ -156,12 +267,13 @@ function watchForm(form: HTMLElement) {
       form.append(editor(draft, false));
       continue;
     }
-    const card = node("article", "", "fluent-card watch-card");
+    const card = node("article", "", "settings-card settings-card-stacked watch-card");
+    const locked = !!draft || !!removing;
 
     const head = node("div", "", "watch-card-head");
+    const pathBlock = node("div", "", "watch-card-main");
     const pathGroup = node("div", "", "watch-card-path");
     pathGroup.append(icon("folder", "card-icon"), node("strong", w.path, "path-text"));
-    head.append(pathGroup, badge(t(`watch_mode.${w.mode}`), watchModeTone(w.mode)));
 
     const profileLabel = profileMap.has(w.profile_id)
       ? `${profileMap.get(w.profile_id)} · ${w.profile_id}`
@@ -171,33 +283,12 @@ function watchForm(form: HTMLElement) {
       badge(profileLabel, "neutral", "mono-badge"),
       badge(t(w.recursive ? "monitor.recursive" : "monitor.shallow"), "neutral"),
     );
+    pathBlock.append(pathGroup, meta);
 
-    card.append(head, meta);
+    head.append(pathBlock, buildModeSegment(w, t, locked));
+    card.append(head);
 
-    if (ignore?.folder.id === w.id) {
-      const edit = ignore;
-      const panel = node("div", "", "sub-panel");
-      const area = node("textarea");
-      area.className = "mono-input";
-      area.value = edit.text;
-      area.spellcheck = false;
-      area.oninput = () => {
-        edit.text = area.value;
-      };
-      panel.append(
-        field(t("monitor.ignore"), area),
-        node("p", t("monitor.syntax"), "field-hint"),
-        group(
-          button(t("rules.save"), () =>
-            void perform("watches", async () => {
-              watches = await api.write(w, edit.before, edit.text);
-              ignore = undefined;
-            }, "monitor.saved"), true),
-          button(t("rules.cancel"), cancel),
-        ),
-      );
-      card.append(panel);
-    } else if (removing === w.id) {
+    if (removing === w.id) {
       const confirmBox = node("div", "", "confirm-box");
       confirmBox.append(
         group(
@@ -206,25 +297,95 @@ function watchForm(form: HTMLElement) {
         ),
       );
       card.append(confirmBox);
-    } else if (!draft && !ignore && !removing) {
-      card.append(
+    } else if (!locked) {
+      const footer = node("div", "", "watch-card-foot");
+      footer.append(
         group(
           button(t("monitor.edit"), () => {
             draft = { ...w };
             draw("watches");
           }),
-          button(t("monitor.ignore"), () =>
-            void perform("watches", async () => {
-              const before = await api.read(w);
-              ignore = { folder: w, before, text: before ?? "" };
-            })),
           button(t("monitor.remove"), () => {
             removing = w.id;
             draw("watches");
           }, false, "danger"),
         ),
       );
+      card.append(footer);
     }
+
+    // Collapsible .dropitignore drawer inside each folder card (lazy-loaded on open).
+    const drawerState = ignoreDrawers.get(w.id) ?? createIgnoreDrawerState();
+    const details = node("details", "", "watch-ignore-drawer");
+    details.open = drawerState.open;
+    const summary = node("summary", "", "watch-ignore-summary");
+    summary.append(icon("ignore"), node("span", t("monitor.ignore")));
+    details.append(summary);
+
+    details.addEventListener("toggle", () => {
+      if (details.open) {
+        if (!drawerState.open) {
+          void openIgnoreDrawer(w);
+        }
+      } else {
+        const current = ignoreDrawers.get(w.id);
+        if (current) {
+          current.open = false;
+        }
+      }
+    });
+
+    if (drawerState.open) {
+      const body = node("div", "", "watch-ignore-body");
+      if (drawerState.loading) {
+        body.append(node("p", t("monitor.ignore_loading"), "field-hint"));
+      } else {
+        if (drawerState.error) {
+          const err = message(drawerState.error);
+          body.append(banner("error", formatLocalizedMessage(locale, err), "error"));
+        }
+        const area = node("textarea");
+        area.className = "mono-input";
+        area.value = drawerState.text;
+        area.spellcheck = false;
+        area.oninput = () => {
+          const current = ignoreDrawers.get(w.id);
+          if (current) current.text = area.value;
+        };
+        body.append(
+          area,
+          node("p", t("monitor.syntax"), "field-hint"),
+          group(
+            button(
+              t("rules.save"),
+              () =>
+                void perform(
+                  "watches",
+                  async () => {
+                    const current = ignoreDrawers.get(w.id);
+                    if (!current) return;
+                    watches = await api.write(w, current.before, current.text);
+                    current.before = current.text;
+                    current.open = false;
+                    current.error = undefined;
+                    pruneIgnoreDrawers(ignoreDrawers, watches.folders);
+                  },
+                  "monitor.saved",
+                ),
+              true,
+            ),
+            button(t("rules.cancel"), () => {
+              const current = ignoreDrawers.get(w.id);
+              if (current) ignoreDrawers.set(w.id, cancelIgnoreDrawer(current));
+              draw("watches");
+            }),
+          ),
+        );
+      }
+      details.append(body);
+    }
+
+    card.append(details);
     form.append(card);
   }
 }
@@ -302,7 +463,7 @@ function reviewForm(form: HTMLElement) {
   }
 
   if (outcome) {
-    form.append(renderResult(outcome, t, () => {
+    form.append(renderResult(outcome, locale, () => {
       outcome = undefined;
       draw("review");
     }));
@@ -327,7 +488,7 @@ function reviewForm(form: HTMLElement) {
     meta.append(
       badge(item.profile_id, "neutral", "mono-badge"),
       node("span", new Date(item.time).toLocaleString(), "meta-time"),
-      badge(t(item.reason.key, item.reason.params), "caution"),
+      badge(formatLocalizedMessage(locale, item.reason), "caution"),
     );
     card.append(head, meta);
 
@@ -347,7 +508,7 @@ function reviewForm(form: HTMLElement) {
             node("strong", hit.name),
             badge(hit.rule_id, "neutral", "mono-badge"),
           );
-          m.append(mh, node("p", t(hit.reason.key, hit.reason.params), "preview-note"));
+          m.append(mh, node("p", formatLocalizedMessage(locale, hit.reason), "preview-note"));
           matches.append(m);
         }
         inspectBox.append(matches);
@@ -355,7 +516,7 @@ function reviewForm(form: HTMLElement) {
 
       if (chain.steps.length) {
         const steps = node("ol", "", "preview-steps");
-        for (const step of chain.steps) steps.append(renderStep(step, t));
+        for (const step of chain.steps) steps.append(renderStep(step, locale));
         inspectBox.append(steps);
       }
 
@@ -371,7 +532,7 @@ function reviewForm(form: HTMLElement) {
           );
           riskBox.append(riskHead);
           for (const risk of chain.risks) {
-            riskBox.append(node("p", t(risk.key, risk.params), "risk-detail"));
+            riskBox.append(node("p", formatLocalizedMessage(locale, risk), "risk-detail"));
           }
           riskBox.append(
             check(t("settings.preview_select_chain"), session.chosen, (value) => {
@@ -426,7 +587,7 @@ function draw(page: Page) {
   statusWrap.setAttribute("role", "status");
   if (state.failure) {
     const err = message(state.failure);
-    statusWrap.append(banner("error", t(err.key, err.params), "error"));
+    statusWrap.append(banner("error", formatLocalizedMessage(locale, err), "error"));
   } else if (state.status) {
     statusWrap.append(node("p", t(state.status), "section-status"));
   }
@@ -449,12 +610,17 @@ export function renderWatches(
   draw("review");
 }
 
-export function loadWatches(page: Page) {
+export function loadWatches(page: Page): Promise<void> {
   if (page === "review") {
-    void perform(page, () => list(0));
-  } else {
-    void perform(page, async () => {
-      watches = await api.watches();
+    return perform(page, async () => {
+      outcome = undefined;
+      await list(0);
     });
   }
+  return perform(page, async () => {
+    watches = await api.watches();
+    draft = undefined;
+    removing = undefined;
+    ignoreDrawers.clear();
+  });
 }

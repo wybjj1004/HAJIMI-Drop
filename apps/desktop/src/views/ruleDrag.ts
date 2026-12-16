@@ -1,10 +1,32 @@
+function findScrollContainer(list: HTMLElement, view: Window): HTMLElement | null {
+  const content = typeof list.closest === "function" ? list.closest<HTMLElement>(".content") : null;
+  if (content) return content;
+  let current = list.parentElement ?? null;
+  while (current) {
+    if (
+      typeof current.scrollHeight === "number"
+      && typeof current.clientHeight === "number"
+      && current.scrollHeight > current.clientHeight
+    ) {
+      const overflowY = typeof view.getComputedStyle === "function"
+        ? view.getComputedStyle(current).overflowY
+        : "auto";
+      if (overflowY === "auto" || overflowY === "scroll" || overflowY === "overlay") {
+        return current;
+      }
+    }
+    current = current.parentElement ?? null;
+  }
+  return null;
+}
+
 export function bindRuleDrag(list: HTMLElement, reorder: (from: number, to: number) => void) {
   const doc = list.ownerDocument;
   const view = doc.defaultView!;
   let cancel: (() => void) | undefined;
 
   list.addEventListener("pointerdown", (start) => {
-    if (cancel || !start.isPrimary || start.button !== 0) return;
+    if (cancel || !start.isPrimary || start.button !== 0 || start.ctrlKey) return;
     const handle = (start.target as Element).closest<HTMLElement>(".drag-handle");
     if (!handle) return;
     const cards = Array.from(list.querySelectorAll<HTMLElement>(":scope > .rule-card"));
@@ -20,6 +42,7 @@ export function bindRuleDrag(list: HTMLElement, reorder: (from: number, to: numb
     let point = start;
     let highlighted: HTMLElement | undefined;
     let frame: number | undefined;
+    const scrollContainer = findScrollContainer(list, view);
 
     // Capture routes events back to the handle even over other cards. Hit-test
     // the viewport again on release, including when no move event arrived.
@@ -42,11 +65,27 @@ export function bindRuleDrag(list: HTMLElement, reorder: (from: number, to: numb
       const y = point.clientY;
       // The sticky save bar covers the bottom of a dirty list.
       const footer = list.nextElementSibling?.getBoundingClientRect();
-      const bottom = footer?.height ? Math.min(view.innerHeight, footer.top) : view.innerHeight;
       const bounds = list.getBoundingClientRect();
-      const dy = y < 40 && bounds.top < 0 ? -12 : y > bottom - 40 && bounds.bottom > bottom ? 12 : 0;
-      if (!dy) return;
-      view.scrollBy(0, dy);
+      if (scrollContainer) {
+        const containerRect = scrollContainer.getBoundingClientRect();
+        const top = containerRect.top;
+        const containerBottom = containerRect.bottom;
+        const bottom = footer?.height ? Math.min(containerBottom, footer.top) : containerBottom;
+        const maxScrollTop = Math.max(0, scrollContainer.scrollHeight - scrollContainer.clientHeight);
+        const canScrollUp = scrollContainer.scrollTop > 0 && bounds.top < top;
+        const canScrollDown = scrollContainer.scrollTop < maxScrollTop && bounds.bottom > bottom;
+        const dy = y < top + 40 && canScrollUp ? -12 : y > bottom - 40 && canScrollDown ? 12 : 0;
+        if (!dy) return;
+        const before = scrollContainer.scrollTop;
+        const next = Math.max(0, Math.min(maxScrollTop, before + dy));
+        if (next === before) return;
+        scrollContainer.scrollTop = next;
+      } else {
+        const bottom = footer?.height ? Math.min(view.innerHeight, footer.top) : view.innerHeight;
+        const dy = y < 40 && bounds.top < 0 ? -12 : y > bottom - 40 && bounds.bottom > bottom ? 12 : 0;
+        if (!dy) return;
+        view.scrollBy(0, dy);
+      }
       highlight();
       frame = view.requestAnimationFrame(scroll);
     }

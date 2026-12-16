@@ -493,3 +493,216 @@ fn missing_hash_composition_and_lazy_text() -> TestResult {
     }
     Ok(())
 }
+
+// Builds a crafted TIFF DAG bomb where each IFD level has two sub-IFD pointers to the next level.
+fn tiff_sub_ifd_dag_bomb(levels: usize) -> Vec<u8> {
+    let mut bytes = b"II\x2a\0".to_vec();
+    bytes.extend_from_slice(&8u32.to_le_bytes());
+    let stride = 2 + 2 * 12 + 4;
+    for level in 0..levels {
+        let next_offset = (8 + (level + 1) * stride) as u32;
+        bytes.extend_from_slice(&2u16.to_le_bytes());
+        for tag in [0x8769u16, 0xa005u16] {
+            bytes.extend_from_slice(&tag.to_le_bytes());
+            bytes.extend_from_slice(&4u16.to_le_bytes());
+            bytes.extend_from_slice(&1u32.to_le_bytes());
+            bytes.extend_from_slice(&next_offset.to_le_bytes());
+        }
+        bytes.extend_from_slice(&0u32.to_le_bytes());
+    }
+    // Leaf IFD with 0 entries.
+    bytes.extend_from_slice(&0u16.to_le_bytes());
+    bytes.extend_from_slice(&0u32.to_le_bytes());
+    bytes
+}
+
+fn wrap_jpeg_app1(tiff_bytes: &[u8]) -> Vec<u8> {
+    let mut bytes = vec![0xff, 0xd8, 0xff, 0xe1];
+    bytes.extend_from_slice(&((tiff_bytes.len() + 8) as u16).to_be_bytes());
+    bytes.extend_from_slice(b"Exif\0\0");
+    bytes.extend_from_slice(tiff_bytes);
+    bytes.extend_from_slice(&[0xff, 0xd9]);
+    bytes
+}
+
+#[test]
+fn crafted_sub_ifd_bomb_in_tiff_and_jpeg_returns_none_quickly() -> TestResult {
+    // 1) Exponential sub-IFD DAG bomb (2^24 fanout if unguarded), in both raw TIFF and JPEG APP1.
+    let dag_tiff = tiff_sub_ifd_dag_bomb(24);
+    let dag_jpeg = wrap_jpeg_app1(&dag_tiff);
+
+    // 2) Duplicate ExifIFDPointer (0x8769) within the same IFD pointing to two distinct IFDs.
+    let mut dup_tag = b"II\x2a\0\x08\0\0\0".to_vec();
+    dup_tag.extend_from_slice(&2u16.to_le_bytes());
+    for target in [38u32, 44u32] {
+        dup_tag.extend_from_slice(&0x8769u16.to_le_bytes());
+        dup_tag.extend_from_slice(&4u16.to_le_bytes());
+        dup_tag.extend_from_slice(&1u32.to_le_bytes());
+        dup_tag.extend_from_slice(&target.to_le_bytes());
+    }
+    dup_tag.extend_from_slice(&0u32.to_le_bytes());
+    dup_tag.extend_from_slice(&[0u8; 12]);
+
+    // 3) Cyclic IFD0 -> IFD1 -> IFD0 chain.
+    let mut cycle = b"II\x2a\0\x08\0\0\0".to_vec();
+    cycle.extend_from_slice(&0u16.to_le_bytes());
+    cycle.extend_from_slice(&14u32.to_le_bytes());
+    cycle.extend_from_slice(&0u16.to_le_bytes());
+    cycle.extend_from_slice(&8u32.to_le_bytes());
+
+    // 4) Chain of 17 distinct IFDs (exceeds 16-IFD hard cap).
+    let mut deep_chain = b"II\x2a\0\x08\0\0\0".to_vec();
+    for i in 0..17u32 {
+        deep_chain.extend_from_slice(&0u16.to_le_bytes());
+        let next = if i + 1 < 17 { 8 + (i + 1) * 6 } else { 0 };
+        deep_chain.extend_from_slice(&next.to_le_bytes());
+    }
+
+    for payload in [dag_tiff, dag_jpeg, dup_tag, cycle, deep_chain] {
+        let fixture = Fixture::new(&payload)?;
+        let context = LazyFileContext::new(candidate(fixture.path()?), 64);
+        let start = std::time::Instant::now();
+        assert_eq!(context.exif_value("Make"), None);
+        assert!(
+            start.elapsed() < std::time::Duration::from_millis(50),
+            "sub-IFD bomb check took {:?}",
+            start.elapsed()
+        );
+    }
+    Ok(())
+}
+
+#[test]
+fn valid_jpeg_over_16mib_extracts_exif_from_streaming_app1_header() -> TestResult {
+    use std::io::{Seek, SeekFrom, Write};
+    let fixture = Fixture::new(b"")?;
+    let mut file = fs::OpenOptions::new().write(true).open(&fixture.0)?;
+    // SOI + APP0 (JFIF marker to verify skipping) + APP1 (Exif) + SOS + >16 MiB body + EOI.
+    let mut header = vec![0xff, 0xd8, 0xff, 0xe0, 0x00, 0x10];
+    header.extend_from_slice(b"JFIF\0\x01\x01\0\0\x01\0\x01\0\0");
+    let tiff_bytes = tiff();
+    header.extend_from_slice(&[0xff, 0xe1]);
+    header.extend_from_slice(&((tiff_bytes.len() + 8) as u16).to_be_bytes());
+    header.extend_from_slice(b"Exif\0\0");
+    header.extend_from_slice(&tiff_bytes);
+    header.extend_from_slice(&[0xff, 0xda, 0x00, 0x08, 0x01, 0x01, 0x00, 0x00, 0x3f, 0x00]);
+    file.write_all(&header)?;
+    let total_size = 17 * 1024 * 1024u64;
+    file.set_len(total_size)?;
+    file.seek(SeekFrom::Start(total_size - 2))?;
+    file.write_all(&[0xff, 0xd9])?;
+    file.sync_all()?;
+    drop(file);
+
+    assert!(fs::metadata(&fixture.0)?.len() > 16 * 1024 * 1024);
+    let context = LazyFileContext::new(candidate(fixture.path()?), 64);
+    let start = std::time::Instant::now();
+    assert_eq!(context.exif_value("Make").as_deref(), Some("Canon"));
+    assert!(
+        start.elapsed() < std::time::Duration::from_millis(200),
+        "streaming APP1 EXIF parse took {:?}",
+        start.elapsed()
+    );
+    Ok(())
+}
+
+#[test]
+fn lazy_file_context_with_platform_routes_reads_through_fs_platform() -> TestResult {
+    use hajimi_core::fs_ops::{BoundFile, Entry, FsPlatform, Manifest, NodeKind, NodeMetadata};
+    use std::cell::Cell;
+    use std::io;
+    use std::path::{Path, PathBuf};
+    use std::time::SystemTime;
+
+    struct CountingFs {
+        inspect_calls: Cell<usize>,
+        open_calls: Cell<usize>,
+        reject_open: bool,
+    }
+    impl FsPlatform for CountingFs {
+        fn inspect(&self, path: &Path) -> io::Result<NodeMetadata> {
+            self.inspect_calls.set(self.inspect_calls.get() + 1);
+            let meta = fs::symlink_metadata(path)?;
+            Ok(NodeMetadata {
+                identity: path.to_string_lossy().as_bytes().to_vec(),
+                kind: if meta.is_file() {
+                    NodeKind::File
+                } else {
+                    NodeKind::Unsupported
+                },
+                size: meta.len(),
+                modified: meta.modified()?,
+                hidden: None,
+            })
+        }
+        fn children(&self, _: &Path) -> io::Result<Vec<PathBuf>> {
+            Err(io::ErrorKind::Unsupported.into())
+        }
+        fn open_read(&self, path: &Path, _: &NodeMetadata) -> io::Result<BoundFile> {
+            self.open_calls.set(self.open_calls.get() + 1);
+            if self.reject_open {
+                return Err(io::ErrorKind::Unsupported.into());
+            }
+            fs::File::open(path).map(Into::into)
+        }
+        fn create_file(&self, _: &Path) -> io::Result<(BoundFile, NodeMetadata)> {
+            Err(io::ErrorKind::Unsupported.into())
+        }
+        fn create_dir(&self, _: &Path) -> io::Result<NodeMetadata> {
+            Err(io::ErrorKind::Unsupported.into())
+        }
+        fn rename_noreplace(&self, _: &Path, _: &Path, _: &Manifest) -> io::Result<()> {
+            Err(io::ErrorKind::Unsupported.into())
+        }
+        fn remove_file_checked(&self, _: &Path, _: &Entry) -> io::Result<()> {
+            Err(io::ErrorKind::Unsupported.into())
+        }
+        fn remove_source_file_checked(
+            &self,
+            _: &Path,
+            _: &Entry,
+            _: &Path,
+            _: &Entry,
+        ) -> io::Result<()> {
+            Err(io::ErrorKind::Unsupported.into())
+        }
+        fn set_directory_modified(
+            &self,
+            _: &Path,
+            _: &NodeMetadata,
+            _: SystemTime,
+        ) -> io::Result<()> {
+            Err(io::ErrorKind::Unsupported.into())
+        }
+        fn remove_empty_dir_checked(&self, _: &Path, _: &[u8]) -> io::Result<()> {
+            Err(io::ErrorKind::Unsupported.into())
+        }
+    }
+
+    let fixture = Fixture::new(b"hello world")?;
+    let fs_ok = CountingFs {
+        inspect_calls: Cell::new(0),
+        open_calls: Cell::new(0),
+        reject_open: false,
+    };
+    let ctx = LazyFileContext::with_platform(candidate(fixture.path()?), 64, &fs_ok);
+    assert_eq!(ctx.text(), Some("hello world"));
+    assert_eq!(
+        ctx.sha256(),
+        Some("b94d27b9934d3e08a52e52d7da7dabfac484efe37a5380ee9088f7ace2efcde9")
+    );
+    assert_eq!(fs_ok.open_calls.get(), 2);
+    assert!(fs_ok.inspect_calls.get() >= 4);
+
+    // When FsPlatform refuses (e.g. reparse point / cloud placeholder), LazyFileContext returns None without falling back to std::fs.
+    let fs_deny = CountingFs {
+        inspect_calls: Cell::new(0),
+        open_calls: Cell::new(0),
+        reject_open: true,
+    };
+    let ctx_deny = LazyFileContext::with_platform(candidate(fixture.path()?), 64, &fs_deny);
+    assert_eq!(ctx_deny.text(), None);
+    assert_eq!(ctx_deny.sha256(), None);
+    assert_eq!(fs_deny.open_calls.get(), 2);
+    Ok(())
+}

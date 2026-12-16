@@ -5,9 +5,7 @@ use hajimi_core::{
     fs_ops::{FsPlatform, NoCancellation, NodeKind},
     ledger::ActionStatus,
     ledger::Ledger,
-    planner::{
-        ExecutionPlan, NamespaceEntry, PlanInput, PlanSource, Planner, SourceSnapshot, StepStatus,
-    },
+    planner::{ExecutionPlan, PlanInput, PlanSource, Planner, SourceSnapshot, StepStatus},
     watcher::{
         normalize_components, scheduler::observe_source, ScheduleContext, SchedulerError,
         SchedulerEvent, WatchConfig, WatchEngine, WatchFolder, WatchRouter, WatchScheduler,
@@ -77,7 +75,7 @@ impl Config {
     fn load(paths: &DataPaths, paused: bool) -> io::Result<Self> {
         let catalog = Catalog::load(paths)?;
         let watch_text = operations::read_text(&paths.root.join("watches.json"))?;
-        Self::prepare(paths, paused, catalog, watch_text, None)
+        Self::prepare(paths, paused, catalog, watch_text, None, false)
     }
     fn prepare(
         paths: &DataPaths,
@@ -85,6 +83,7 @@ impl Config {
         catalog: Catalog,
         watch_text: Option<String>,
         edit: Option<(&WatchFolder, &str)>,
+        strict_folders: bool,
     ) -> io::Result<Self> {
         let exe = env::current_exe()?;
         let folders = match watch_text.as_deref() {
@@ -107,33 +106,58 @@ impl Config {
         ];
         let mut scheduler = WatchScheduler::new(WatchRouter::new(folders.clone()));
         scheduler.protect_paths(&protected);
+        let platform = WindowsFs::new();
+        let mut degraded_ids = HashSet::new();
         for folder in &folders {
             if folder.id.trim().is_empty()
                 || !ids.insert(&folder.id)
                 || !roots.insert(normalize_components(&folder.path))
                 || !catalog.profiles.contains_key(&folder.profile_id)
+                || hajimi_platform::is_unsafe_external_path(&folder.path)
                 || scheduler.is_protected(&folder.path)
-                || WindowsFs::new().inspect(&folder.path)?.kind != NodeKind::Directory
             {
                 return Err(invalid());
             }
+            match platform.inspect(&folder.path) {
+                Ok(node) if node.kind == NodeKind::Directory => {}
+                Ok(_) => return Err(invalid()),
+                Err(_) if !strict_folders => {
+                    // Missing/offline watch directory at startup: keep record visible so the
+                    // user can edit or remove it in Settings, while pausing it in WatchEngine.
+                    degraded_ids.insert(folder.id.clone());
+                }
+                Err(err) => return Err(err),
+            }
         }
-        let watching = !folders.is_empty();
+        let runtime_folders: Vec<WatchFolder> = folders
+            .iter()
+            .cloned()
+            .map(|mut folder| {
+                if degraded_ids.contains(&folder.id) {
+                    folder.mode = hajimi_core::MonitorMode::Paused;
+                }
+                folder
+            })
+            .collect();
+        let mut scheduler = WatchScheduler::new(WatchRouter::new(runtime_folders.clone()));
+        scheduler.protect_paths(&protected);
+        let watching = runtime_folders
+            .iter()
+            .any(|folder| !degraded_ids.contains(&folder.id));
         let probe = WindowsPlatform::new("HAJIMI-Drop", &exe, &[]).map_err(io::Error::other)?;
         let mut engine = WatchEngine::with_filters(
-            WatchRouter::new(folders.clone()),
+            WatchRouter::new(runtime_folders),
             WatchConfig::default(),
             move |p: &Path| probe.is_available(p).unwrap_or(false),
             |folder| {
-                use hajimi_core::watcher::{IgnoreFilter, DROPITIGNORE_FILENAME};
+                use hajimi_core::watcher::IgnoreFilter;
                 if let Some((_, text)) = edit.filter(|(w, _)| *w == folder) {
                     return IgnoreFilter::checked(text);
                 }
-                let text = operations::read_text(&folder.path.join(DROPITIGNORE_FILENAME))?
-                    .unwrap_or_default();
-                Ok(IgnoreFilter::from_dropitignore_str(
-                    text.trim_start_matches('\u{feff}'),
-                ))
+                if degraded_ids.contains(&folder.id) {
+                    return Ok(IgnoreFilter::builtin_only());
+                }
+                IgnoreFilter::from_dir_with_platform(&folder.path, &platform)
             },
         )?;
         if watching && !paused {
@@ -155,6 +179,7 @@ pub struct Notices {
     pub reviews: usize,
     pub failures: usize,
     pub detail: Option<&'static str>,
+    pub detail_count: Option<usize>,
 }
 impl Notices {
     fn consume(&mut self, result: Result<Vec<SchedulerEvent>, SchedulerError>) -> Outcome {
@@ -224,6 +249,8 @@ pub struct DropPreview {
 pub struct DropPreviewChain {
     pub chain_index: u32,
     pub source: String,
+    pub source_size: Option<u64>,
+    pub source_modified_ms: Option<i64>,
     pub selected_by_default: bool,
     pub requires_high_risk_approval: bool,
     pub risks: Vec<LocalizedMessage>,
@@ -339,7 +366,13 @@ impl Host {
                     outcomes: self.apply(&profile_id, &inputs, notes),
                 }
             }
+            // Intercepted by DesktopHost::dispatch so native preview windows open on the main thread.
+            Request::DropPaths { .. } => denied,
         }
+    }
+
+    pub fn watches_snapshot(&self) -> Vec<WatchFolder> {
+        self.config.folders.clone()
     }
     pub fn drop_paths(
         &mut self,
@@ -541,6 +574,11 @@ impl Host {
             .collect()
     }
 
+    pub fn dismiss_execution_result(&mut self, id: &str) {
+        self.completed_drop.remove(id);
+        self.completed_order.retain(|item| item != id);
+    }
+
     fn cache_drop_result(&mut self, result: DropExecutionResult) {
         if self.completed_drop.len() >= 32 {
             if let Some(oldest) = self.completed_order.pop_front() {
@@ -600,27 +638,19 @@ impl Host {
             sources,
             existing: vec![],
         };
-        let discovered = Planner::discover_targets(&input).map_err(io::Error::other)?;
-        for path in discovered
+        let fs = WindowsFs::new();
+        let discovered =
+            hajimi_core::discover_targets_fixed_point(&mut input, &fs).map_err(io::Error::other)?;
+        if discovered
             .chains
             .iter()
             .flat_map(|chain| chain.steps.iter().filter_map(|step| step.to.as_deref()))
+            .chain(input.existing.iter().map(|entry| entry.path.as_str()))
+            .any(|path| self.config.scheduler.is_protected(Path::new(path)))
         {
-            if self.config.scheduler.is_protected(Path::new(path)) {
-                return Err(invalid());
-            }
-            if let Ok(node) = WindowsFs::new().inspect(Path::new(path)) {
-                input.existing.push(NamespaceEntry {
-                    path: path.to_owned(),
-                    is_dir: node.kind == NodeKind::Directory,
-                });
-            }
+            return Err(invalid());
         }
-        input.existing.sort_by(|a, b| a.path.cmp(&b.path));
-        input
-            .existing
-            .dedup_by(|a, b| a.path.eq_ignore_ascii_case(&b.path));
-        Planner::build_verified(&input, &WindowsFs::new()).map_err(io::Error::other)
+        Planner::build_verified(&input, &fs).map_err(io::Error::other)
     }
     // One result per input, even when paths cannot enter the core String model.
     fn apply(&mut self, id: &str, inputs: &[PathBuf], notes: &mut Notices) -> Vec<Outcome> {
@@ -755,6 +785,8 @@ fn preview_summary(id: &str, pending: &PendingDrop) -> DropPreview {
                 DropPreviewChain {
                     chain_index: index as u32,
                     source: chain.source.path.clone(),
+                    source_size: Some(chain.source.size),
+                    source_modified_ms: i64::try_from(chain.source.mtime_nanos / 1_000_000).ok(),
                     selected_by_default: !chain.steps.is_empty()
                         && chain.default_selected
                         && !requires_high_risk_approval,

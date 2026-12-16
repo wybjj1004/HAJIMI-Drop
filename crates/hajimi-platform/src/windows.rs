@@ -6,21 +6,33 @@ use crate::{
     PlatformOperation as Op, SecretStore, TrashProvider,
 };
 use std::{
-    ffi::OsStr,
-    fs::OpenOptions,
-    os::windows::{ffi::OsStrExt, fs::OpenOptionsExt},
+    ffi::{c_void, OsStr},
+    os::windows::ffi::OsStrExt,
     path::Path,
+    sync::{
+        atomic::{compiler_fence, AtomicBool, AtomicU32, Ordering},
+        Arc,
+    },
 };
 use windows::{
-    core::{w, Error as WinError, HRESULT, PCWSTR, PWSTR},
+    core::{
+        w, Error as WinError, IUnknown, IUnknown_Vtbl, Interface, GUID, HRESULT, PCWSTR, PWSTR,
+    },
     Win32::{
         Foundation::{
-            CloseHandle, ERROR_ACCESS_DENIED, ERROR_FILE_NOT_FOUND, ERROR_INVALID_PARAMETER,
-            ERROR_LOCK_VIOLATION, ERROR_NOT_FOUND, ERROR_SHARING_VIOLATION, ERROR_SUCCESS, HANDLE,
-            WIN32_ERROR,
+            CloseHandle, GetLastError, ERROR_ACCESS_DENIED, ERROR_FILE_NOT_FOUND,
+            ERROR_INVALID_PARAMETER, ERROR_LOCK_VIOLATION, ERROR_NOT_FOUND,
+            ERROR_SHARING_VIOLATION, ERROR_SUCCESS, E_ABORT, E_NOINTERFACE, E_POINTER,
+            GENERIC_READ, GENERIC_WRITE, HANDLE, S_OK, WIN32_ERROR,
         },
         Security::Credentials::*,
-        Storage::FileSystem::{CommitTransaction, CreateTransaction},
+        Storage::FileSystem::{
+            CommitTransaction, CreateFileW, CreateTransaction, GetFileAttributesW,
+            GetFileInformationByHandle, BY_HANDLE_FILE_INFORMATION, FILE_ATTRIBUTE_DIRECTORY,
+            FILE_ATTRIBUTE_READONLY, FILE_ATTRIBUTE_REPARSE_POINT, FILE_FLAG_OPEN_REPARSE_POINT,
+            FILE_SHARE_MODE, FILE_SHARE_NONE, FILE_SHARE_READ, INVALID_FILE_ATTRIBUTES,
+            OPEN_EXISTING,
+        },
         System::{
             Com::{
                 CoCreateInstance, CoInitializeEx, CoUninitialize, CLSCTX_INPROC_SERVER,
@@ -29,14 +41,17 @@ use windows::{
             Registry::*,
         },
         UI::Shell::{
-            FileOperation, IFileOperation, IShellItem, SHCreateItemFromParsingName,
+            FileOperation, IFileOperation, IFileOperationProgressSink,
+            IFileOperationProgressSink_Vtbl, IShellItem, SHCreateItemFromParsingName,
             FOFX_EARLYFAILURE, FOFX_RECYCLEONDELETE, FOF_NOCONFIRMATION, FOF_NOERRORUI,
-            FOF_NO_CONNECTED_ELEMENTS, FOF_SILENT,
+            FOF_NO_CONNECTED_ELEMENTS, FOF_SILENT, TSF_DELETE_RECYCLE_IF_POSSIBLE,
         },
     },
 };
 
 const RUN: PCWSTR = w!("Software\\Microsoft\\Windows\\CurrentVersion\\Run");
+const CREDENTIAL_TARGET_PREFIX: &str = "HAJIMI-Drop:";
+const MAX_SECRET_REF_LEN: usize = 128;
 
 /// Owns the application's Run value name and fully quoted command, not OS handles or COM objects.
 /// No Debug implementation: configuration and credential data must not appear in diagnostics.
@@ -136,60 +151,178 @@ fn status(op: Op, code: WIN32_ERROR) -> Result<(), PlatformError> {
     }
 }
 
-impl FileLockProbe for WindowsPlatform {
-    fn is_available(&self, path: &Path) -> Result<bool, PlatformError> {
-        wide(path.as_os_str(), Op::LockProbe)?;
-        match OpenOptions::new().write(true).share_mode(0).open(path) {
-            Ok(handle) => {
-                drop(handle);
-                Ok(true)
-            }
-            Err(e) => match e.raw_os_error().map(|c| WIN32_ERROR(c as u32)) {
-                Some(ERROR_SHARING_VIOLATION | ERROR_LOCK_VIOLATION) => Ok(false),
-                _ => Err(os_error(
-                    Op::LockProbe,
-                    e.raw_os_error().unwrap_or(0) as u32,
-                )),
-            },
+struct OwnedHandle(HANDLE);
+impl Drop for OwnedHandle {
+    fn drop(&mut self) {
+        // SAFETY: uniquely owns a valid Win32 handle returned by CreateFileW.
+        unsafe {
+            let _ = CloseHandle(self.0);
         }
     }
 }
 
+impl FileLockProbe for WindowsPlatform {
+    fn is_available(&self, path: &Path) -> Result<bool, PlatformError> {
+        let op = Op::LockProbe;
+        let path_wide = wide(path.as_os_str(), op)?;
+        // SAFETY: path_wide is NUL-terminated UTF-16 and lives for the call.
+        let attrs = unsafe { GetFileAttributesW(PCWSTR(path_wide.as_ptr())) };
+        if attrs == INVALID_FILE_ATTRIBUTES {
+            // SAFETY: immediately follows failing GetFileAttributesW on this thread.
+            return Err(os_error(op, unsafe { GetLastError() }.0));
+        }
+        if attrs & FILE_ATTRIBUTE_REPARSE_POINT.0 != 0 {
+            return Err(error(op, Kind::Unavailable));
+        }
+        if attrs & FILE_ATTRIBUTE_DIRECTORY.0 != 0 {
+            return Err(error(op, Kind::PermissionDenied));
+        }
+        // Read-only files fail write opens permanently; probe them with shared read so
+        // exclusive writers still produce ERROR_SHARING_VIOLATION while idle files proceed.
+        let (access, share): (u32, FILE_SHARE_MODE) = if attrs & FILE_ATTRIBUTE_READONLY.0 != 0 {
+            (GENERIC_READ.0, FILE_SHARE_READ)
+        } else {
+            (GENERIC_WRITE.0, FILE_SHARE_NONE)
+        };
+        // SAFETY: path_wide is NUL-terminated UTF-16; OPEN_EXISTING never creates or truncates.
+        let handle = match unsafe {
+            CreateFileW(
+                PCWSTR(path_wide.as_ptr()),
+                access,
+                share,
+                None,
+                OPEN_EXISTING,
+                FILE_FLAG_OPEN_REPARSE_POINT,
+                None,
+            )
+        } {
+            Ok(h) => OwnedHandle(h),
+            Err(e) => {
+                let code = e.code().0 as u32;
+                let win32 = if code & 0xffff_0000 == 0x8007_0000 {
+                    WIN32_ERROR(code & 0xffff)
+                } else {
+                    WIN32_ERROR(code)
+                };
+                return match win32 {
+                    ERROR_SHARING_VIOLATION | ERROR_LOCK_VIOLATION => Ok(false),
+                    _ => Err(os_error(op, win32.0)),
+                };
+            }
+        };
+        let mut info = BY_HANDLE_FILE_INFORMATION::default();
+        // SAFETY: handle is valid and info is writable stack memory.
+        unsafe { GetFileInformationByHandle(handle.0, &mut info) }.map_err(|e| win_error(op, e))?;
+        if info.dwFileAttributes & FILE_ATTRIBUTE_REPARSE_POINT.0 != 0 {
+            return Err(error(op, Kind::Unavailable));
+        }
+        if info.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY.0 != 0 {
+            return Err(error(op, Kind::PermissionDenied));
+        }
+        drop(handle);
+        Ok(true)
+    }
+}
+
+/// Validates a secret reference and formats the strictly namespaced Windows Credential Manager
+/// `TargetName` (`HAJIMI-Drop:<secret_ref>`), preventing cross-application credential access.
+pub fn credential_target_name(secret_ref: &str) -> Result<String, PlatformError> {
+    credential_target_name_for_op(secret_ref, Op::SecretRead)
+}
+
+fn credential_target_name_for_op(secret_ref: &str, op: Op) -> Result<String, PlatformError> {
+    if secret_ref.is_empty()
+        || secret_ref.len() > MAX_SECRET_REF_LEN
+        || !secret_ref
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'_' | b'-'))
+    {
+        return Err(error(op, Kind::InvalidInput));
+    }
+    let target = format!("{CREDENTIAL_TARGET_PREFIX}{secret_ref}");
+    if target.len() > CRED_MAX_GENERIC_TARGET_NAME_LENGTH as usize {
+        return Err(error(op, Kind::InvalidInput));
+    }
+    Ok(target)
+}
+
 fn secret_id(id: &str, op: Op) -> Result<Vec<u16>, PlatformError> {
-    let value = wide(OsStr::new(id), op)?;
+    let target = credential_target_name_for_op(id, op)?;
+    let value = wide(OsStr::new(&target), op)?;
     if value.len() - 1 > CRED_MAX_GENERIC_TARGET_NAME_LENGTH as usize {
         return Err(error(op, Kind::InvalidInput));
     }
     Ok(value)
 }
+
+fn zeroize_bytes(ptr: *mut u8, len: usize) {
+    if ptr.is_null() || len == 0 {
+        return;
+    }
+    // SAFETY: caller guarantees [ptr, ptr + len) is valid writable memory.
+    unsafe {
+        for idx in 0..len {
+            std::ptr::write_volatile(ptr.add(idx), 0u8);
+        }
+    }
+    compiler_fence(Ordering::SeqCst);
+}
+
+fn zeroize_u16s(buf: &mut [u16]) {
+    for slot in buf.iter_mut() {
+        // SAFETY: slot is a valid mutable reference to an initialized u16.
+        unsafe {
+            std::ptr::write_volatile(slot, 0u16);
+        }
+    }
+    compiler_fence(Ordering::SeqCst);
+}
+
+struct ZeroizeWide(Vec<u16>);
+impl Drop for ZeroizeWide {
+    fn drop(&mut self) {
+        zeroize_u16s(&mut self.0);
+    }
+}
+
 struct Credential(*mut CREDENTIALW);
 impl Drop for Credential {
     fn drop(&mut self) {
-        // SAFETY: this is the single owning guard of a successful CredReadW allocation.
+        // SAFETY: this is the single owning guard of a successful CredReadW allocation;
+        // scrub the credential blob before releasing it back to the OS heap.
         unsafe {
-            CredFree(self.0.cast());
+            if !self.0.is_null() {
+                let cred = &*self.0;
+                zeroize_bytes(cred.CredentialBlob, cred.CredentialBlobSize as usize);
+                CredFree(self.0.cast());
+            }
         }
     }
 }
 impl SecretStore for WindowsPlatform {
     fn get_secret(&self, id: &str) -> Result<Option<Vec<u8>>, PlatformError> {
         let op = Op::SecretRead;
-        let id = secret_id(id, op)?;
+        let id = ZeroizeWide(secret_id(id, op)?);
         let mut ptr = std::ptr::null_mut();
         // SAFETY: terminated UTF-16 id and writable output pointer remain alive for the call.
-        let result = unsafe { CredReadW(PCWSTR(id.as_ptr()), CRED_TYPE_GENERIC, 0, &mut ptr) };
+        let result = unsafe { CredReadW(PCWSTR(id.0.as_ptr()), CRED_TYPE_GENERIC, 0, &mut ptr) };
         match result {
             Err(e) if e.code() == HRESULT::from_win32(ERROR_NOT_FOUND.0) => Ok(None),
             Err(e) => Err(win_error(op, e)),
             Ok(()) => {
+                if ptr.is_null() {
+                    return Err(error(op, Kind::Io));
+                }
                 let allocation = Credential(ptr);
-                // SAFETY: successful CredReadW returns an initialized CREDENTIALW and blob owned by allocation.
+                // SAFETY: successful CredReadW returns a non-null initialized CREDENTIALW owned by allocation.
                 let credential = unsafe { &*allocation.0 };
                 let len = credential.CredentialBlobSize as usize;
                 let value = if len == 0 {
                     Vec::new()
+                } else if credential.CredentialBlob.is_null() {
+                    return Err(error(op, Kind::Io));
                 } else {
-                    // SAFETY: CredReadW's blob is readable for exactly CredentialBlobSize bytes until CredFree.
+                    // SAFETY: CredReadW's blob is non-null and readable for exactly CredentialBlobSize bytes until CredFree.
                     unsafe { std::slice::from_raw_parts(credential.CredentialBlob, len) }.to_vec()
                 };
                 Ok(Some(value))
@@ -198,13 +331,13 @@ impl SecretStore for WindowsPlatform {
     }
     fn set_secret(&mut self, id: &str, secret: &[u8]) -> Result<(), PlatformError> {
         let op = Op::SecretWrite;
-        let mut id = secret_id(id, op)?;
+        let mut id = ZeroizeWide(secret_id(id, op)?);
         if secret.len() > CRED_MAX_CREDENTIAL_BLOB_SIZE as usize {
             return Err(error(op, Kind::InvalidInput));
         }
         let credential = CREDENTIALW {
             Type: CRED_TYPE_GENERIC,
-            TargetName: PWSTR(id.as_mut_ptr()),
+            TargetName: PWSTR(id.0.as_mut_ptr()),
             CredentialBlobSize: secret.len() as u32,
             CredentialBlob: secret.as_ptr().cast_mut(),
             Persist: CRED_PERSIST_LOCAL_MACHINE,
@@ -215,9 +348,9 @@ impl SecretStore for WindowsPlatform {
     }
     fn delete_secret(&mut self, id: &str) -> Result<(), PlatformError> {
         let op = Op::SecretDelete;
-        let id = secret_id(id, op)?;
+        let id = ZeroizeWide(secret_id(id, op)?);
         // SAFETY: terminated UTF-16 name is live; no credential contents are requested or logged.
-        match unsafe { CredDeleteW(PCWSTR(id.as_ptr()), CRED_TYPE_GENERIC, 0) } {
+        match unsafe { CredDeleteW(PCWSTR(id.0.as_ptr()), CRED_TYPE_GENERIC, 0) } {
             Ok(()) => Ok(()),
             Err(e) if e.code() == HRESULT::from_win32(ERROR_NOT_FOUND.0) => Ok(()),
             Err(e) => Err(win_error(op, e)),
@@ -394,6 +527,222 @@ impl Drop for Apartment {
         }
     }
 }
+
+#[derive(Default)]
+struct RecycleSinkState {
+    refused_permanent_delete: AtomicBool,
+    post_delete_seen: AtomicBool,
+    recycled_item_created: AtomicBool,
+}
+
+impl RecycleSinkState {
+    fn on_pre_delete(&self, dw_flags: u32) -> windows::core::Result<()> {
+        if dw_flags & (TSF_DELETE_RECYCLE_IF_POSSIBLE.0 as u32) == 0 {
+            self.refused_permanent_delete.store(true, Ordering::SeqCst);
+            return Err(E_ABORT.into());
+        }
+        Ok(())
+    }
+
+    fn on_post_delete(&self, hr_delete: HRESULT, has_newly_created: bool) {
+        self.post_delete_seen.store(true, Ordering::SeqCst);
+        if hr_delete.is_ok() && has_newly_created {
+            self.recycled_item_created.store(true, Ordering::SeqCst);
+        }
+    }
+
+    fn is_refused(&self) -> bool {
+        self.refused_permanent_delete.load(Ordering::SeqCst)
+    }
+
+    fn confirmed_recycled(&self) -> bool {
+        !self.is_refused()
+            && self.post_delete_seen.load(Ordering::SeqCst)
+            && self.recycled_item_created.load(Ordering::SeqCst)
+    }
+}
+
+#[repr(C)]
+struct RecycleOnlySinkObject {
+    vtable: &'static IFileOperationProgressSink_Vtbl,
+    refs: AtomicU32,
+    state: Arc<RecycleSinkState>,
+}
+
+impl RecycleOnlySinkObject {
+    const VTABLE: IFileOperationProgressSink_Vtbl = IFileOperationProgressSink_Vtbl {
+        base__: IUnknown_Vtbl {
+            QueryInterface: Self::query_interface,
+            AddRef: Self::add_ref,
+            Release: Self::release,
+        },
+        StartOperations: Self::ok_0,
+        FinishOperations: Self::ok_hr,
+        PreRenameItem: Self::ok_rename_pre,
+        PostRenameItem: Self::ok_rename_post,
+        PreMoveItem: Self::ok_move_pre,
+        PostMoveItem: Self::ok_move_post,
+        PreCopyItem: Self::ok_move_pre,
+        PostCopyItem: Self::ok_move_post,
+        PreDeleteItem: Self::pre_delete_item,
+        PostDeleteItem: Self::post_delete_item,
+        PreNewItem: Self::ok_rename_pre,
+        PostNewItem: Self::ok_new_post,
+        UpdateProgress: Self::ok_u32_u32,
+        ResetTimer: Self::ok_0,
+        PauseTimer: Self::ok_0,
+        ResumeTimer: Self::ok_0,
+    };
+
+    fn into_interface(state: Arc<RecycleSinkState>) -> IFileOperationProgressSink {
+        let raw = Box::into_raw(Box::new(Self {
+            vtable: &Self::VTABLE,
+            refs: AtomicU32::new(1),
+            state,
+        }));
+        // SAFETY: `raw` points to a `#[repr(C)]` COM object whose first field is a static
+        // `IFileOperationProgressSink_Vtbl`, with initial refcount 1 owned by the returned wrapper.
+        unsafe { IFileOperationProgressSink::from_raw(raw.cast()) }
+    }
+
+    unsafe extern "system" fn query_interface(
+        this: *mut c_void,
+        iid: *const GUID,
+        out: *mut *mut c_void,
+    ) -> HRESULT {
+        if out.is_null() {
+            return E_POINTER;
+        }
+        if this.is_null() || iid.is_null() {
+            *out = std::ptr::null_mut();
+            return E_NOINTERFACE;
+        }
+        let target = *iid;
+        if target == IUnknown::IID || target == IFileOperationProgressSink::IID {
+            Self::add_ref(this);
+            *out = this;
+            S_OK
+        } else {
+            *out = std::ptr::null_mut();
+            E_NOINTERFACE
+        }
+    }
+
+    unsafe extern "system" fn add_ref(this: *mut c_void) -> u32 {
+        let obj = &*(this as *const Self);
+        obj.refs.fetch_add(1, Ordering::Relaxed).saturating_add(1)
+    }
+
+    unsafe extern "system" fn release(this: *mut c_void) -> u32 {
+        let obj = &*(this as *const Self);
+        let prev = obj.refs.fetch_sub(1, Ordering::Release);
+        if prev == 1 {
+            std::sync::atomic::fence(Ordering::Acquire);
+            drop(Box::from_raw(this as *mut Self));
+            0
+        } else {
+            prev.saturating_sub(1)
+        }
+    }
+
+    unsafe extern "system" fn pre_delete_item(
+        this: *mut c_void,
+        dw_flags: u32,
+        _psi_item: *mut c_void,
+    ) -> HRESULT {
+        if this.is_null() {
+            return E_ABORT;
+        }
+        let obj = &*(this as *const Self);
+        match obj.state.on_pre_delete(dw_flags) {
+            Ok(()) => S_OK,
+            Err(e) => e.code(),
+        }
+    }
+
+    unsafe extern "system" fn post_delete_item(
+        this: *mut c_void,
+        _dw_flags: u32,
+        _psi_item: *mut c_void,
+        hr_delete: HRESULT,
+        psi_newly_created: *mut c_void,
+    ) -> HRESULT {
+        if !this.is_null() {
+            let obj = &*(this as *const Self);
+            obj.state
+                .on_post_delete(hr_delete, !psi_newly_created.is_null());
+        }
+        S_OK
+    }
+
+    unsafe extern "system" fn ok_0(_this: *mut c_void) -> HRESULT {
+        S_OK
+    }
+
+    unsafe extern "system" fn ok_hr(_this: *mut c_void, _hr: HRESULT) -> HRESULT {
+        S_OK
+    }
+
+    unsafe extern "system" fn ok_u32_u32(_this: *mut c_void, _a: u32, _b: u32) -> HRESULT {
+        S_OK
+    }
+
+    unsafe extern "system" fn ok_rename_pre(
+        _this: *mut c_void,
+        _flags: u32,
+        _item: *mut c_void,
+        _name: PCWSTR,
+    ) -> HRESULT {
+        S_OK
+    }
+
+    unsafe extern "system" fn ok_rename_post(
+        _this: *mut c_void,
+        _flags: u32,
+        _item: *mut c_void,
+        _name: PCWSTR,
+        _hr: HRESULT,
+        _created: *mut c_void,
+    ) -> HRESULT {
+        S_OK
+    }
+
+    unsafe extern "system" fn ok_move_pre(
+        _this: *mut c_void,
+        _flags: u32,
+        _item: *mut c_void,
+        _dest: *mut c_void,
+        _name: PCWSTR,
+    ) -> HRESULT {
+        S_OK
+    }
+
+    unsafe extern "system" fn ok_move_post(
+        _this: *mut c_void,
+        _flags: u32,
+        _item: *mut c_void,
+        _dest: *mut c_void,
+        _name: PCWSTR,
+        _hr: HRESULT,
+        _created: *mut c_void,
+    ) -> HRESULT {
+        S_OK
+    }
+
+    unsafe extern "system" fn ok_new_post(
+        _this: *mut c_void,
+        _flags: u32,
+        _dest: *mut c_void,
+        _name: PCWSTR,
+        _template: PCWSTR,
+        _attrs: u32,
+        _hr: HRESULT,
+        _created: *mut c_void,
+    ) -> HRESULT {
+        S_OK
+    }
+}
+
 fn recycle(path: Vec<u16>) -> Result<(), PlatformError> {
     let op = Op::Trash;
     // SAFETY: called only on a fresh dedicated thread, with no previous COM apartment.
@@ -401,6 +750,8 @@ fn recycle(path: Vec<u16>) -> Result<(), PlatformError> {
         .ok()
         .map_err(|e| win_error(op, e))?;
     let _apartment = Apartment;
+    let state = Arc::new(RecycleSinkState::default());
+    let sink = RecycleOnlySinkObject::into_interface(Arc::clone(&state));
     // SAFETY: COM is initialized in this STA; objects stay on it and drop before Apartment. Path is terminated and live.
     unsafe {
         let operation: IFileOperation =
@@ -419,21 +770,28 @@ fn recycle(path: Vec<u16>) -> Result<(), PlatformError> {
         let item: IShellItem = SHCreateItemFromParsingName(PCWSTR(path.as_ptr()), None)
             .map_err(|e| win_error(op, e))?;
         operation
-            .DeleteItem(&item, None)
+            .DeleteItem(&item, Some(&sink))
             .map_err(|e| win_error(op, e))?;
         let performed = operation.PerformOperations();
         // Required even when PerformOperations fails: successful HRESULT alone does not mean completion.
         let aborted = operation.GetAnyOperationsAborted();
-        recycle_completion(performed, aborted.map(|value| value.as_bool()))
+        recycle_completion(performed, aborted.map(|value| value.as_bool()), &state)
     }
 }
 
 fn recycle_completion(
     performed: windows::core::Result<()>,
     aborted: windows::core::Result<bool>,
+    state: &RecycleSinkState,
 ) -> Result<(), PlatformError> {
+    if state.is_refused() {
+        return Err(error(Op::Trash, Kind::Unavailable));
+    }
     performed.map_err(|e| win_error(Op::Trash, e))?;
     if aborted.map_err(|e| win_error(Op::Trash, e))? {
+        return Err(error(Op::Trash, Kind::Unavailable));
+    }
+    if !state.confirmed_recycled() {
         return Err(error(Op::Trash, Kind::Unavailable));
     }
     Ok(())
@@ -459,25 +817,158 @@ impl TrashProvider for WindowsPlatform {
 mod tests {
     use super::*;
 
-    // Catches successful HRESULT masking cancellation, or a failed HRESULT being accepted.
+    fn confirmed_state() -> RecycleSinkState {
+        let state = RecycleSinkState::default();
+        assert!(state
+            .on_pre_delete(TSF_DELETE_RECYCLE_IF_POSSIBLE.0 as u32)
+            .is_ok());
+        state.on_post_delete(HRESULT(0), true);
+        state
+    }
+
+    // Catches successful HRESULT masking cancellation, permanent-delete downgrade, or a failed HRESULT being accepted.
     #[test]
     fn recycle_completion_requires_success_and_no_aborted_operations() {
-        assert_eq!(recycle_completion(Ok(()), Ok(false)), Ok(()));
+        let ok_state = confirmed_state();
+        assert_eq!(recycle_completion(Ok(()), Ok(false), &ok_state), Ok(()));
         assert_eq!(
-            recycle_completion(Ok(()), Ok(true)),
+            recycle_completion(Ok(()), Ok(true), &ok_state),
             Err(error(Op::Trash, Kind::Unavailable))
         );
         assert_eq!(
             recycle_completion(
                 Err(WinError::from_hresult(HRESULT::from_win32(5))),
-                Ok(false)
+                Ok(false),
+                &ok_state
             ),
             Err(error(Op::Trash, Kind::PermissionDenied))
         );
-        assert!(
-            recycle_completion(Ok(()), Err(WinError::from_hresult(HRESULT::from_win32(5))))
-                .is_err()
+        assert!(recycle_completion(
+            Ok(()),
+            Err(WinError::from_hresult(HRESULT::from_win32(5))),
+            &ok_state
+        )
+        .is_err());
+    }
+
+    // P0-01: Missing TSF_DELETE_RECYCLE_IF_POSSIBLE must abort BEFORE permanent deletion can occur.
+    #[test]
+    fn recycle_sink_refuses_permanent_delete_downgrade_with_e_abort() {
+        let state = RecycleSinkState::default();
+        let err = state
+            .on_pre_delete(0)
+            .err()
+            .unwrap_or_else(|| panic!("missing recycle flag must return E_ABORT"));
+        assert_eq!(err.code(), E_ABORT);
+        assert!(state.is_refused());
+        assert!(!state.confirmed_recycled());
+        assert_eq!(
+            recycle_completion(Err(E_ABORT.into()), Ok(true), &state),
+            Err(error(Op::Trash, Kind::Unavailable))
         );
+        // Even if Shell returned S_OK despite refusal, completion still rejects it.
+        assert_eq!(
+            recycle_completion(Ok(()), Ok(false), &state),
+            Err(error(Op::Trash, Kind::Unavailable))
+        );
+    }
+
+    // P0-01: PostDeleteItem with psi_newly_created = None (or unseen PostDeleteItem) must never succeed.
+    #[test]
+    fn recycle_sink_rejects_missing_newly_created_recycle_item() {
+        let state = RecycleSinkState::default();
+        assert!(state
+            .on_pre_delete(TSF_DELETE_RECYCLE_IF_POSSIBLE.0 as u32)
+            .is_ok());
+        // Never observed PostDeleteItem at all -> Unavailable.
+        assert_eq!(
+            recycle_completion(Ok(()), Ok(false), &state),
+            Err(error(Op::Trash, Kind::Unavailable))
+        );
+        // PostDeleteItem observed S_OK but psi_newly_created was NULL -> Unavailable.
+        state.on_post_delete(HRESULT(0), false);
+        assert!(!state.confirmed_recycled());
+        assert_eq!(
+            recycle_completion(Ok(()), Ok(false), &state),
+            Err(error(Op::Trash, Kind::Unavailable))
+        );
+        // PostDeleteItem observed failure HRESULT even with non-null item -> Unavailable.
+        let failed_hr = RecycleSinkState::default();
+        assert!(failed_hr
+            .on_pre_delete(TSF_DELETE_RECYCLE_IF_POSSIBLE.0 as u32)
+            .is_ok());
+        failed_hr.on_post_delete(E_ABORT, true);
+        assert_eq!(
+            recycle_completion(Ok(()), Ok(false), &failed_hr),
+            Err(error(Op::Trash, Kind::Unavailable))
+        );
+    }
+
+    // P0-01: Exercise the COM vtable callbacks directly (QueryInterface/AddRef/Release/PreDeleteItem/PostDeleteItem).
+    #[test]
+    fn recycle_sink_com_vtable_refuses_downgrade_and_releases_cleanly() {
+        let state = Arc::new(RecycleSinkState::default());
+        let sink = RecycleOnlySinkObject::into_interface(Arc::clone(&state));
+        assert_eq!(Arc::strong_count(&state), 2);
+        // SAFETY: `sink` is a valid COM IFileOperationProgressSink created above; test exercises
+        // its vtable directly with null IShellItem pointers (the callbacks only test nullness).
+        unsafe {
+            assert_eq!(
+                sink.PreDeleteItem(0, None).err().map(|e| e.code()),
+                Some(E_ABORT)
+            );
+            assert!(state.is_refused());
+            assert!(sink.PostDeleteItem(0, None, S_OK, None).is_ok());
+            assert!(!state.confirmed_recycled());
+        }
+        drop(sink);
+        // Dropping the last COM reference must invoke Release -> drop(Box<Self>) and release its Arc.
+        assert_eq!(Arc::strong_count(&state), 1);
+    }
+
+    // P1-04: Credential TargetName is always strictly isolated under HAJIMI-Drop:<secret_ref>.
+    #[test]
+    fn credential_target_name_enforces_namespace_prefix_and_charset() {
+        assert_eq!(
+            credential_target_name("sync.token_1-a"),
+            Ok("HAJIMI-Drop:sync.token_1-a".to_owned())
+        );
+        let max_len = "a".repeat(MAX_SECRET_REF_LEN);
+        assert_eq!(
+            credential_target_name(&max_len),
+            Ok(format!("HAJIMI-Drop:{max_len}"))
+        );
+        for invalid in [
+            "",
+            "git:https://github.com",
+            "HAJIMI-Drop:nested",
+            "../foo",
+            "foo/bar",
+            "foo\\bar",
+            "foo bar",
+            "foo\tbar",
+            "foo*bar",
+            "凭据",
+            "a\0b",
+            &"a".repeat(MAX_SECRET_REF_LEN + 1),
+        ] {
+            assert_eq!(
+                credential_target_name(invalid),
+                Err(error(Op::SecretRead, Kind::InvalidInput)),
+                "must reject {invalid:?}"
+            );
+        }
+    }
+
+    // P1-04: Volatile byte scrubbing clears sensitive buffers completely.
+    #[test]
+    fn zeroize_helpers_clear_buffers() {
+        let mut bytes = vec![0xA5u8; 64];
+        zeroize_bytes(bytes.as_mut_ptr(), bytes.len());
+        assert!(bytes.iter().all(|&b| b == 0));
+        let mut wide_buf = vec![0x1234u16; 32];
+        zeroize_u16s(&mut wide_buf);
+        assert!(wide_buf.iter().all(|&c| c == 0));
     }
 
     // Catches raw HRESULT/OS prose retention and permission/invalid parameter misclassification.

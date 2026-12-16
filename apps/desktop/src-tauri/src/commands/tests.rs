@@ -1256,3 +1256,137 @@ fn partial_copy_pending_never_replays_via_host_or_rescan() -> Result {
     assert_eq!(fs::read_dir(&root)?.count(), 2);
     Ok(())
 }
+
+#[test]
+fn drop_preview_populates_source_size_and_modified_ms() -> Result {
+    let f = Fixture::new()?;
+    let input = f.0.join("report.txt");
+    fs::write(&input, b"0123456789abcdef")?;
+    let mut host = Host::open(f.1.clone())?;
+    let mut notes = Notices::default();
+    let preview = host
+        .drop_paths(vec![input], true, &mut notes)
+        .ok_or("expected preview")?;
+    assert_eq!(preview.chains.len(), 1);
+    assert_eq!(preview.chains[0].source_size, Some(16));
+    assert!(preview.chains[0]
+        .source_modified_ms
+        .is_some_and(|ms| ms > 0));
+    Ok(())
+}
+
+#[test]
+fn desktop_plan_resolves_multi_round_rename_collision() -> Result {
+    let f = Fixture::new()?;
+    let dest = f.0.join("dest");
+    fs::create_dir(&dest)?;
+    fs::write(dest.join("a.txt"), b"existing-0")?;
+    fs::write(dest.join("a (1).txt"), b"existing-1")?;
+    let dest_str = dest.to_string_lossy().replace('\\', "/");
+    f.profile(json!({
+        "type": "move",
+        "destination": format!("{dest_str}/{{filename}}"),
+        "conflict_policy": "rename_new",
+        "on_error": "stop"
+    }))?;
+    let src = f.0.join("a.txt");
+    fs::write(&src, b"new-payload")?;
+
+    let mut host = Host::open(f.1.clone())?;
+    let mut notes = Notices::default();
+    let preview = host
+        .drop_paths(vec![src.clone()], true, &mut notes)
+        .ok_or("expected preview for double collision")?;
+    assert_eq!(preview.chains.len(), 1);
+    let expected_target = dest.join("a (2).txt");
+    let planned_target = preview.chains[0].steps[0]
+        .to
+        .as_deref()
+        .map(PathBuf::from)
+        .ok_or("expected target path")?;
+    assert_eq!(planned_target, expected_target);
+
+    let result = host.approve_pending_drop(&preview.id, vec![0], vec![0], &mut notes)?;
+    assert_eq!(result.chains[0].steps[0].status, "succeeded");
+    assert!(!src.exists());
+    assert_eq!(fs::read(dest.join("a.txt"))?, b"existing-0");
+    assert_eq!(fs::read(dest.join("a (1).txt"))?, b"existing-1");
+    assert_eq!(fs::read(&expected_target)?, b"new-payload");
+    Ok(())
+}
+
+#[test]
+fn missing_watch_folder_degrades_gracefully_at_startup_without_crashing() -> Result {
+    let f = Fixture::new()?;
+    let valid_dir = f.0.join("inbox");
+    let missing_dir = f.0.join("usb-drive");
+    fs::create_dir(&missing_dir)?;
+
+    let mut host = Host::open(f.1.clone())?;
+    let valid_folder = WatchFolder {
+        id: "valid".into(),
+        path: valid_dir.clone(),
+        profile_id: "docs".into(),
+        mode: hajimi_core::MonitorMode::Review,
+        recursive: false,
+    };
+    let missing_folder = WatchFolder {
+        id: "usb".into(),
+        path: missing_dir.clone(),
+        profile_id: "docs".into(),
+        mode: hajimi_core::MonitorMode::Auto,
+        recursive: false,
+    };
+    host.save_watches(vec![], vec![valid_folder.clone(), missing_folder.clone()])?;
+    drop(host);
+
+    // Simulate unplugging/deleting one watched folder before cold start.
+    fs::remove_dir_all(&missing_dir)?;
+    let mut reopened = Host::open(f.1.clone())?;
+
+    // Cold start succeeds and keeps both watch records visible so Settings can edit/remove them.
+    let state = serde_json::to_value(reopened.watches()?)?;
+    let listed = state["folders"].as_array().ok_or("folders array")?;
+    assert_eq!(listed.len(), 2);
+    assert_eq!(listed[0]["id"], "valid");
+    assert_eq!(listed[1]["id"], "usb");
+
+    // Remaining valid watch folder continues scanning and queuing reviews normally.
+    fs::write(valid_dir.join("note.txt"), b"hello")?;
+    scan(&mut reopened)?;
+    assert_eq!(reopened.ledger.pending_review_count()?, 1);
+
+    // Removing the offline folder via Settings succeeds cleanly.
+    reopened.save_watches(
+        vec![valid_folder.clone(), missing_folder],
+        vec![valid_folder],
+    )?;
+    let cleaned = serde_json::to_value(reopened.watches()?)?;
+    assert_eq!(cleaned["folders"].as_array().map(Vec::len), Some(1));
+    Ok(())
+}
+
+#[test]
+fn dismiss_execution_result_removes_entry_and_is_idempotent() -> Result {
+    let f = Fixture::new()?;
+    let src = f.0.join("file.txt");
+    fs::write(&src, b"data")?;
+    let mut host = Host::open(f.1.clone())?;
+    let mut notes = Notices::default();
+    let preview = host
+        .drop_paths(vec![src], true, &mut notes)
+        .ok_or("expected preview")?;
+    let result = host.approve_pending_drop(&preview.id, vec![0], vec![0], &mut notes)?;
+    assert_eq!(host.recent_drop_results().len(), 1);
+    assert!(host.drop_execution_result(&result.id).is_some());
+
+    host.dismiss_execution_result(&result.id);
+    assert!(host.recent_drop_results().is_empty());
+    assert!(host.drop_execution_result(&result.id).is_none());
+
+    // Idempotent on already-dismissed or unknown IDs.
+    host.dismiss_execution_result(&result.id);
+    host.dismiss_execution_result("nonexistent-id");
+    assert!(host.recent_drop_results().is_empty());
+    Ok(())
+}

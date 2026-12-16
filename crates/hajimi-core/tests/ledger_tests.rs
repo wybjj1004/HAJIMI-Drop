@@ -70,6 +70,7 @@ fn draft(run_id: i64, path: &str, rule: &str, time: i64) -> ActionRecordDraft {
                         kind: NodeKind::File,
                         size: u64::MAX,
                         modified: UNIX_EPOCH + Duration::from_nanos(123),
+                        hidden: None,
                     },
                     sha256: Some([42; 32]),
                 },
@@ -513,15 +514,19 @@ fn invalid_inputs_and_terminal_run_updates_do_not_change_prior_state() {
     let f = Fixture::new();
     let mut ledger = Ledger::open(f.db()).unwrap();
     assert!(ledger.start_run("", 0).is_err());
-    let run = ledger.start_run("p", 10).unwrap();
-    assert!(ledger
+    let rollback_run = ledger.start_run("p", 10).unwrap();
+    ledger
         .finish_run(
-            run,
+            rollback_run,
             9,
             RunStatus::Completed,
-            LocalizedMessage::new("status.success")
+            LocalizedMessage::new("status.success"),
         )
-        .is_err());
+        .unwrap();
+    let rolled = ledger.run(rollback_run).unwrap().unwrap();
+    assert_eq!(rolled.status, RunStatus::Completed);
+    assert_eq!(rolled.finished_at_ms, Some(10));
+    let run = ledger.start_run("p", 10).unwrap();
     assert!(ledger
         .finish_run(
             run,
@@ -859,4 +864,223 @@ fn uncommitted_schema_and_event_transactions_recover_on_reopen() {
         "/safe"
     );
     assert_eq!(ledger.run(run).unwrap().unwrap().profile_id, "p");
+}
+
+// ---------------------------------------------------------------------------
+// S4.5-R2 P1-07 regression tests
+// ---------------------------------------------------------------------------
+
+#[test]
+fn anti_retrigger_uses_path_key_index_and_respects_mtime_and_expiry_with_1000_plus_rows() {
+    use std::path::Path;
+    let f = Fixture::new();
+    let mut ledger = Ledger::open(f.db()).unwrap();
+    let run = ledger.start_run("perf-profile", 1_000).unwrap();
+
+    // Seed 1,050 distinct anti_retrigger rows to ensure indexed lookup scales cleanly.
+    for i in 0..1050u64 {
+        let mut rec = draft(
+            run,
+            &format!("C:/Inbox/file_{i}.txt"),
+            "r-move",
+            2_000 + i as i64,
+        );
+        rec.source.size = 16;
+        rec.source.mtime_nanos = 123_456;
+        rec.verification = Some(Manifest {
+            entries: BTreeMap::from([(
+                PathBuf::new(),
+                Entry {
+                    metadata: NodeMetadata {
+                        identity: vec![1, 2, 3],
+                        kind: NodeKind::File,
+                        size: 16,
+                        modified: UNIX_EPOCH + Duration::from_nanos(123_400),
+                        hidden: None,
+                    },
+                    sha256: Some([9; 32]),
+                },
+            )]),
+        });
+        let guard = AntiRetriggerDraft {
+            path: format!("C:/Inbox/file_{i}.txt"),
+            rule_id: "r-move".into(),
+            expires_at_ms: 10_000 + i as i64,
+        };
+        ledger.record_action(&rec, Some(&guard)).unwrap();
+    }
+
+    // Verify SQLite query planner uses the anti_retrigger_path_key index (no full table scan).
+    let raw = Connection::open(f.db()).unwrap();
+    let mut stmt = raw
+        .prepare(
+            "EXPLAIN QUERY PLAN \
+             SELECT a.payload FROM anti_retrigger g \
+             JOIN action_records a ON a.id = g.record_id \
+             WHERE g.path_key = ?1 ORDER BY g.record_id DESC LIMIT 1",
+        )
+        .unwrap();
+    let plan_lines: Vec<String> = stmt
+        .query_map(["[]"], |r| r.get::<_, String>(3))
+        .unwrap()
+        .collect::<std::result::Result<Vec<_>, _>>()
+        .unwrap();
+    assert!(
+        plan_lines
+            .iter()
+            .any(|line| line.contains("anti_retrigger_path_key")),
+        "expected index scan on anti_retrigger_path_key, got: {plan_lines:?}"
+    );
+    drop(stmt);
+    drop(raw);
+
+    let target = Path::new("C:/Inbox/file_999.txt");
+    let matching_fp = ContentFingerprint {
+        size: 16,
+        mtime_nanos: 123_400,
+        sha256: Some([9; 32]),
+    };
+    let redownloaded_fp = ContentFingerprint {
+        size: 16,
+        mtime_nanos: 999_900,
+        sha256: Some([9; 32]),
+    };
+    // Exact match is protected.
+    assert!(ledger
+        .is_anti_retrigger_protected(target, &matching_fp)
+        .unwrap());
+    // Re-downloaded same-content file with newer mtime_nanos is NOT permanently rejected.
+    assert!(!ledger
+        .is_anti_retrigger_protected(target, &redownloaded_fp)
+        .unwrap());
+    // Windowed check respects expires_at_ms (created=2999, expires=10999).
+    assert!(ledger
+        .is_anti_retrigger_protected_at(target, &matching_fp, 5_000)
+        .unwrap());
+    assert!(!ledger
+        .is_anti_retrigger_protected_at(target, &matching_fp, 15_000)
+        .unwrap());
+
+    // Simulate legacy DB lacking path_key column and verify idempotent migration backfills it.
+    drop(ledger);
+    let raw = Connection::open(f.db()).unwrap();
+    raw.execute_batch(
+        "DROP INDEX anti_retrigger_path_key; ALTER TABLE anti_retrigger DROP COLUMN path_key;",
+    )
+    .unwrap();
+    drop(raw);
+
+    let migrated = Ledger::open(f.db()).unwrap();
+    assert!(migrated
+        .is_anti_retrigger_protected(target, &matching_fp)
+        .unwrap());
+    assert!(!migrated
+        .is_anti_retrigger_protected(target, &redownloaded_fp)
+        .unwrap());
+}
+
+#[test]
+fn anti_retrigger_protects_children_of_undone_directory() {
+    use std::path::Path;
+    let f = Fixture::new();
+    let mut ledger = Ledger::open(f.db()).unwrap();
+    let run = ledger.start_run("dir-undo", 100).unwrap();
+    let mut rec = draft(run, "C:/Inbox/Project", "r-dir", 200);
+    rec.source.is_dir = true;
+    rec.verification = Some(Manifest {
+        entries: BTreeMap::from([
+            (
+                PathBuf::new(),
+                Entry {
+                    metadata: NodeMetadata {
+                        identity: vec![1],
+                        kind: NodeKind::Directory,
+                        size: 0,
+                        modified: UNIX_EPOCH + Duration::from_nanos(500),
+                        hidden: None,
+                    },
+                    sha256: None,
+                },
+            ),
+            (
+                PathBuf::from("sub/doc.txt"),
+                Entry {
+                    metadata: NodeMetadata {
+                        identity: vec![2],
+                        kind: NodeKind::File,
+                        size: 42,
+                        modified: UNIX_EPOCH + Duration::from_nanos(700),
+                        hidden: None,
+                    },
+                    sha256: Some([3; 32]),
+                },
+            ),
+        ]),
+    });
+    let guard = AntiRetriggerDraft {
+        path: "C:/Inbox/Project".into(),
+        rule_id: "r-dir".into(),
+        expires_at_ms: 5_000,
+    };
+    ledger.record_action(&rec, Some(&guard)).unwrap();
+
+    let child = Path::new("C:/Inbox/Project/sub/doc.txt");
+    let matching = ContentFingerprint {
+        size: 42,
+        mtime_nanos: 700,
+        sha256: Some([3; 32]),
+    };
+    let changed = ContentFingerprint {
+        size: 42,
+        mtime_nanos: 800,
+        sha256: Some([3; 32]),
+    };
+    assert!(ledger
+        .is_anti_retrigger_protected(child, &matching)
+        .unwrap());
+    assert!(!ledger.is_anti_retrigger_protected(child, &changed).unwrap());
+}
+
+#[test]
+fn startup_reopen_cleans_orphaned_watch_intents_left_after_crash() {
+    use std::path::Path;
+    let f = Fixture::new();
+    let mut ledger = Ledger::open(f.db()).unwrap();
+    let run = ledger.start_run("crash-sim", 100).unwrap();
+    let mut started = draft(run, "C:/Inbox/a.txt", "r-move", 200);
+    started.status = ActionStatus::Started;
+    started.committed = false;
+    started.target = Some("C:/Inbox/out".into());
+    started.verification = None;
+    let intent_id = ledger.record_action(&started, None).unwrap();
+    drop(ledger);
+
+    // Inject an orphaned watch_intents row simulating a process crash before outcome write.
+    let raw = Connection::open(f.db()).unwrap();
+    let key = serde_json::to_string(&hajimi_core::watcher::normalize_components(Path::new(
+        "C:/Inbox/out",
+    )))
+    .unwrap();
+    raw.execute(
+        "INSERT INTO watch_intents(record_id, path) VALUES(?1, ?2)",
+        rusqlite::params![intent_id, key],
+    )
+    .unwrap();
+    assert_eq!(
+        raw.query_row("SELECT count(*) FROM watch_intents", [], |r| r
+            .get::<_, i64>(0))
+            .unwrap(),
+        1
+    );
+    drop(raw);
+
+    // Reopening the ledger cleans stale watch_intents so descendants are never permanently blinded.
+    let _reopened = Ledger::open(f.db()).unwrap();
+    let raw = Connection::open(f.db()).unwrap();
+    assert_eq!(
+        raw.query_row("SELECT count(*) FROM watch_intents", [], |r| r
+            .get::<_, i64>(0))
+            .unwrap(),
+        0
+    );
 }

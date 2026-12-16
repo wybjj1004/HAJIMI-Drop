@@ -66,6 +66,29 @@ pub(crate) fn entry(path: &Path) -> io::Result<Option<fs::Metadata>> {
     Ok(Some(meta))
 }
 
+/// Returns `true` if `path` is a UNC/network/device path (`hajimi_platform::is_unsafe_external_path`)
+/// or traverses/targets a Win32 reparse point (symlink / directory junction).
+#[cfg(windows)]
+pub(crate) fn is_unsafe_local_path(path: &Path) -> bool {
+    if hajimi_platform::is_unsafe_external_path(path) {
+        return true;
+    }
+    for ancestor in path.ancestors() {
+        if ancestor.as_os_str().is_empty() || ancestor.parent().is_none() {
+            continue;
+        }
+        match fs::symlink_metadata(ancestor) {
+            Ok(meta) if meta.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT != 0 => {
+                return true;
+            }
+            Ok(_) => {}
+            Err(err) if err.kind() == ErrorKind::NotFound => {}
+            Err(_) => {}
+        }
+    }
+    false
+}
+
 fn probe(root: &Path) -> io::Result<()> {
     let mut options = fs::OpenOptions::new();
     options.write(true).create_new(true);

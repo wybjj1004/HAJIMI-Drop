@@ -467,3 +467,171 @@ fn watch_review_history_commands_survive_settings_recreation() -> Result {
     }
     Ok(())
 }
+
+#[cfg(windows)]
+#[test]
+fn load_locale_and_backup_restore_do_not_deadlock_under_concurrent_access() -> Result {
+    use crate::{
+        backup::{build_backup_bundle, restore_backup_file, write_backup_file},
+        commands::Host,
+        i18n::Language,
+        lifecycle::DesktopHost,
+    };
+    use std::{
+        sync::{
+            atomic::{AtomicBool, Ordering},
+            Arc, Mutex,
+        },
+        thread,
+        time::Duration,
+    };
+
+    let f = Fixture::new()?;
+    let paths = f.paths();
+    let host = Arc::new(Mutex::new(Host::open(paths.clone())?));
+    let backup_path = f.0.join("stress-backup.json");
+    {
+        let mut h = host.lock().map_err(|_| "host lock poisoned")?;
+        h.save_profile(
+            r#"{"schema_version":1,"id":"stress","name":"Stress","rules":[]}"#,
+            true,
+            None,
+        )?;
+        let bundle = build_backup_bundle(&h, &paths).map_err(io::Error::other)?;
+        write_backup_file(&backup_path, &bundle).map_err(io::Error::other)?;
+    }
+
+    let window = f.window()?;
+    window.manage(DesktopHost::from_shared(&host));
+    let stop = Arc::new(AtomicBool::new(false));
+    let (done_tx, done_rx) = std::sync::mpsc::channel();
+
+    // Thread 1: rapidly toggles locale through the real `load_locale` Tauri command
+    // (verifying `language.0` is released before `window.set_title` / main-thread dispatch).
+    let w1 = window.clone();
+    let done1 = done_tx.clone();
+    let t1 = thread::spawn(move || -> std::result::Result<(), String> {
+        for idx in 0..40 {
+            let code = if idx % 2 == 0 { "en-US" } else { "zh-CN" };
+            invoke(&w1, "load_locale", json!({ "code": code })).map_err(|e| e.to_string())?;
+        }
+        let _ = done1.send("locale");
+        Ok(())
+    });
+
+    // Thread 2: concurrently reads `Language::current()` and exercises `DesktopHost` locks
+    // in the opposite direction (simulating main-thread paint/tray tooltip while host works).
+    let w2 = window.clone();
+    let stop2 = Arc::clone(&stop);
+    let t2 = thread::spawn(move || {
+        while !stop2.load(Ordering::Acquire) {
+            let _ = w2.state::<Language>().current().title();
+            let _ = w2.state::<DesktopHost>().profile_menu_snapshot();
+            thread::yield_now();
+        }
+    });
+
+    // Thread 3: runs backup restore using the exact lock-order-safe pattern of `import_full_backup`
+    // (never acquires `Language` while holding `Host`).
+    let w3 = window.clone();
+    let paths3 = paths.clone();
+    let backup3 = backup_path.clone();
+    let done3 = done_tx.clone();
+    let t3 = thread::spawn(move || -> std::result::Result<(), String> {
+        for _ in 0..8 {
+            let summary = w3
+                .state::<DesktopHost>()
+                .with_host_mut_key(|h| restore_backup_file(h, &paths3, None, &backup3))
+                .map_err(str::to_owned)?;
+            if let Some(code) = summary.language.as_deref() {
+                crate::i18n::sync_language_state(&paths3, Some(&w3.state::<Language>()), code);
+            }
+        }
+        let _ = done3.send("backup");
+        Ok(())
+    });
+
+    // Both worker threads must finish well within 15 seconds (zero deadlock / lock inversion).
+    for _ in 0..2 {
+        done_rx
+            .recv_timeout(Duration::from_secs(15))
+            .map_err(|_| "concurrent locale/backup operations timed out (potential deadlock)")?;
+    }
+    stop.store(true, Ordering::Release);
+    t1.join().map_err(|_| "t1 panicked")??;
+    t2.join().map_err(|_| "t2 panicked")?;
+    t3.join().map_err(|_| "t3 panicked")??;
+    Ok(())
+}
+
+#[cfg(windows)]
+#[test]
+fn dismiss_drop_execution_result_command_clears_cached_result_across_webview_reopen() -> Result {
+    use crate::{
+        commands::{Host, Notices},
+        lifecycle::DesktopHost,
+    };
+    use std::sync::{Arc, Mutex};
+
+    let f = Fixture::new()?;
+    let sibling = f.0.with_extension("drop-dismiss");
+    fs::create_dir(&sibling)?;
+    let files = Fixture(sibling);
+    fs::write(
+        f.paths().profile,
+        r#"{"schema_version":1,"id":"docs","name":"Docs","rules":[{"id":"r1","name":"Rename","actions":[{"type":"rename","template":"done-{filename}"}]}]}"#,
+    )?;
+    let input = files.0.join("report.txt");
+    fs::write(&input, b"payload")?;
+
+    let mut h = Host::open(f.paths())?;
+    let mut notes = Notices::default();
+    let preview = h
+        .drop_paths(vec![input], true, &mut notes)
+        .ok_or("expected preview")?;
+    let host = Arc::new(Mutex::new(h));
+
+    let window = f.window()?;
+    window.manage(DesktopHost::from_shared(&host));
+
+    let pending = invoke(&window, "get_pending_drop_previews", json!({}))?;
+    assert_eq!(pending.as_array().map(Vec::len), Some(1));
+
+    let executed = invoke(
+        &window,
+        "approve_drop_preview",
+        json!({
+            "id": preview.id,
+            "selectedIds": [0],
+            "approvedHighRiskIds": [0],
+        }),
+    )?;
+    let result_id = executed["id"].as_str().ok_or("result id")?.to_owned();
+
+    let recent = invoke(&window, "get_recent_drop_execution_results", json!({}))?;
+    assert_eq!(recent.as_array().map(Vec::len), Some(1));
+
+    invoke(
+        &window,
+        "dismiss_drop_execution_result",
+        json!({ "id": result_id }),
+    )?;
+    // Idempotent second call succeeds cleanly.
+    invoke(
+        &window,
+        "dismiss_drop_execution_result",
+        json!({ "id": result_id }),
+    )?;
+
+    // Recreate Settings WebView window and confirm dismissed result never resurrects.
+    drop(window);
+    let reopened_window = f.window()?;
+    reopened_window.manage(DesktopHost::from_shared(&host));
+    let recent_after = invoke(
+        &reopened_window,
+        "get_recent_drop_execution_results",
+        json!({}),
+    )?;
+    assert_eq!(recent_after, json!([]));
+    Ok(())
+}

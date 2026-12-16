@@ -438,3 +438,86 @@ fn all_template_messages_have_bilingual_keys_and_exact_structured_params() -> Te
     }
     Ok(())
 }
+
+#[test]
+fn shared_windows_reserved_names_cover_trailing_spaces_clock_zero_and_superscripts() -> TestResult {
+    for reserved in [
+        "CON .txt",
+        "NUL .pdf",
+        "CONIN$.txt",
+        "CONOUT$.log",
+        "CLOCK$",
+        "clock$ .txt",
+        "COM0",
+        "COM¹",
+        "COM²",
+        "COM³",
+        "LPT0",
+        "lpt0 .bin",
+        "LPT¹",
+        "LPT²",
+        "LPT³",
+    ] {
+        assert!(
+            hajimi_core::is_windows_reserved_name(reserved),
+            "expected reserved: {reserved}"
+        );
+        let error = Template::parse(&format!("out/{reserved}"))?
+            .expand(&context(), TemplateMode::Destination)
+            .err()
+            .ok_or("reserved name accepted in Destination")?;
+        assert_eq!(error.message.key, "template.path_invalid", "{reserved}");
+        assert_eq!(
+            error.message.params["reason"], "reserved_name",
+            "{reserved}"
+        );
+
+        let ctx = TemplateContext {
+            filename: reserved,
+            ..context()
+        };
+        let sanitized = Template::parse("{filename}")?.expand(&ctx, TemplateMode::Rename)?;
+        assert!(
+            sanitized.value.starts_with('_'),
+            "expected sanitized underscore prefix for {reserved}, got {}",
+            sanitized.value
+        );
+        assert_eq!(sanitized.warnings.len(), 1);
+    }
+    for safe in ["CONSOLE.txt", "COM10", "LPT10", "normal.pdf", "文档.txt"] {
+        assert!(
+            !hajimi_core::is_windows_reserved_name(safe),
+            "unexpected reserved: {safe}"
+        );
+    }
+    Ok(())
+}
+
+#[test]
+fn bidi_and_rtlo_control_characters_are_rejected_as_literals_and_sanitized_in_interpolations(
+) -> TestResult {
+    let bidi_chars = [
+        '\u{061C}', '\u{200E}', '\u{200F}', '\u{202A}', '\u{202B}', '\u{202C}', '\u{202D}',
+        '\u{202E}', '\u{2066}', '\u{2067}', '\u{2068}', '\u{2069}',
+    ];
+    for ch in bidi_chars {
+        let literal = format!("out/invoice_{ch}fdp.exe");
+        let error = Template::parse(&literal)?
+            .expand(&context(), TemplateMode::Destination)
+            .err()
+            .ok_or("BiDi literal accepted")?;
+        assert_eq!(error.message.key, "template.path_invalid");
+        assert_eq!(error.message.params["reason"], "illegal_character");
+
+        let raw_name = format!("invoice_{ch}fdp.exe");
+        let ctx = TemplateContext {
+            filename: &raw_name,
+            ..context()
+        };
+        let expanded = Template::parse("{filename}")?.expand(&ctx, TemplateMode::Rename)?;
+        assert_eq!(expanded.value, "invoice__fdp.exe");
+        assert_eq!(expanded.warnings.len(), 1);
+        assert_eq!(expanded.warnings[0].key, "template.value_sanitized");
+    }
+    Ok(())
+}

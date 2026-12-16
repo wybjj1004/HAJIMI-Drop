@@ -24,4 +24,7 @@ pub use model::{
     FileAttribute, FilterMode, MonitorMode, OnError, Profile, Rule, TargetKind, UnknownAction,
     SCHEMA_VERSION,
 };
-pub use template::{Template, TemplateContext, TemplateExpansion, TemplateMode};
+pub use planner::discover_targets_fixed_point;
+pub use template::{
+    is_windows_reserved_name, Template, TemplateContext, TemplateExpansion, TemplateMode,
+};

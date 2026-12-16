@@ -1,7 +1,27 @@
-import type { Item, Rule } from "../api/profiles";
+import type { Folder, Row } from "../api/operations.ts";
+import type { Item, Rule } from "../api/profiles.ts";
+export { formatLocalizedMessage, type MessageInput } from "../api/profileText.ts";
 
 export type Tone = "neutral" | "accent" | "ok" | "error" | "caution";
 export type TranslateFn = (key: string, params?: Record<string, unknown>) => string;
+export const WATCH_MODES = ["auto", "review", "paused"] as const;
+export type WatchMode = (typeof WATCH_MODES)[number];
+
+export type IgnoreDrawerState = {
+  open: boolean;
+  loaded: boolean;
+  loading: boolean;
+  before: string | null;
+  text: string;
+  error?: unknown;
+};
+
+export type UndoCapsule = {
+  key: string;
+  tone: Tone;
+  canUndo: boolean;
+  needsRecovery: boolean;
+};
 
 const COMPARISON_OPS: Record<string, string> = {
   equal: "=",
@@ -134,4 +154,117 @@ export function summarizeActions(
   }
   const permanentDelete = rule.actions.some((a) => a.type === "delete" && a.permanent === true);
   return { label, destination, permanentDelete };
+}
+
+export function summarizeRuleNatural(
+  rule: Rule,
+  t: TranslateFn,
+  actionName: (kind: string, permanent?: boolean) => string,
+): string {
+  let matchPhrase: string;
+  if (!rule.conditions.length) {
+    matchPhrase = t("rules.summary_any_item");
+  } else if (rule.conditions.length === 1 && rule.filter_mode === "all") {
+    matchPhrase = summarizeCondition(rule.conditions[0], t);
+  } else {
+    const cond = summarizeConditions(rule, t);
+    matchPhrase = `${cond.modeTag} · ${cond.detail}`;
+  }
+  const act = summarizeActions(rule, actionName);
+  const actionPhrase = act.destination
+    ? t("rules.summary_action_with_target", { action: act.label, target: act.destination })
+    : act.label;
+  return `${rule.name} · ${matchPhrase} → ${actionPhrase}`;
+}
+
+export function formatByteSize(bytes: number): string {
+  if (!Number.isFinite(bytes) || bytes < 0) return "0 B";
+  if (bytes < 1024) return `${Math.round(bytes)} B`;
+  const units = ["KB", "MB", "GB", "TB"];
+  let value = bytes / 1024;
+  let unit = 0;
+  while (value >= 1024 && unit < units.length - 1) {
+    value /= 1024;
+    unit++;
+  }
+  return `${value.toFixed(unit === 0 ? 1 : 2)} ${units[unit]}`;
+}
+
+export function formatLocalTimestamp(ms: number): string {
+  if (!Number.isFinite(ms)) return "";
+  const d = new Date(ms);
+  if (Number.isNaN(d.getTime())) return "";
+  const pad = (n: number) => String(n).padStart(2, "0");
+  return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())} ${pad(d.getHours())}:${pad(d.getMinutes())}`;
+}
+
+export function extractUnmatchedPattern(sourcePath: string): string {
+  const { name } = splitPath(sourcePath);
+  if (!name) return "*";
+  const dot = name.lastIndexOf(".");
+  if (dot > 0 && dot < name.length - 1) {
+    return `*.${name.slice(dot + 1).toLowerCase()}`;
+  }
+  return name;
+}
+
+export function applyWatchMode(
+  folders: readonly Folder[],
+  folderId: string,
+  nextMode: WatchMode,
+): Folder[] | null {
+  const index = folders.findIndex((f) => f.id === folderId);
+  if (index < 0 || folders[index].mode === nextMode) return null;
+  return folders.map((folder, i) => (i === index ? { ...folder, mode: nextMode } : folder));
+}
+
+export function createIgnoreDrawerState(): IgnoreDrawerState {
+  return { open: false, loaded: false, loading: false, before: null, text: "" };
+}
+
+export function cancelIgnoreDrawer(state: IgnoreDrawerState): IgnoreDrawerState {
+  return {
+    ...state,
+    open: false,
+    text: state.before ?? "",
+    error: undefined,
+  };
+}
+
+export function pruneIgnoreDrawers(
+  drawers: Map<string, IgnoreDrawerState>,
+  folders: readonly Folder[],
+) {
+  const valid = new Set(folders.map((f) => f.id));
+  for (const id of drawers.keys()) {
+    if (!valid.has(id)) drawers.delete(id);
+  }
+}
+
+/**
+ * Classifies a history row into a semantic undo-status capsule.
+ * Mirrors `undoHint` strictly so unsupported or unverified rows never look undoable.
+ */
+export function undoStatusCapsule(
+  row: Pick<Row, "action" | "phase" | "status" | "committed" | "uncertain" | "claimed">,
+): UndoCapsule {
+  if (row.uncertain) {
+    return { key: "journal.undo_capsule_recovery", tone: "error", canUndo: false, needsRecovery: true };
+  }
+  if (row.phase === "undo") {
+    return { key: "journal.undo_capsule_undo_entry", tone: "accent", canUndo: false, needsRecovery: false };
+  }
+  if (row.phase !== "execution" || row.status !== "succeeded" || !row.committed) {
+    return { key: "journal.undo_capsule_ineligible", tone: "neutral", canUndo: false, needsRecovery: false };
+  }
+  if (row.claimed) {
+    return { key: "journal.undo_capsule_undone", tone: "neutral", canUndo: false, needsRecovery: false };
+  }
+  if (row.action === "action.delete_trash") {
+    return { key: "journal.undo_capsule_trash", tone: "caution", canUndo: false, needsRecovery: false };
+  }
+  if (["action.copy", "action.move", "action.rename"].includes(row.action)) {
+    return { key: "journal.undo_capsule_reversible", tone: "ok", canUndo: true, needsRecovery: false };
+  }
+  return { key: "journal.undo_capsule_unsupported", tone: "neutral", canUndo: false, needsRecovery: false };
 }

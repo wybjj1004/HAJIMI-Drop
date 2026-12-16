@@ -119,8 +119,10 @@ pub fn import_legacy_dropit_ini(input: &str) -> Result<LegacyImport, CoreError> 
             actions: vec![],
             continue_matching: false,
         };
+        let mut has_unsupported_field = false;
         for field in fields.keys() {
             if !matches!(field.as_str(), "rules" | "action" | "destination" | "state") {
+                has_unsupported_field = true;
                 warning(&mut result.warnings, Some(index), "unsupported_field");
             }
         }
@@ -169,68 +171,75 @@ pub fn import_legacy_dropit_ini(input: &str) -> Result<LegacyImport, CoreError> 
             "$7" => "rename",
             other => other,
         };
-        let action = match normalized {
-            "move" if !destination.is_empty() => ActionSpec::Move {
-                destination: format!(
-                    "{}/{filename}",
-                    converted.value.trim_end_matches(['/', '\\']),
-                    filename = "{filename}"
-                ),
-                conflict_policy: policy,
-                on_error: OnError::Stop,
-            },
-            "copy" if !destination.is_empty() => ActionSpec::Copy {
-                destination: format!(
-                    "{}/{filename}",
-                    converted.value.trim_end_matches(['/', '\\']),
-                    filename = "{filename}"
-                ),
-                conflict_policy: policy,
-                continue_with: ContinueWith::Original,
-                on_error: OnError::Stop,
-            },
-            "rename" if !destination.is_empty() => ActionSpec::Rename {
-                template: converted.value,
-                conflict_policy: policy,
-                on_error: OnError::Stop,
-            },
-            "compress" if destination.to_ascii_lowercase().ends_with(".zip") => {
-                ActionSpec::Compress {
-                    destination: converted.value,
-                    format: ArchiveFormat::Zip,
-                    conflict_policy: policy,
-                    on_error: OnError::Stop,
+        let downgrade_to_unknown =
+            |warnings: &mut Vec<ImportWarning>| -> Result<ActionSpec, CoreError> {
+                warning(warnings, Some(index), "unsafe_unknown_or_incomplete_action");
+                Ok(serde_json::from_value(serde_json::json!({
+                    "type": "legacy_unapproved",
+                    "legacy_action": raw_action,
+                    "destination": destination
+                }))?)
+            };
+        // Unmigrated constraint fields (e.g. Filters=, Overwrite=) or missing/invalid rules for
+        // mutating actions must never emit an executable action that could misfire if re-enabled.
+        let action =
+            if has_unsupported_field || (rule.conditions.is_empty() && normalized != "ignore") {
+                downgrade_to_unknown(&mut result.warnings)?
+            } else {
+                match normalized {
+                    "move" if !destination.is_empty() => ActionSpec::Move {
+                        destination: format!(
+                            "{}/{filename}",
+                            converted.value.trim_end_matches(['/', '\\']),
+                            filename = "{filename}"
+                        ),
+                        conflict_policy: policy,
+                        on_error: OnError::Stop,
+                    },
+                    "copy" if !destination.is_empty() => ActionSpec::Copy {
+                        destination: format!(
+                            "{}/{filename}",
+                            converted.value.trim_end_matches(['/', '\\']),
+                            filename = "{filename}"
+                        ),
+                        conflict_policy: policy,
+                        continue_with: ContinueWith::Original,
+                        on_error: OnError::Stop,
+                    },
+                    "rename" if !destination.is_empty() => ActionSpec::Rename {
+                        template: converted.value,
+                        conflict_policy: policy,
+                        on_error: OnError::Stop,
+                    },
+                    "compress" if destination.to_ascii_lowercase().ends_with(".zip") => {
+                        ActionSpec::Compress {
+                            destination: converted.value,
+                            format: ArchiveFormat::Zip,
+                            conflict_policy: policy,
+                            on_error: OnError::Stop,
+                        }
+                    }
+                    "compress" if destination.to_ascii_lowercase().ends_with(".7z") => {
+                        ActionSpec::Compress {
+                            destination: converted.value,
+                            format: ArchiveFormat::SevenZip,
+                            conflict_policy: policy,
+                            on_error: OnError::Stop,
+                        }
+                    }
+                    "extract" if !destination.is_empty() => ActionSpec::Extract {
+                        destination: converted.value,
+                        conflict_policy: policy,
+                        on_error: OnError::Stop,
+                    },
+                    "ignore" => ActionSpec::Ignore {
+                        on_error: OnError::Stop,
+                    },
+                    // All old Delete modes remain opaque, including missing/unknown recycle settings.
+                    // This cannot become permanent-delete or external-script authority on re-enable.
+                    _ => downgrade_to_unknown(&mut result.warnings)?,
                 }
-            }
-            "compress" if destination.to_ascii_lowercase().ends_with(".7z") => {
-                ActionSpec::Compress {
-                    destination: converted.value,
-                    format: ArchiveFormat::SevenZip,
-                    conflict_policy: policy,
-                    on_error: OnError::Stop,
-                }
-            }
-            "extract" if !destination.is_empty() => ActionSpec::Extract {
-                destination: converted.value,
-                conflict_policy: policy,
-                on_error: OnError::Stop,
-            },
-            "ignore" => ActionSpec::Ignore {
-                on_error: OnError::Stop,
-            },
-            // All old Delete modes remain opaque, including missing/unknown recycle settings.
-            // This cannot become permanent-delete or external-script authority on re-enable.
-            _ => {
-                warning(
-                    &mut result.warnings,
-                    Some(index),
-                    "unsafe_unknown_or_incomplete_action",
-                );
-                serde_json::from_value(
-                    serde_json::json!({"type": "legacy_unapproved", "legacy_action": raw_action, "destination": destination}),
-                )?
-            }
-        };
+            };
         rule.actions.push(action);
         warning(
             &mut result.warnings,
@@ -253,14 +262,39 @@ fn patterns_to_conditions(input: &str) -> Option<(TargetKind, Vec<Condition>)> {
             return None;
         }
         // DropIt ** is folder wildcard, NOT recursive glob. Only unambiguous folder-only
-        // patterns are migrated; mixed file/folder alternatives cannot use one TargetKind.
+        // boundary patterns (**, **name, name**, **name**) are migrated; embedded ** (e.g. a**b)
+        // and mixed file/folder alternatives cannot use one TargetKind.
         let directory = raw.contains("**");
         let pattern = if directory {
-            let pattern = raw.replace("**", "\u{1}");
-            if pattern.contains('*') {
+            if raw.contains("***") {
                 return None;
             }
-            pattern.replace('\u{1}', "*")
+            let mut rest = raw;
+            let leading = if let Some(stripped) = rest.strip_prefix("**") {
+                rest = stripped;
+                true
+            } else {
+                false
+            };
+            let trailing = if let Some(stripped) = rest.strip_suffix("**") {
+                rest = stripped;
+                true
+            } else {
+                false
+            };
+            if (!leading && !trailing) || rest.contains('*') {
+                return None;
+            }
+            if rest.is_empty() {
+                "*".into()
+            } else {
+                format!(
+                    "{}{}{}",
+                    if leading { "*" } else { "" },
+                    rest,
+                    if trailing { "*" } else { "" }
+                )
+            }
         } else {
             raw.into()
         };

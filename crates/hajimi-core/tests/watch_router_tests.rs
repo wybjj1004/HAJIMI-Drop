@@ -212,3 +212,88 @@ fn strict_editor_rejects_bad_globs_and_nul() {
     assert!(IgnoreFilter::checked("\u{feff}*.bak\n# comment")
         .is_ok_and(|f| f.is_ignored(Path::new("x.bak"))));
 }
+
+#[test]
+fn overlapping_star_ignore_glob_runs_in_linear_time() {
+    let pattern = format!("{}*b\n", "*a".repeat(18));
+    let filter = IgnoreFilter::from_dropitignore_str(&pattern);
+    let target = "a".repeat(40);
+    let start = std::time::Instant::now();
+    assert!(!filter.is_ignored(Path::new(&target)));
+    assert!(
+        start.elapsed() < std::time::Duration::from_millis(50),
+        "ignore glob took {:?}",
+        start.elapsed()
+    );
+}
+
+#[test]
+fn oversized_dropitignore_file_rules_and_patterns_are_bounded(
+) -> Result<(), Box<dyn std::error::Error>> {
+    // > 64 KiB content
+    let oversized_file = format!("{}\n", "a".repeat(65)).repeat(1100);
+    assert!(oversized_file.len() > 64 * 1024);
+    assert!(IgnoreFilter::checked(&oversized_file).is_err());
+
+    // > 1024 rules
+    let too_many_rules: String = (0..1025).map(|i| format!("f{i}.dat\n")).collect();
+    assert!(too_many_rules.len() <= 64 * 1024);
+    assert!(IgnoreFilter::checked(&too_many_rules).is_err());
+    let bounded = IgnoreFilter::from_dropitignore_str(&too_many_rules);
+    assert!(bounded.is_ignored(Path::new("f0.dat")));
+    assert!(!bounded.is_ignored(Path::new("f1024.dat")));
+
+    // > 512-byte single pattern
+    let long_pattern = format!("{}.dat\n", "x".repeat(510));
+    assert!(long_pattern.trim().len() > 512);
+    assert!(IgnoreFilter::checked(&long_pattern).is_err());
+    let skipped = IgnoreFilter::from_dropitignore_str(&format!("{long_pattern}*.keep\n"));
+    assert!(skipped.is_ignored(Path::new("a.keep")));
+    assert!(!skipped.is_ignored(Path::new(long_pattern.trim())));
+
+    // Disk loading via from_dir enforces all three limits too.
+    let nanos = SystemTime::now().duration_since(UNIX_EPOCH)?.as_nanos();
+    let dir = std::env::temp_dir().join(format!("hajimi_s45_ignore_limits_{nanos}"));
+    fs::create_dir_all(&dir)?;
+    for bad in [&oversized_file, &too_many_rules, &long_pattern] {
+        fs::write(dir.join(DROPITIGNORE_FILENAME), bad)?;
+        assert!(IgnoreFilter::from_dir(&dir).is_err());
+    }
+    fs::remove_dir_all(&dir)?;
+    Ok(())
+}
+
+#[test]
+fn nested_paused_or_non_recursive_child_blocks_fallthrough_to_parent_auto() {
+    let mut parent = folder("parent-auto", r"C:\Inbox", true);
+    parent.mode = MonitorMode::Auto;
+    let mut paused_child = folder("child-paused", r"C:\Inbox\Private", false);
+    paused_child.mode = MonitorMode::Paused;
+    let mut flat_child = folder("child-flat", r"C:\Inbox\Flat", false);
+    flat_child.mode = MonitorMode::Review;
+
+    let router = WatchRouter::new(vec![parent, paused_child, flat_child]);
+
+    // Direct child of Paused folder resolves to Paused (not parent Auto).
+    assert_eq!(
+        router
+            .route(Path::new(r"C:\Inbox\Private\secret.pdf"))
+            .map(|f| (f.id.as_str(), f.mode)),
+        Some(("child-paused", MonitorMode::Paused))
+    );
+    // Deep descendant under non-recursive Paused child MUST NOT fall through to parent Auto.
+    assert!(router
+        .route(Path::new(r"C:\Inbox\Private\sub\deep\secret.pdf"))
+        .is_none());
+    // Deep descendant under non-recursive Review child MUST NOT fall through to parent Auto.
+    assert!(router
+        .route(Path::new(r"C:\Inbox\Flat\nested\doc.txt"))
+        .is_none());
+    // Sibling subtree outside the child boundary still routes to parent Auto.
+    assert_eq!(
+        router
+            .route(Path::new(r"C:\Inbox\Public\sub\ok.txt"))
+            .map(|f| f.id.as_str()),
+        Some("parent-auto")
+    );
+}

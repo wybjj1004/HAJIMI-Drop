@@ -97,6 +97,7 @@ impl FsPlatform for LocalTestFs {
             kind,
             size: meta.len(),
             modified: meta.modified()?,
+            hidden: None,
         })
     }
 
@@ -559,5 +560,215 @@ fn growing_file_waits_until_size_stabilizes() -> Result<(), Box<dyn std::error::
     assert_eq!(ready[0].path, growing);
     assert_eq!(ready[0].size, 13);
 
+    Ok(())
+}
+
+// ---------------------------------------------------------------------------
+// S4.5-R2 P1-09b & P1-10 regression tests
+// ---------------------------------------------------------------------------
+
+#[test]
+fn start_degrades_single_missing_folder_without_blocking_valid_folders(
+) -> Result<(), Box<dyn std::error::Error>> {
+    let tmp = TempDir::new("degraded-start")?;
+    let valid_dir = tmp.path().join("Valid");
+    let missing_dir = tmp.path().join("MissingDoesNotExist");
+    fs::create_dir_all(&valid_dir)?;
+
+    let router = WatchRouter::new(vec![
+        watch_folder("valid", &valid_dir, false),
+        watch_folder("missing", &missing_dir, false),
+    ]);
+    let config = WatchConfig {
+        debounce_window: Duration::from_millis(10),
+        stability_window: Duration::ZERO,
+        rescan_interval: Duration::from_secs(60),
+        self_move_ttl: Duration::from_secs(5),
+    };
+    let mut engine = WatchEngine::with_filters(
+        router,
+        config,
+        |_: &Path| true,
+        |_| Ok(hajimi_core::watcher::IgnoreFilter::builtin_only()),
+    )?;
+    engine.start()?;
+    assert_eq!(engine.degraded_folders(), &["missing".to_string()]);
+
+    let file = valid_dir.join("alive.txt");
+    fs::write(&file, b"ok")?;
+    // Allow OS notify watcher to deliver its creation event, then poll past debounce_window.
+    let mut ready = Vec::new();
+    let deadline = Instant::now() + Duration::from_secs(2);
+    while Instant::now() < deadline {
+        std::thread::sleep(Duration::from_millis(25));
+        ready = engine.poll(Instant::now() + Duration::from_millis(20), None)?;
+        if !ready.is_empty() {
+            break;
+        }
+    }
+    assert_eq!(ready.len(), 1);
+    assert_eq!(ready[0].folder_id, "valid");
+    engine.stop();
+    Ok(())
+}
+
+#[test]
+fn poll_preserves_batch_on_transient_sqlite_busy_and_retries_cleanly(
+) -> Result<(), Box<dyn std::error::Error>> {
+    let tmp = TempDir::new("sqlite-busy")?;
+    let inbox = tmp.path().join("Inbox");
+    fs::create_dir_all(&inbox)?;
+    let f1 = inbox.join("a.txt");
+    let f2 = inbox.join("b.txt");
+    fs::write(&f1, b"alpha")?;
+    fs::write(&f2, b"beta")?;
+
+    let db_path = tmp.path().join("history.sqlite");
+    let ledger = Ledger::open(&db_path)?;
+
+    let router = WatchRouter::new(vec![watch_folder("inbox", &inbox, false)]);
+    let config = WatchConfig {
+        debounce_window: Duration::ZERO,
+        stability_window: Duration::ZERO,
+        rescan_interval: Duration::from_secs(60),
+        self_move_ttl: Duration::from_secs(5),
+    };
+    let mut engine = WatchEngine::new(router, config, |_: &Path| true)?;
+    let t0 = Instant::now();
+    engine.push_event(&f1, t0);
+    engine.push_event(&f2, t0);
+
+    // Trigger a mid-batch LedgerError on the second file (`b.txt`) after `a.txt` succeeds:
+    // proves poll() runs all ledger checks before mutating debounce_queue or seen_emitted
+    // (covers SQLITE_BUSY and any transient ledger read error without swallowing earlier items).
+    let locker = rusqlite::Connection::open(&db_path)?;
+    locker.execute(
+        "INSERT INTO runs(id,profile_id,started_at_ms,status) VALUES(99,'p',1,'\"running\"')",
+        [],
+    )?;
+    locker.execute(
+        "INSERT INTO action_records(id,run_id,filename,rule_id,recorded_at_ms,payload) VALUES(99,99,'b.txt','r',2,'{not-valid-json')",
+        [],
+    )?;
+    let b_key = serde_json::to_string(&hajimi_core::watcher::normalize_components(&f2))?;
+    locker.execute(
+        "INSERT INTO anti_retrigger(record_id,path,path_key,rule_id,created_at_ms,expires_at_ms) VALUES(99,?1,?2,'r',2,999999)",
+        rusqlite::params![f2.to_string_lossy().to_string(), b_key],
+    )?;
+
+    let err = engine.poll(t0, Some(&ledger));
+    assert!(
+        err.is_err(),
+        "expected mid-batch ledger error on second file"
+    );
+    // Neither entry (including `a.txt` which already passed) may be evicted or marked seen_emitted.
+    assert_eq!(engine.pending_count(), 2);
+    assert_eq!(engine.tracked_counts().1, 0);
+
+    // Clear the injected ledger error and retry.
+    locker.execute("DELETE FROM anti_retrigger WHERE record_id = 99", [])?;
+    locker.execute("DELETE FROM action_records WHERE id = 99", [])?;
+    locker.execute("DELETE FROM runs WHERE id = 99", [])?;
+    drop(locker);
+
+    // Next poll after lock release must emit BOTH files cleanly without losing either.
+    let ready = engine.poll(t0 + Duration::from_millis(10), Some(&ledger))?;
+    assert_eq!(ready.len(), 2);
+    assert_eq!(ready[0].path, f1);
+    assert_eq!(ready[1].path, f2);
+    Ok(())
+}
+
+#[test]
+fn tracked_maps_respect_capacity_bounds_and_rescan_evicts_deleted_entries(
+) -> Result<(), Box<dyn std::error::Error>> {
+    let tmp = TempDir::new("bounds")?;
+    let inbox = tmp.path().join("Inbox");
+    fs::create_dir_all(&inbox)?;
+
+    let router = WatchRouter::new(vec![watch_folder("inbox", &inbox, true)]);
+    let config = WatchConfig {
+        debounce_window: Duration::ZERO,
+        stability_window: Duration::ZERO,
+        rescan_interval: Duration::from_secs(60),
+        self_move_ttl: Duration::from_millis(10),
+    };
+    let mut engine = WatchEngine::new(router, config, |_: &Path| true)?.with_max_tracked_paths(8);
+
+    let t0 = Instant::now();
+    for i in 0..20 {
+        let p = inbox.join(format!("item_{i}.txt"));
+        fs::write(&p, format!("v{i}"))?;
+        engine.record_self_move(&p, t0);
+    }
+    let (supp_count, seen_count) = engine.tracked_counts();
+    assert!(supp_count <= 8, "suppressions exceeded cap: {supp_count}");
+    assert!(seen_count <= 8, "seen_emitted exceeded cap: {seen_count}");
+
+    // Delete all files, advance past TTL, and rescan -> expired deleted entries must be evicted.
+    for i in 0..20 {
+        let _ = fs::remove_file(inbox.join(format!("item_{i}.txt")));
+    }
+    engine.rescan(t0 + Duration::from_secs(1));
+    let (supp_after, seen_after) = engine.tracked_counts();
+    assert_eq!(supp_after, 0);
+    assert_eq!(seen_after, 0);
+    Ok(())
+}
+
+#[test]
+fn rescan_skips_nested_paused_child_subtree_under_parent_auto(
+) -> Result<(), Box<dyn std::error::Error>> {
+    let tmp = TempDir::new("paused-barrier")?;
+    let inbox = tmp.path().join("Inbox");
+    let private_sub = inbox.join("Private").join("deep");
+    let public_sub = inbox.join("Public");
+    fs::create_dir_all(&private_sub)?;
+    fs::create_dir_all(&public_sub)?;
+    let secret = private_sub.join("secret.txt");
+    let public_file = public_sub.join("ok.txt");
+    fs::write(&secret, b"top-secret")?;
+    fs::write(&public_file, b"hello")?;
+
+    let parent = watch_folder("parent", &inbox, true);
+    let mut paused = watch_folder("paused-child", &inbox.join("Private"), false);
+    paused.mode = MonitorMode::Paused;
+
+    let router = WatchRouter::new(vec![parent, paused]);
+    let config = WatchConfig {
+        debounce_window: Duration::ZERO,
+        stability_window: Duration::ZERO,
+        rescan_interval: Duration::from_secs(60),
+        self_move_ttl: Duration::from_secs(5),
+    };
+    let mut engine = WatchEngine::new(router, config, |_: &Path| true)?;
+    let t0 = Instant::now();
+    engine.rescan(t0);
+    let ready = engine.poll(t0, None)?;
+    assert_eq!(ready.len(), 1);
+    assert_eq!(ready[0].path, public_file);
+    Ok(())
+}
+
+#[test]
+fn default_lock_probe_accepts_readonly_files() -> Result<(), Box<dyn std::error::Error>> {
+    use hajimi_core::watcher::LockProbe;
+    let tmp = TempDir::new("ro-probe")?;
+    let file = tmp.path().join("readonly.txt");
+    fs::write(&file, b"immutable")?;
+    let orig_perms = fs::metadata(&file)?.permissions();
+    let mut ro_perms = orig_perms.clone();
+    ro_perms.set_readonly(true);
+    fs::set_permissions(&file, ro_perms)?;
+
+    let available = hajimi_core::watcher::DefaultLockProbe.is_available(&file);
+
+    // Restore original permissions so TempDir cleanup succeeds on Windows.
+    fs::set_permissions(&file, orig_perms)?;
+
+    assert!(
+        available,
+        "DefaultLockProbe must not starve read-only files"
+    );
     Ok(())
 }

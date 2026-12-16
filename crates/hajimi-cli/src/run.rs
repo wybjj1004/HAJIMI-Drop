@@ -1,9 +1,10 @@
 use super::{Catalog, Failure, Result};
 use hajimi_core::{
+    discover_targets_fixed_point,
     executor::Executor,
     fs_ops::{CleanupFailure, FsPlatform, NoCancellation, NodeKind},
     ledger::{ActionStatus, Ledger},
-    planner::{ExecutionPlan, NamespaceEntry, PlanInput, Planner, SourceSnapshot, StepStatus},
+    planner::{ExecutionPlan, PlanInput, Planner, SourceSnapshot, StepStatus},
     undo::Undo,
     watcher::{normalize_components, scheduler::observe_source},
     LocalizedMessage, Profile,
@@ -12,11 +13,10 @@ use hajimi_ipc::{windows_pipe::Pipe, Error, Outcome, Request, Response, WirePath
 use hajimi_platform::windows_fs::WindowsFs;
 use serde_json::json;
 use std::{
-    collections::HashSet,
-    env, fs, io,
+    fs,
     os::windows::fs::MetadataExt,
     path::{Path, PathBuf},
-    time::{Duration, SystemTime, UNIX_EPOCH},
+    time::{SystemTime, UNIX_EPOCH},
 };
 
 fn now_ms() -> Result<i64> {
@@ -56,25 +56,38 @@ fn protect_app_files(plan: &ExecutionPlan, config: &Path, db: &Path) -> Result<(
     Ok(())
 }
 
+fn resolve_pipe() -> Result<Pipe> {
+    #[cfg(any(debug_assertions, feature = "probe-pipe"))]
+    if let Some(name) = std::env::var_os("HAJIMI_DROP_PIPE") {
+        let leaf = name
+            .to_str()
+            .ok_or_else(|| Failure::invalid("ipc.malformed"))?;
+        return Pipe::named(leaf).map_err(|e| Failure::invalid(e.key()));
+    }
+    Ok(Pipe::default())
+}
+
 /// None is exclusively the initial ERROR_FILE_NOT_FOUND from S3-04.
 fn delegate(config: &Path, profile: &Profile, paths: &[PathBuf]) -> Result<Option<Vec<Outcome>>> {
-    let pipe = match env::var_os("HAJIMI_DROP_PIPE") {
-        None => Pipe::default(),
-        Some(name) => Pipe::named(
-            name.to_str()
-                .ok_or_else(|| Failure::invalid("ipc.malformed"))?,
-        )
-        .map_err(|e| Failure::invalid(e.key()))?,
-    };
+    let pipe = resolve_pipe()?;
     let request = Request::RunPaths {
         config: WirePath::from_path(config),
         profile_id: profile.id.clone(),
         paths: paths.iter().map(|p| WirePath::from_path(p)).collect(),
     };
-    match pipe.call(&request, Duration::from_secs(5)) {
+    match pipe.call_with_timeouts(
+        &request,
+        Pipe::DEFAULT_CONNECT_TIMEOUT,
+        Pipe::DEFAULT_EXECUTION_TIMEOUT,
+    ) {
         Err(Error::ServerUnavailable) => Ok(None),
         Err(Error::OutcomeUnknown)
-        | Ok(Response::Pong {} | Response::Status { .. } | Response::Reloaded {}) => Err(Failure(
+        | Ok(
+            Response::Pong {}
+            | Response::Status { .. }
+            | Response::Reloaded {}
+            | Response::DropAccepted { .. },
+        ) => Err(Failure(
             3,
             LocalizedMessage::new(Error::OutcomeUnknown.key()),
         )),
@@ -245,37 +258,15 @@ fn blocked(plan: &ExecutionPlan) -> bool {
 }
 
 // A RenameNew suffix or a later rule can expose a new leaf. Discover occupied
-// leaves before freezing, never retry a failed freeze or an execution attempt.
+// leaves before freezing via the shared bounded fixed-point helper, never retrying a failed freeze.
 fn discover(input: &mut PlanInput, platform: &WindowsFs) -> Result<ExecutionPlan> {
-    let mut seen = HashSet::new();
-    loop {
-        let preview = Planner::discover_targets(input)?;
-        let mut changed = false;
-        for target in preview
-            .chains
-            .iter()
-            .flat_map(|c| &c.steps)
-            .filter_map(|s| s.to.as_deref())
-        {
-            if !seen.insert(target.to_owned()) {
-                continue;
-            }
-            match platform.inspect(Path::new(target)) {
-                Ok(node) => {
-                    input.existing.push(NamespaceEntry {
-                        path: target.into(),
-                        is_dir: node.kind == NodeKind::Directory,
-                    });
-                    changed = true;
-                }
-                Err(e) if e.kind() == io::ErrorKind::NotFound => (),
-                Err(_) => return Err(Failure::failed("watch.namespace_unavailable")),
-            }
+    discover_targets_fixed_point(input, platform).map_err(|e| {
+        if e.message.key == "watch.namespace_unavailable" {
+            Failure(1, e.message)
+        } else {
+            e.into()
         }
-        if !changed {
-            return Ok(preview);
-        }
-    }
+    })
 }
 
 fn uncertain(id: i64) -> Failure {

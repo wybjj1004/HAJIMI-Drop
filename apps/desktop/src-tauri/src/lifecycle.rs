@@ -10,11 +10,13 @@ use crate::{
 use hajimi_core::{CoreError, LocalizedMessage};
 use hajimi_ipc::{
     windows_pipe::{Pipe, Server},
-    Rejection, Request, Response,
+    Rejection, Request, Response, WirePath,
 };
 use std::{
+    ffi::OsString,
     io,
     os::windows::io::{FromRawHandle, OwnedHandle},
+    path::PathBuf,
     sync::{
         atomic::{AtomicBool, Ordering},
         Arc, Mutex, Weak,
@@ -23,6 +25,47 @@ use std::{
     time::Duration,
 };
 use tauri::{AppHandle, Emitter, Manager, RunEvent, WebviewUrl, WebviewWindowBuilder, WindowEvent};
+
+/// Extract paths passed after `--send-to` (Explorer SendTo invocation).
+/// Returns `None` for normal launches so standard startup and probes stay untouched.
+pub fn parse_send_to_args(args: impl IntoIterator<Item = OsString>) -> Option<Vec<PathBuf>> {
+    let mut iter = args.into_iter().skip(1);
+    let mut found = false;
+    let mut out = Vec::new();
+    for arg in &mut iter {
+        if !found {
+            if arg == "--send-to" {
+                found = true;
+            }
+            continue;
+        }
+        if arg.is_empty() {
+            continue;
+        }
+        let path = PathBuf::from(arg);
+        if path.is_absolute() {
+            out.push(path);
+        } else if let Ok(cwd) = std::env::current_dir() {
+            out.push(cwd.join(path));
+        }
+    }
+    (!out.is_empty()).then_some(out)
+}
+
+/// Forward SendTo paths over the local pipe to an already-running desktop host instance.
+pub fn forward_send_to_paths(pipe: &Pipe, paths: &[PathBuf]) {
+    let wire_paths: Vec<WirePath> = paths
+        .iter()
+        .filter(|p| p.is_absolute())
+        .take(hajimi_ipc::MAX_DROP_PATHS)
+        .map(|p| WirePath::from_path(p))
+        .collect();
+    if wire_paths.is_empty() {
+        return;
+    }
+    let request = Request::DropPaths { paths: wire_paths };
+    let _ = pipe.call(&request, Duration::from_secs(5));
+}
 
 #[allow(unsafe_code)]
 pub fn instance(name: &str) -> io::Result<Option<OwnedHandle>> {
@@ -105,20 +148,34 @@ impl DesktopHost {
     }
 
     pub fn drop_paths(&self, app: &AppHandle, paths: Vec<std::path::PathBuf>) -> bool {
+        match self.drop_paths_inner(app, paths) {
+            Ok(is_preview) => is_preview,
+            Err(Rejection::Busy) => {
+                notify(
+                    app,
+                    Notices {
+                        failures: 1,
+                        ..Default::default()
+                    },
+                );
+                false
+            }
+            Err(_) => false,
+        }
+    }
+
+    fn drop_paths_inner(
+        &self,
+        app: &AppHandle,
+        paths: Vec<std::path::PathBuf>,
+    ) -> Result<bool, Rejection> {
         #[cfg(feature = "lifecycle-probe")]
         let path_count = paths.len();
         let Some(shared) = self.0.upgrade() else {
-            return false;
+            return Err(Rejection::Denied);
         };
         let Ok(mut host) = shared.try_lock() else {
-            notify(
-                app,
-                Notices {
-                    failures: 1,
-                    ..Default::default()
-                },
-            );
-            return false;
+            return Err(Rejection::Busy);
         };
         let mut notes = Notices::default();
         let settings =
@@ -165,10 +222,81 @@ impl DesktopHost {
         #[cfg(feature = "lifecycle-probe")]
         crate::probe::record(app, &format!("pending_previews count={pending_count}"));
         notify(app, notes);
-        is_preview
+        Ok(is_preview)
+    }
+
+    pub fn add_ctrl_drop_watches(&self, app: &AppHandle, paths: Vec<std::path::PathBuf>) -> usize {
+        let Some(shared) = self.0.upgrade() else {
+            return 0;
+        };
+        let Ok(mut host) = shared.try_lock() else {
+            notify(
+                app,
+                Notices {
+                    failures: 1,
+                    detail: Some("watch.ctrl_drop_failed"),
+                    ..Default::default()
+                },
+            );
+            return 0;
+        };
+        let result = host.add_ctrl_drop_watches(&paths);
+        drop(host);
+        match result {
+            Ok(added) if added > 0 => {
+                notify(
+                    app,
+                    Notices {
+                        detail: Some("watch.ctrl_drop_added"),
+                        detail_count: Some(added),
+                        ..Default::default()
+                    },
+                );
+                added
+            }
+            Ok(_) => {
+                notify(
+                    app,
+                    Notices {
+                        detail: Some("watch.ctrl_drop_none"),
+                        ..Default::default()
+                    },
+                );
+                0
+            }
+            Err(key) => {
+                notify(
+                    app,
+                    Notices {
+                        failures: 1,
+                        detail: Some(key),
+                        ..Default::default()
+                    },
+                );
+                0
+            }
+        }
     }
 
     pub fn dispatch(&self, app: &AppHandle, request: Request) -> Response {
+        if let Request::DropPaths { paths } = request {
+            let Ok(inputs) = paths
+                .iter()
+                .map(WirePath::to_path)
+                .collect::<Result<Vec<_>, _>>()
+            else {
+                return Response::Rejected {
+                    reason: Rejection::Denied,
+                };
+            };
+            let response = match self.drop_paths_inner(app, inputs) {
+                Ok(preview) => Response::DropAccepted { preview },
+                Err(reason) => Response::Rejected { reason },
+            };
+            #[cfg(feature = "lifecycle-probe")]
+            crate::probe::record(app, &format!("reply {response:?}"));
+            return response;
+        }
         let Some(shared) = self.0.upgrade() else {
             return Response::Rejected {
                 reason: Rejection::Denied,
@@ -190,75 +318,138 @@ impl DesktopHost {
     }
 }
 
-#[tauri::command]
-pub fn get_pending_drop_previews(
+#[tauri::command(async)]
+pub async fn get_pending_drop_previews(
     host: tauri::State<'_, DesktopHost>,
-) -> Vec<crate::commands::DropPreview> {
+) -> Result<Vec<crate::commands::DropPreview>, String> {
     let Some(shared) = host.0.upgrade() else {
-        return Vec::new();
+        return Ok(Vec::new());
     };
-    // A read on WebView startup must not lose pending plans to a concurrent watch tick.
-    let Ok(host) = shared.lock() else {
-        return Vec::new();
-    };
-    host.pending_previews()
+    tauri::async_runtime::spawn_blocking(move || {
+        // A read on WebView startup must not lose pending plans to a concurrent watch tick.
+        let Ok(host) = shared.lock() else {
+            return Vec::new();
+        };
+        host.pending_previews()
+    })
+    .await
+    .map_err(|_| "drop.preview_unavailable".to_owned())
 }
 
-#[tauri::command]
-pub fn refresh_drop_preview(
+#[tauri::command(async)]
+pub async fn refresh_drop_preview(
     host: tauri::State<'_, DesktopHost>,
     id: String,
 ) -> Result<crate::commands::DropPreview, String> {
-    let shared = host.0.upgrade().ok_or("drop.preview_unavailable")?;
-    let mut host = shared.try_lock().map_err(|_| "ipc.busy")?;
-    host.refresh_pending_drop(&id).map_err(str::to_owned)
+    let shared = host
+        .0
+        .upgrade()
+        .ok_or_else(|| "drop.preview_unavailable".to_owned())?;
+    tauri::async_runtime::spawn_blocking(move || {
+        let mut host = shared.try_lock().map_err(|_| "ipc.busy".to_owned())?;
+        host.refresh_pending_drop(&id).map_err(str::to_owned)
+    })
+    .await
+    .map_err(|_| "drop.preview_unavailable".to_owned())?
 }
 
-#[tauri::command]
-pub fn get_drop_execution_result(
+#[tauri::command(async)]
+pub async fn get_drop_execution_result(
     host: tauri::State<'_, DesktopHost>,
     id: String,
-) -> Option<crate::commands::DropExecutionResult> {
-    let shared = host.0.upgrade()?;
-    let host = shared.lock().ok()?;
-    host.drop_execution_result(&id)
-}
-
-#[tauri::command]
-pub fn get_recent_drop_execution_results(
-    host: tauri::State<'_, DesktopHost>,
-) -> Vec<crate::commands::DropExecutionResult> {
+) -> Result<Option<crate::commands::DropExecutionResult>, String> {
     let Some(shared) = host.0.upgrade() else {
-        return Vec::new();
+        return Ok(None);
     };
-    let Ok(host) = shared.lock() else {
-        return Vec::new();
-    };
-    host.recent_drop_results()
+    tauri::async_runtime::spawn_blocking(move || {
+        let Ok(host) = shared.lock() else {
+            return None;
+        };
+        host.drop_execution_result(&id)
+    })
+    .await
+    .map_err(|_| "drop.preview_unavailable".to_owned())
 }
 
-#[tauri::command]
-pub fn approve_drop_preview(
+#[tauri::command(async)]
+pub async fn get_recent_drop_execution_results(
+    host: tauri::State<'_, DesktopHost>,
+) -> Result<Vec<crate::commands::DropExecutionResult>, String> {
+    let Some(shared) = host.0.upgrade() else {
+        return Ok(Vec::new());
+    };
+    tauri::async_runtime::spawn_blocking(move || {
+        let Ok(host) = shared.lock() else {
+            return Vec::new();
+        };
+        host.recent_drop_results()
+    })
+    .await
+    .map_err(|_| "drop.preview_unavailable".to_owned())
+}
+
+#[tauri::command(async)]
+pub async fn dismiss_drop_execution_result(
+    host: tauri::State<'_, DesktopHost>,
+    id: String,
+) -> Result<(), String> {
+    let Some(shared) = host.0.upgrade() else {
+        return Ok(());
+    };
+    tauri::async_runtime::spawn_blocking(move || {
+        if let Ok(mut host) = shared.lock() {
+            host.dismiss_execution_result(&id);
+        }
+    })
+    .await
+    .map_err(|_| "drop.preview_unavailable".to_owned())
+}
+
+#[tauri::command(async)]
+pub async fn approve_drop_preview(
     host: tauri::State<'_, DesktopHost>,
     id: String,
     selected_ids: Vec<usize>,
     approved_high_risk_ids: Vec<usize>,
 ) -> Result<crate::commands::DropExecutionResult, String> {
-    let shared = host.0.upgrade().ok_or("drop.preview_unavailable")?;
-    let mut host = shared.try_lock().map_err(|_| "ipc.busy")?;
-    let mut notes = Notices::default();
-    host.approve_pending_drop(&id, selected_ids, approved_high_risk_ids, &mut notes)
-        .map_err(str::to_owned)
+    let shared = host
+        .0
+        .upgrade()
+        .ok_or_else(|| "drop.preview_unavailable".to_owned())?;
+    tauri::async_runtime::spawn_blocking(move || {
+        let mut host = shared.try_lock().map_err(|_| "ipc.busy".to_owned())?;
+        let mut notes = Notices::default();
+        host.approve_pending_drop(&id, selected_ids, approved_high_risk_ids, &mut notes)
+            .map_err(str::to_owned)
+    })
+    .await
+    .map_err(|_| "drop.preview_unavailable".to_owned())?
 }
 
-#[tauri::command]
-pub fn reject_drop_preview(host: tauri::State<'_, DesktopHost>, id: String) -> Result<(), String> {
-    let shared = host.0.upgrade().ok_or("drop.preview_unavailable")?;
-    let mut host = shared.try_lock().map_err(|_| "ipc.busy")?;
-    host.reject_pending_drop(&id).map_err(str::to_owned)
+#[tauri::command(async)]
+pub async fn reject_drop_preview(
+    host: tauri::State<'_, DesktopHost>,
+    id: String,
+) -> Result<(), String> {
+    let shared = host
+        .0
+        .upgrade()
+        .ok_or_else(|| "drop.preview_unavailable".to_owned())?;
+    tauri::async_runtime::spawn_blocking(move || {
+        let mut host = shared.try_lock().map_err(|_| "ipc.busy".to_owned())?;
+        host.reject_pending_drop(&id).map_err(str::to_owned)
+    })
+    .await
+    .map_err(|_| "drop.preview_unavailable".to_owned())?
 }
 
 impl DesktopHost {
+    pub fn profile_ids_snapshot(&self) -> Option<std::collections::HashSet<String>> {
+        let shared = self.0.upgrade()?;
+        let host = shared.lock().ok()?;
+        Some(host.profile_ids())
+    }
+
     pub fn profile_menu_snapshot(&self) -> Option<ProfileMenuSnapshot> {
         let shared = self.0.upgrade()?;
         // Never block the Win32 window procedure behind disk IO or watch ticks.
@@ -268,6 +459,24 @@ impl DesktopHost {
 
     pub fn switch_profile(&self, id: &str) -> Result<ProfileState, LocalizedMessage> {
         self.with_host(|h| h.switch_profile(id))
+    }
+
+    pub fn with_host_ref<T>(
+        &self,
+        op: impl FnOnce(&Host) -> Result<T, &'static str>,
+    ) -> Result<T, &'static str> {
+        let shared = self.0.upgrade().ok_or("ipc.server_unavailable")?;
+        let host = shared.lock().map_err(|_| "ipc.busy")?;
+        op(&host)
+    }
+
+    pub fn with_host_mut_key<T>(
+        &self,
+        op: impl FnOnce(&mut Host) -> Result<T, &'static str>,
+    ) -> Result<T, &'static str> {
+        let shared = self.0.upgrade().ok_or("ipc.server_unavailable")?;
+        let mut host = shared.lock().map_err(|_| "ipc.busy")?;
+        op(&mut host)
     }
 
     fn with_host<T>(
@@ -291,22 +500,28 @@ pub fn get_profiles(host: tauri::State<'_, DesktopHost>) -> Result<ProfileState,
 }
 
 #[tauri::command(async)]
-pub fn save_profile(
+pub fn save_profile<R: tauri::Runtime>(
+    app: tauri::AppHandle<R>,
     host: tauri::State<'_, DesktopHost>,
     json: String,
     create: bool,
     expected: Option<String>,
 ) -> Result<ProfileState, LocalizedMessage> {
-    host.with_host(|h| h.save_profile(&json, create, expected.as_deref()))
+    let state = host.with_host(|h| h.save_profile(&json, create, expected.as_deref()))?;
+    crate::drop_window::sync_active_profile(&app);
+    Ok(state)
 }
 
 #[tauri::command(async)]
-pub fn select_profile(
+pub fn select_profile<R: tauri::Runtime>(
+    app: tauri::AppHandle<R>,
     host: tauri::State<'_, DesktopHost>,
     id: String,
     expected: Option<String>,
 ) -> Result<ProfileState, LocalizedMessage> {
-    host.with_host(|h| h.select_profile(&id, expected.as_deref()))
+    let state = host.with_host(|h| h.select_profile(&id, expected.as_deref()))?;
+    crate::drop_window::sync_active_profile(&app);
+    Ok(state)
 }
 
 #[tauri::command(async)]
@@ -315,6 +530,15 @@ pub fn export_profile(
     expected: Option<String>,
 ) -> Result<std::path::PathBuf, LocalizedMessage> {
     host.with_host(|h| h.export_profile(expected.as_deref()))
+}
+
+#[tauri::command(async)]
+pub fn copy_rule_to_profile(
+    host: tauri::State<'_, DesktopHost>,
+    target_profile_id: String,
+    rule_json: String,
+) -> Result<String, LocalizedMessage> {
+    host.with_host(|h| h.copy_rule_to_profile(&target_profile_id, &rule_json))
 }
 
 impl Services {
@@ -358,14 +582,18 @@ impl Services {
     }
 }
 fn notify(app: &AppHandle, notes: Notices) {
-    if notes.reviews == 0 && notes.failures == 0 {
+    if notes.reviews == 0 && notes.failures == 0 && notes.detail.is_none() {
         return;
     }
     let handle = app.clone();
     let _ = app.run_on_main_thread(move || tray::notify(&handle, notes));
 }
 
-pub fn run(paths: DataPaths, pipe: Pipe) -> Result<(), Box<dyn std::error::Error>> {
+pub fn run_with_initial_drop(
+    paths: DataPaths,
+    pipe: Pipe,
+    mut initial_drop: Option<Vec<PathBuf>>,
+) -> Result<(), Box<dyn std::error::Error>> {
     let app = crate::register(tauri::Builder::default(), paths)
         .manage(Watches::default())
         .build(tauri::generate_context!())?;
@@ -389,6 +617,17 @@ pub fn run(paths: DataPaths, pipe: Pipe) -> Result<(), Box<dyn std::error::Error
                     tray = Some(icon);
                     #[cfg(feature = "lifecycle-probe")]
                     crate::probe::start(handle);
+                    if let Some(paths) = initial_drop.take() {
+                        let app_handle = handle.clone();
+                        let _ =
+                            thread::Builder::new()
+                                .name("send-to-init".into())
+                                .spawn(move || {
+                                    app_handle
+                                        .state::<DesktopHost>()
+                                        .drop_paths(&app_handle, paths);
+                                });
+                    }
                 }
                 Err(err) => {
                     eprintln!("{err}");
@@ -396,18 +635,21 @@ pub fn run(paths: DataPaths, pipe: Pipe) -> Result<(), Box<dyn std::error::Error
                 }
             }
         }
-        #[cfg(feature = "lifecycle-probe")]
         RunEvent::WindowEvent {
             label,
             event: WindowEvent::Destroyed,
             ..
         } if label == "settings" => {
-            crate::probe::record(handle, "destroyed");
-            if let Some(geometry) = crate::drop_window::probe_geometry() {
-                crate::probe::record(
-                    handle,
-                    &format!("settings_closed floating_visible={}", geometry.visible),
-                );
+            crate::drop_window::reload_saved_settings(handle);
+            #[cfg(feature = "lifecycle-probe")]
+            {
+                crate::probe::record(handle, "destroyed");
+                if let Some(geometry) = crate::drop_window::probe_geometry() {
+                    crate::probe::record(
+                        handle,
+                        &format!("settings_closed floating_visible={}", geometry.visible),
+                    );
+                }
             }
         }
         RunEvent::WindowEvent {
@@ -426,6 +668,7 @@ pub fn run(paths: DataPaths, pipe: Pipe) -> Result<(), Box<dyn std::error::Error
         }
         RunEvent::ExitRequested { code, api, .. } if keep_running(code) => api.prevent_exit(),
         RunEvent::Exit => {
+            crate::startup::cleanup_sendto_on_exit(&handle.state::<DataPaths>());
             let stopped = services.take().is_none_or(Services::shutdown);
             let removed = tray.take().is_none_or(tray::Tray::remove);
             if floating_installed {
@@ -448,6 +691,33 @@ pub fn run(paths: DataPaths, pipe: Pipe) -> Result<(), Box<dyn std::error::Error
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn parse_send_to_args_extracts_paths_only_when_flag_is_present() {
+        let os = |items: &[&str]| items.iter().map(OsString::from).collect::<Vec<_>>();
+        assert_eq!(parse_send_to_args(os(&["hajimi-desktop.exe"])), None);
+        assert_eq!(
+            parse_send_to_args(os(&["hajimi-desktop.exe", r"C:\Inbox\a.txt"])),
+            None
+        );
+        assert_eq!(
+            parse_send_to_args(os(&["hajimi-desktop.exe", "--send-to"])),
+            None
+        );
+        assert_eq!(
+            parse_send_to_args(os(&[
+                "hajimi-desktop.exe",
+                "--send-to",
+                r"C:\Inbox\a.txt",
+                "",
+                r"D:\Photos\b.jpg",
+            ])),
+            Some(vec![
+                PathBuf::from(r"C:\Inbox\a.txt"),
+                PathBuf::from(r"D:\Photos\b.jpg"),
+            ])
+        );
+    }
+
     #[test]
     fn single_instance_is_exclusive_until_release() -> std::io::Result<()> {
         let name = format!("s403-{}", std::process::id());
@@ -550,6 +820,88 @@ mod tests {
             assert_eq!(desktop.profile_menu_snapshot(), None);
             let reopened = Host::open(paths)?;
             assert_eq!(reopened.profile_menu_snapshot().1.as_deref(), Some("docs"));
+            Ok(())
+        })();
+        let _ = fs::remove_dir_all(&root);
+        result
+    }
+
+    #[test]
+    fn ctrl_drop_watches_always_use_review_non_recursive_and_filter_invalid_paths(
+    ) -> Result<(), Box<dyn std::error::Error>> {
+        use crate::paths::Mode;
+        use std::fs;
+        let root = std::env::current_exe()?.with_file_name(format!(
+            "s45-ctrl-drop-{}-{:?}",
+            std::process::id(),
+            std::thread::current().id()
+        ));
+        let data = root.join("data");
+        let inbox_a = root.join("InboxA");
+        let inbox_b = root.join("InboxB");
+        let plain_file = root.join("note.txt");
+        fs::create_dir_all(&data)?;
+        fs::create_dir_all(&inbox_a)?;
+        fs::create_dir_all(&inbox_b)?;
+        fs::write(&plain_file, b"file")?;
+
+        let result = (|| -> Result<(), Box<dyn std::error::Error>> {
+            let paths = DataPaths {
+                mode: Mode::Portable,
+                locales: data.join("locales"),
+                history: data.join("history.sqlite"),
+                profile: data.join("profile.json"),
+                webview: data.join("webview"),
+                root: data.clone(),
+            };
+            let mut host = Host::open(paths.clone())?;
+            // Without an active profile, refuses cleanly without writing watches.json.
+            assert_eq!(
+                host.add_ctrl_drop_watches(std::slice::from_ref(&inbox_a)),
+                Err("drop.profile_unavailable")
+            );
+            assert!(!data.join("watches.json").exists());
+
+            host.save_profile(
+                r#"{"schema_version":1,"id":"docs","name":"Documents"}"#,
+                true,
+                None,
+            )?;
+
+            // Files, missing dirs, and protected data root yield Ok(0) without mutating disk.
+            let ignored = host.add_ctrl_drop_watches(&[
+                plain_file.clone(),
+                root.join("does-not-exist"),
+                data.clone(),
+            ]);
+            assert_eq!(ignored, Ok(0));
+            assert!(!data.join("watches.json").exists());
+
+            // Valid local dirs + duplicate entry in same batch -> adds only distinct dirs in Review + non-recursive.
+            let added = host.add_ctrl_drop_watches(&[
+                inbox_a.clone(),
+                plain_file.clone(),
+                inbox_a.clone(),
+                inbox_b.clone(),
+            ]);
+            assert_eq!(added, Ok(2));
+
+            // Re-dropping already watched folder adds 0.
+            assert_eq!(
+                host.add_ctrl_drop_watches(std::slice::from_ref(&inbox_a)),
+                Ok(0)
+            );
+
+            // Verify persisted watches.json enforces Review + recursive: false.
+            let persisted: serde_json::Value =
+                serde_json::from_str(&fs::read_to_string(data.join("watches.json"))?)?;
+            let folders = persisted["folders"].as_array().ok_or("folders array")?;
+            assert_eq!(folders.len(), 2);
+            for folder in folders {
+                assert_eq!(folder["profile_id"], "docs");
+                assert_eq!(folder["mode"], "review");
+                assert_eq!(folder["recursive"], false);
+            }
             Ok(())
         })();
         let _ = fs::remove_dir_all(&root);

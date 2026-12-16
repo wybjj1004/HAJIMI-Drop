@@ -151,7 +151,12 @@ pub fn notify(app: &AppHandle, notes: Notices) {
         }
     }
     if let Some(key) = notes.detail {
-        lines.push(locale.text(key).to_owned());
+        let text = locale.text(key);
+        let formatted = match notes.detail_count {
+            Some(count) => text.replace("{count}", &count.to_string()),
+            None => text.to_owned(),
+        };
+        lines.push(formatted);
     }
     fill(&mut data.szInfoTitle, locale.text("app.name"));
     fill(&mut data.szInfo, &lines.join("\n"));

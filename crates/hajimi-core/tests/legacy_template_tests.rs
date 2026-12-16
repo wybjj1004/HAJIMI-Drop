@@ -371,3 +371,38 @@ fn all_new_warning_keys_have_matching_bilingual_parameters() -> TestResult {
     }
     Ok(())
 }
+
+#[test]
+fn chained_date_separator_amplification_downgrades_safely_without_oom() {
+    // 1) 9x chained #r(-,----------) exceeds both to.len() <= 4 and modifier cap <= 8.
+    let bomb = format!("%DateModified{}%", "#r(-,----------)".repeat(9));
+    let start = std::time::Instant::now();
+    let result = convert_legacy_template(&bomb);
+    assert!(start.elapsed() < std::time::Duration::from_millis(50));
+    assert_eq!(result.value, bomb);
+    assert!(!result.warnings.is_empty());
+    assert!(result.warnings.len() <= 9);
+    assert!(result
+        .warnings
+        .iter()
+        .all(|w| w.key == "legacy_template.modifier_unsupported"));
+
+    // 2) Chained valid-length replacements (#r(-,----)) that would exceed 64-byte accumulated format.
+    let growth = format!("%DateModified{}%", "#r(-,----)".repeat(4));
+    let grown = convert_legacy_template(&growth);
+    assert_eq!(grown.value, growth);
+    assert!(grown
+        .warnings
+        .iter()
+        .any(|w| w.key == "legacy_template.modifier_unsupported"));
+
+    // 3) >8 valid no-op/small modifiers hits the 8-modifier cap and stops immediately.
+    let many_mods = format!("%DateModified{}%", "#r(-,-)".repeat(20));
+    let capped = convert_legacy_template(&many_mods);
+    assert_eq!(capped.value, many_mods);
+    assert_eq!(capped.warnings.len(), 1);
+    assert_eq!(
+        capped.warnings[0].key,
+        "legacy_template.modifier_unsupported"
+    );
+}

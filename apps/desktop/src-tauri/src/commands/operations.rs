@@ -127,6 +127,7 @@ impl Host {
             catalog,
             Some(text.clone()),
             edit.map(|(w, t, _)| (w, t)),
+            edit.is_none(),
         )
         .map_err(config_error)?;
         if let Some((folder, content, before)) = edit {
@@ -158,6 +159,68 @@ impl Host {
             return Err(error("monitor.invalid"));
         }
         self.replace_watches(text, None)
+    }
+
+    /// Add dropped local directories as safe Review-only, non-recursive watched folders bound
+    /// to the active profile. Never enables Auto watch mode or accepts reparse/protected paths.
+    pub fn add_ctrl_drop_watches(
+        &mut self,
+        paths: &[PathBuf],
+    ) -> std::result::Result<usize, &'static str> {
+        let Some(profile_id) = self.config.catalog.selected().map(str::to_owned) else {
+            return Err("drop.profile_unavailable");
+        };
+        let mut existing_roots: HashSet<Vec<String>> = self
+            .config
+            .folders
+            .iter()
+            .map(|folder| normalize_components(&folder.path))
+            .collect();
+        let mut existing_ids: HashSet<String> = self
+            .config
+            .folders
+            .iter()
+            .map(|folder| folder.id.clone())
+            .collect();
+
+        let fs = WindowsFs::new();
+        let mut added = Vec::new();
+        for path in paths {
+            if !path.is_absolute()
+                || path.to_str().is_none()
+                || self.config.scheduler.is_protected(path)
+            {
+                continue;
+            }
+            let Ok(node) = fs.inspect(path) else {
+                continue;
+            };
+            if node.kind != NodeKind::Directory {
+                continue;
+            }
+            let norm = normalize_components(path);
+            if !existing_roots.insert(norm) {
+                continue;
+            }
+            let id = unique_watch_id(path, &mut existing_ids);
+            added.push(WatchFolder {
+                id,
+                path: path.clone(),
+                profile_id: profile_id.clone(),
+                mode: hajimi_core::MonitorMode::Review,
+                recursive: false,
+            });
+        }
+        if added.is_empty() {
+            return Ok(0);
+        }
+        let count = added.len();
+        let expected = self.config.folders.clone();
+        let mut next = expected.clone();
+        next.extend(added);
+        self.save_watches(expected, next)
+            .map_err(|_| "watch.ctrl_drop_failed")?;
+        Ok(count)
     }
     pub fn read_ignore(&self, folder: &WatchFolder) -> Result<Option<String>> {
         if !self.config.folders.contains(folder) {
@@ -423,4 +486,35 @@ impl Host {
             cleanup_failures: report.cleanup_failures.len(),
         })
     }
+}
+
+fn unique_watch_id(path: &Path, existing: &mut HashSet<String>) -> String {
+    let raw = path
+        .file_name()
+        .and_then(|name| name.to_str())
+        .unwrap_or("folder");
+    let mut base: String = raw
+        .chars()
+        .map(|c| {
+            if c.is_ascii_alphanumeric() || c == '-' || c == '_' {
+                c.to_ascii_lowercase()
+            } else {
+                '-'
+            }
+        })
+        .collect();
+    base = base.trim_matches('-').to_owned();
+    if base.is_empty() {
+        base = "folder".to_owned();
+    }
+    if existing.insert(base.clone()) {
+        return base;
+    }
+    for suffix in 2u32.. {
+        let candidate = format!("{base}-{suffix}");
+        if existing.insert(candidate.clone()) {
+            return candidate;
+        }
+    }
+    unreachable!("unbounded suffix space")
 }

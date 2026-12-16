@@ -36,19 +36,27 @@ export function stringify(value: unknown) {
   });
 }
 
-export function encode(profile: Profile) {
-  const copy = structuredClone(profile);
-  for (const rule of copy.rules) {
-    for (const c of rule.conditions) {
-      const key = c.type === "size" ? "bytes" : c.type === "date" ? "unix_seconds" : null;
-      if (key && typeof c[key] === "string") {
-        if (!/^-?\d+$/.test(c[key])) throw "rules.integer";
-        const n = BigInt(c[key]);
-        if (key === "bytes" ? BigInt.asUintN(64, n) !== n : BigInt.asIntN(64, n) !== n) throw "rules.integer";
-        c[key] = Number.isSafeInteger(Number(n)) ? Number(n) : n;
-      }
+function normalizeRuleIntegers(rule: Rule) {
+  for (const c of rule.conditions) {
+    const key = c.type === "size" ? "bytes" : c.type === "date" ? "unix_seconds" : null;
+    if (key && typeof c[key] === "string") {
+      if (!/^-?\d+$/.test(c[key])) throw "rules.integer";
+      const n = BigInt(c[key]);
+      if (key === "bytes" ? BigInt.asUintN(64, n) !== n : BigInt.asIntN(64, n) !== n) throw "rules.integer";
+      c[key] = Number.isSafeInteger(Number(n)) ? Number(n) : n;
     }
   }
+}
+
+export function encode(profile: Profile) {
+  const copy = structuredClone(profile);
+  for (const rule of copy.rules) normalizeRuleIntegers(rule);
+  return stringify(copy);
+}
+
+export function encodeRule(rule: Rule) {
+  const copy = structuredClone(rule);
+  normalizeRuleIntegers(copy);
   return stringify(copy);
 }
 
@@ -62,6 +70,8 @@ export function decodeFile(bytes: Uint8Array) {
 }
 
 export const getProfiles = () => invoke<State>("get_profiles");
+export const copyRuleToProfile = (targetProfileId: string, rule: Rule) =>
+  invoke<string>("copy_rule_to_profile", { targetProfileId, ruleJson: encodeRule(rule) });
 
 export function move<T>(items: T[], from: number, to: number) {
   if (from >= 0 && from < items.length && to >= 0 && to < items.length) {
@@ -134,6 +144,73 @@ export function newRule(profile: Profile, name: string): Rule {
   };
 }
 
+export const PROFILE_DRAFT_KEY = "hajimi.profile-draft.v1";
+
+export type DraftStorage = Pick<Storage, "getItem" | "setItem" | "removeItem">;
+
+export function clearProfileDraft(storage: DraftStorage): boolean {
+  try {
+    storage.removeItem(PROFILE_DRAFT_KEY);
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+export function writeProfileDraft(storage: DraftStorage, backup: string | null): boolean {
+  try {
+    if (backup) storage.setItem(PROFILE_DRAFT_KEY, backup);
+    else storage.removeItem(PROFILE_DRAFT_KEY);
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+export function loadProfileEditorWithDraft(
+  state: State,
+  storage: DraftStorage,
+  options: { discardDraft?: boolean } = {},
+): { editor: ProfileEditor; restored: boolean; storageFailed: boolean; healedCorruptDraft: boolean } {
+  if (options.discardDraft) {
+    const cleared = clearProfileDraft(storage);
+    return {
+      editor: new ProfileEditor(state, null),
+      restored: false,
+      storageFailed: !cleared,
+      healedCorruptDraft: false,
+    };
+  }
+  let backup: string | null = null;
+  let storageFailed = false;
+  try {
+    backup = storage.getItem(PROFILE_DRAFT_KEY);
+  } catch {
+    storageFailed = true;
+  }
+  if (!backup) {
+    return {
+      editor: new ProfileEditor(state, null),
+      restored: false,
+      storageFailed,
+      healedCorruptDraft: false,
+    };
+  }
+  try {
+    const editor = new ProfileEditor(state, backup);
+    return { editor, restored: true, storageFailed, healedCorruptDraft: false };
+  } catch (error) {
+    if (error === "rules.precision") throw error;
+    clearProfileDraft(storage);
+    return {
+      editor: new ProfileEditor(state, null),
+      restored: false,
+      storageFailed,
+      healedCorruptDraft: true,
+    };
+  }
+}
+
 export class ProfileEditor {
   state: State;
   draft?: Profile;
@@ -148,8 +225,32 @@ export class ProfileEditor {
     this.base = stringify(this.draft);
     if (backup) {
       const restored = JSON.parse(backup);
-      this.draft = parse(restored.draft);
-      this.creating = restored.creating;
+      if (!restored || typeof restored !== "object" || typeof restored.draft !== "string") {
+        throw new Error("corrupt_draft");
+      }
+      if (
+        restored.importing !== undefined
+        && (
+          !restored.importing
+          || typeof restored.importing !== "object"
+          || !Array.isArray(restored.importing.warnings)
+          || typeof restored.importing.legacy !== "boolean"
+        )
+      ) {
+        throw new Error("corrupt_draft");
+      }
+      const parsedDraft = parse(restored.draft);
+      if (
+        !parsedDraft
+        || typeof parsedDraft !== "object"
+        || typeof parsedDraft.id !== "string"
+        || typeof parsedDraft.name !== "string"
+        || !Array.isArray(parsedDraft.rules)
+      ) {
+        throw new Error("corrupt_draft");
+      }
+      this.draft = parsedDraft;
+      this.creating = restored.creating === true;
       this.conflict = restored.conflict === true;
       this.importing = restored.importing;
       if (restored.expected !== state.json) {
