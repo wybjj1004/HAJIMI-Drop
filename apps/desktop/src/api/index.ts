@@ -1,6 +1,8 @@
 import { invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
 
+export { pickFolder, pickImageFile, startupApi, type StartupSettings } from "./dialogs.ts";
+
 export type LocalizedMessage = { key: string; params: Record<string, unknown> };
 export type DropPreviewStep = {
   rule_id: string;

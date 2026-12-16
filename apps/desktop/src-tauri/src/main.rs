@@ -9,6 +9,8 @@ mod i18n;
 mod lifecycle;
 pub mod paths;
 #[cfg(windows)]
+mod startup;
+#[cfg(windows)]
 mod tray;
 
 use paths::DataPaths;
@@ -45,7 +47,12 @@ fn register<R: tauri::Runtime>(builder: tauri::Builder<R>, paths: DataPaths) -> 
         lifecycle::get_recent_drop_execution_results,
         lifecycle::approve_drop_preview,
         lifecycle::reject_drop_preview,
-        lifecycle::set_window_theme
+        lifecycle::set_window_theme,
+        startup::get_startup_settings,
+        startup::set_autostart,
+        startup::set_start_hidden,
+        startup::pick_folder,
+        startup::pick_image_file
     ]);
     #[cfg(not(windows))]
     let builder = builder.invoke_handler(tauri::generate_handler![

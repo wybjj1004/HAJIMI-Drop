@@ -2,25 +2,29 @@ import { loadWatches, renderWatches } from "./views/WatchesView";
 import { loadHistory, renderHistory } from "./views/HistoryView";
 import builtin from "../../../locales/zh-CN.json";
 import { listLocales, loadLocale, type Locale, type LocaleMeta, translator } from "./i18n";
+import { startupApi } from "./api/dialogs";
 import { operations } from "./api/operations";
 import { loadFloatingTarget, renderFloatingTarget } from "./views/FloatingTarget";
 import { loadPendingDropPreviews, renderDropPreviews } from "./views/DropPreview";
 import { loadRules, renderRules } from "./views/RulesView";
+import { nextRadioIndex, syncRadioCards, syncTooltip } from "./views/preferencesHelpers";
 import {
   applyThemeToDocument,
   loadTheme,
   normalizeTheme,
   setTheme,
   syncWindowTheme,
-  THEME_MODES,
   type ThemeMode,
 } from "./theme";
 
 const language = document.querySelector<HTMLSelectElement>("#language")!;
 const refresh = document.querySelector<HTMLButtonElement>("#refresh-locales")!;
-const themeSelect = document.querySelector<HTMLSelectElement>("#theme-mode")!;
+const themeCardsGroup = document.querySelector<HTMLElement>("#theme-cards")!;
+const themeCards = [...themeCardsGroup.querySelectorAll<HTMLButtonElement>("button[data-theme-card]")];
 const themeGroup = document.querySelector<HTMLElement>("#sidebar-theme")!;
 const themeButtons = [...themeGroup.querySelectorAll<HTMLButtonElement>("button[data-theme-option]")];
+const autostartToggle = document.querySelector<HTMLInputElement>("#autostart-toggle")!;
+const startHiddenToggle = document.querySelector<HTMLInputElement>("#start-hidden-toggle")!;
 const nav = document.querySelector<HTMLElement>("#main-nav")!;
 const tabs = [...document.querySelectorAll<HTMLButtonElement>(".sections button")];
 const pageTitle = document.querySelector<HTMLElement>("#page-title")!;
@@ -35,8 +39,36 @@ let themeMode: ThemeMode = applyThemeToDocument(loadTheme());
 
 void syncWindowTheme(themeMode);
 
+function setTooltip(id: string, infoLabel: string, hintText: string) {
+  const popover = document.getElementById(id);
+  const trigger = document.querySelector<HTMLButtonElement>(`button[data-tip-for="${id}"]`);
+  if (!popover || !trigger) return;
+  syncTooltip(
+    {
+      setText: (text) => {
+        popover.textContent = text;
+      },
+      setTriggerLabel: (label, tooltip) => {
+        trigger.setAttribute("aria-label", label);
+        trigger.title = tooltip;
+      },
+    },
+    infoLabel,
+    hintText,
+  );
+}
+
 function syncThemeControls(mode: ThemeMode) {
-  themeSelect.value = mode;
+  syncRadioCards(
+    themeCards.map((card) => ({
+      value: normalizeTheme(card.dataset.themeCard),
+      setChecked: (checked) => card.setAttribute("aria-checked", String(checked)),
+      setTabIndex: (value) => {
+        card.tabIndex = value;
+      },
+    })),
+    mode,
+  );
   for (const button of themeButtons) {
     button.setAttribute("aria-pressed", String(button.dataset.themeOption === mode));
   }
@@ -45,6 +77,26 @@ function syncThemeControls(mode: ThemeMode) {
 async function selectTheme(next: unknown) {
   themeMode = await setTheme(next);
   syncThemeControls(themeMode);
+}
+
+function showGeneralError(error: unknown, fallbackKey: string) {
+  const locale = renderedLocale ?? current;
+  if (!locale) return;
+  const key = typeof error === "string" && error.length > 0 ? error : fallbackKey;
+  status.textContent = translator(locale)(key);
+}
+
+async function loadStartupSettings() {
+  try {
+    const settings = await startupApi.get();
+    autostartToggle.checked = settings.autostart;
+    startHiddenToggle.checked = settings.start_hidden;
+  } catch (error) {
+    showGeneralError(error, "settings.autostart_read_failed");
+  } finally {
+    autostartToggle.disabled = false;
+    startHiddenToggle.disabled = false;
+  }
 }
 
 function updatePageTitle(locale?: Locale) {
@@ -97,10 +149,48 @@ for (const tab of tabs) {
   tab.onclick = () => show(tab.getAttribute("aria-controls")!);
 }
 
-themeSelect.addEventListener("change", () => void selectTheme(themeSelect.value));
+for (const [index, card] of themeCards.entries()) {
+  card.addEventListener("click", () => void selectTheme(normalizeTheme(card.dataset.themeCard)));
+  card.addEventListener("keydown", (event) => {
+    const next = nextRadioIndex(index, themeCards.length, event.key);
+    if (next === null) return;
+    event.preventDefault();
+    const target = themeCards[next];
+    void selectTheme(normalizeTheme(target.dataset.themeCard));
+    target.focus();
+  });
+}
 for (const button of themeButtons) {
   button.addEventListener("click", () => void selectTheme(normalizeTheme(button.dataset.themeOption)));
 }
+
+autostartToggle.addEventListener("change", async () => {
+  const next = autostartToggle.checked;
+  autostartToggle.disabled = true;
+  status.textContent = "";
+  try {
+    autostartToggle.checked = await startupApi.setAutostart(next);
+  } catch (error) {
+    autostartToggle.checked = !next;
+    showGeneralError(error, "settings.autostart_save_failed");
+  } finally {
+    autostartToggle.disabled = false;
+  }
+});
+
+startHiddenToggle.addEventListener("change", async () => {
+  const next = startHiddenToggle.checked;
+  startHiddenToggle.disabled = true;
+  status.textContent = "";
+  try {
+    startHiddenToggle.checked = await startupApi.setStartHidden(next);
+  } catch (error) {
+    startHiddenToggle.checked = !next;
+    showGeneralError(error, "settings.startup_save_failed");
+  } finally {
+    startHiddenToggle.disabled = false;
+  }
+});
 
 // External files and URLs must never navigate the settings WebView away.
 function preventDropNavigation(event: DragEvent) {
@@ -124,13 +214,17 @@ function render(locale: Locale, choices: LocaleMeta[]) {
   updatePageTitle(locale);
   renderReviewBadge(locale);
 
+  const infoLabel = t("settings.info_tip");
   document.querySelector("#general-heading")!.textContent = t("settings.general_title");
-  document.querySelector("label[for=theme-mode]")!.textContent = t("settings.theme");
-  document.querySelector("#theme-hint")!.textContent = t("settings.theme_hint");
+  document.querySelector("#theme-label")!.textContent = t("settings.theme");
+  setTooltip("theme-hint", infoLabel, t("settings.theme_hint"));
   themeGroup.setAttribute("aria-label", t("settings.theme"));
-  themeSelect.replaceChildren(
-    ...THEME_MODES.map((mode) => new Option(t(`settings.theme_${mode}`), mode)),
-  );
+  for (const card of themeCards) {
+    const mode = normalizeTheme(card.dataset.themeCard);
+    const label = t(`settings.theme_${mode}`);
+    card.querySelector(".preview-option-label")!.textContent = label;
+    card.setAttribute("aria-label", label);
+  }
   for (const button of themeButtons) {
     const mode = normalizeTheme(button.dataset.themeOption);
     const label = t(`settings.theme_${mode}`);
@@ -139,6 +233,11 @@ function render(locale: Locale, choices: LocaleMeta[]) {
     button.setAttribute("aria-label", label);
   }
   syncThemeControls(themeMode);
+
+  document.querySelector("label[for=autostart-toggle]")!.textContent = t("settings.autostart");
+  setTooltip("autostart-hint", infoLabel, t("settings.autostart_hint"));
+  document.querySelector("label[for=start-hidden-toggle]")!.textContent = t("settings.start_hidden");
+  setTooltip("start-hidden-hint", infoLabel, t("settings.start_hidden_hint"));
 
   renderWatches(
     locale,
@@ -150,7 +249,7 @@ function render(locale: Locale, choices: LocaleMeta[]) {
   );
   renderHistory(locale);
   document.querySelector("label[for=language]")!.textContent = t("settings.language");
-  document.querySelector("#hint")!.textContent = t("settings.hint");
+  setTooltip("hint", infoLabel, t("settings.hint"));
   refresh.textContent = t("settings.refresh");
   language.replaceChildren(
     ...choices.map(({ code, native_name }) => {
@@ -202,6 +301,7 @@ async function update(code?: string) {
 language.addEventListener("change", () => void update(language.value));
 refresh.addEventListener("click", () => void update());
 void update();
+void loadStartupSettings();
 void loadFloatingTarget();
 void loadPendingDropPreviews();
 void loadRules();

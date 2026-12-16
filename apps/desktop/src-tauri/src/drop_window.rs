@@ -437,8 +437,11 @@ pub fn install(app: &AppHandle) -> io::Result<()> {
                 "floating window shape or opacity unavailable",
             ));
         }
-        ShowWindow(hwnd, SW_SHOWNOACTIVATE);
-        UpdateWindow(hwnd);
+        if crate::startup::initial_floating_visible(&paths.root.join(crate::startup::STARTUP_FILE))
+        {
+            ShowWindow(hwnd, SW_SHOWNOACTIVATE);
+            UpdateWindow(hwnd);
+        }
         Ok(())
     }
 }

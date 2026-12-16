@@ -11,6 +11,8 @@ pub mod mock;
 #[cfg(windows)]
 pub mod windows;
 #[cfg(windows)]
+pub mod windows_dialogs;
+#[cfg(windows)]
 pub mod windows_fs;
 
 /// Stable operation codes for localized diagnostics and fault injection.
@@ -23,6 +25,7 @@ pub enum PlatformOperation {
     AutostartRead,
     AutostartWrite,
     LockProbe,
+    FileDialog,
 }
 
 impl PlatformOperation {
@@ -35,6 +38,7 @@ impl PlatformOperation {
             Self::AutostartRead => "autostart_read",
             Self::AutostartWrite => "autostart_write",
             Self::LockProbe => "lock_probe",
+            Self::FileDialog => "file_dialog",
         }
     }
 }
