@@ -12,7 +12,7 @@
 | **Stage 2** | `hajimi-platform` + `hajimi-core` 下半：Windows 适配、原子提交、纯 Rust 归档、SQLite 账本、执行器与条件撤销 | `stage/s2-platform-executor` | 7 (`S2-01`~`S2-07`) | [stage-02-platform-executor.md](stage-02-platform-executor.md) | `complete` (`stage-02-done`) |
 | **Stage 3** | 目录监控引擎（防误路由/去抖/补扫/待审队列）、`hajimi-ipc`、`hajimi-cli` | `stage/s3-watcher-ipc-cli` | 5 (`S3-01`~`S3-05`) | [stage-03-watcher-ipc-cli.md](stage-03-watcher-ipc-cli.md) | `complete` (`stage-03-done`) |
 | **Stage 4** | `apps/desktop` Tauri v2 壳、可插拔多语言（`zh-CN`/`en-US`）、Fluent UI & 悬浮框视觉精修、预览/规则/监控/历史撤销与 M1 验收（`v0.1.0-m1`） | `stage/s4-desktop-mvp` | 10 (`S4-01`~`S4-10`) | [stage-04-desktop-mvp.md](stage-04-desktop-mvp.md) | `complete` (`stage-04-done`, `v0.1.0-m1`) |
-| **Stage 4.5** | 经典 DropIt 高频手势 & 4 字段极速规则 × PecoFence 预览卡片/实时预览/视觉减噪 + 原生目录选择/开机自启/SendTo | `stage/s4.5-ux-polish` | 4 (`S4.5-01`~`S4.5-04`) | [stage-04.5-ux-polish.md](stage-04.5-ux-polish.md) | `planned` |
+| **Stage 4.5** | 经典 DropIt 高频手势 & 4 字段极速规则 × PecoFence 预览卡片/实时预览/视觉减噪 + 原生目录选择/开机自启/SendTo + 全仓审计 9 P0 / 14 P1 清零 | `stage/s4.5-ux-polish` | 4 + 6 (`S4.5-01`~`S4.5-04`, `S4.5-R1`~`S4.5-R6`) | [stage-04.5-ux-polish.md](stage-04.5-ux-polish.md) / [stage-04.5-audit-remediation.md](stage-04.5-audit-remediation.md) | `complete` (`stage-04.5-done`) |
 | **Stage 5 (M2)** | 12 个本地特色动作（AEAD 加解密、二进制 Split/Join、快捷方式/剪贴板/属性/打印/外部打开、列表/播放列表/图库）+ PDF/Office/ID3 + 签名更新 | `stage/s5-local-actions` | Stage 4.5 验收后细化 | 待创建 | `planned` |
 | **Stage 6 (M3)** | FTP/SFTP 上传（主机密钥校验 + 系统凭据库）+ SMTP/TLS 邮件 + 压测回归 + 1.0 发行打包 | `stage/s6-network-release` | Stage 5 验收后细化 | 待创建 | `planned` |
 | **Stage 7 (Post-1.0)** | 规则云/P2P 同步、AI 对接（必须走 ExecutionPlan 审批）、精确去重/入门包/暂存篮、macOS/Linux 正式适配 | `stage/s7-extensions` | 1.0 稳定后按需拆分 | 待创建 | `planned` |
