@@ -305,7 +305,6 @@ pub fn load_settings(path: &Path) -> io::Result<FloatingSettings> {
     }
 }
 
-#[cfg(any(test, feature = "lifecycle-probe"))]
 pub fn save_settings(path: &Path, settings: &FloatingSettings) -> io::Result<()> {
     let _guard = SETTINGS_LOCK
         .lock()
@@ -484,7 +483,7 @@ pub fn sync_active_profile<R: tauri::Runtime>(app: &tauri::AppHandle<R>) {
 }
 
 /// Restore the floating target from persisted `floating.json` (e.g. if Settings closes unsaved).
-pub fn reload_saved_settings(app: &AppHandle) {
+pub fn reload_saved_settings<R: tauri::Runtime>(app: &tauri::AppHandle<R>) {
     let settings_file = app.state::<DataPaths>().root.join("floating.json");
     let Ok(saved) = load_settings(&settings_file) else {
         return;

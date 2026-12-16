@@ -16,6 +16,8 @@ pub mod windows_dialogs;
 pub mod windows_fs;
 #[cfg(windows)]
 pub mod windows_image;
+#[cfg(windows)]
+pub mod windows_sendto;
 
 /// Stable operation codes for localized diagnostics and fault injection.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
@@ -29,6 +31,8 @@ pub enum PlatformOperation {
     LockProbe,
     FileDialog,
     ImageDecode,
+    SendToRead,
+    SendToWrite,
 }
 
 impl PlatformOperation {
@@ -43,6 +47,8 @@ impl PlatformOperation {
             Self::LockProbe => "lock_probe",
             Self::FileDialog => "file_dialog",
             Self::ImageDecode => "image_decode",
+            Self::SendToRead => "sendto_read",
+            Self::SendToWrite => "sendto_write",
         }
     }
 }
@@ -120,6 +126,14 @@ pub trait AutostartProvider: Send + Sync {
     fn autostart_enabled(&self) -> Result<bool, PlatformError>;
     /// Idempotently enable or disable autostart without requiring administrator rights.
     fn set_autostart_enabled(&mut self, enabled: bool) -> Result<(), PlatformError>;
+}
+
+/// Current-user Windows Explorer SendTo shortcut integration.
+pub trait SendToProvider: Send + Sync {
+    fn sendto_enabled(&self) -> Result<bool, PlatformError>;
+    /// Idempotently create or remove the application's owned SendTo shortcut.
+    /// Must refuse to overwrite or delete foreign shortcuts with the same filename.
+    fn set_sendto_enabled(&mut self, enabled: bool) -> Result<(), PlatformError>;
 }
 
 pub trait FileLockProbe: Send + Sync {

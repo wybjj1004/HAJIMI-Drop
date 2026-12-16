@@ -613,6 +613,99 @@
                 </div>
               </form>
             </section>
+
+            <section class="settings-group" aria-labelledby="integration-heading">
+              <h3 id="integration-heading" class="group-heading"></h3>
+
+              <div class="settings-card">
+                <span class="card-icon icon" data-glyph="sendto" aria-hidden="true"></span>
+                <div class="card-body">
+                  <div class="card-title-row">
+                    <label class="card-title" for="sendto-toggle"></label>
+                    <span class="info-tip-wrap">
+                      <button
+                        type="button"
+                        class="info-tip"
+                        data-tip-for="sendto-hint"
+                        aria-describedby="sendto-hint"
+                      >
+                        <span class="icon" data-glyph="info" aria-hidden="true"></span>
+                      </button>
+                      <span id="sendto-hint" class="info-tip-popover" role="tooltip"></span>
+                    </span>
+                  </div>
+                </div>
+                <div class="card-control">
+                  <label class="switch">
+                    <input
+                      id="sendto-toggle"
+                      type="checkbox"
+                      aria-describedby="sendto-hint"
+                      disabled
+                    />
+                    <span class="switch-track" aria-hidden="true"></span>
+                  </label>
+                </div>
+              </div>
+
+              <div class="settings-card">
+                <span class="card-icon icon" data-glyph="cleanup" aria-hidden="true"></span>
+                <div class="card-body">
+                  <div class="card-title-row">
+                    <label class="card-title" for="sendto-cleanup-toggle"></label>
+                    <span class="info-tip-wrap">
+                      <button
+                        type="button"
+                        class="info-tip"
+                        data-tip-for="sendto-cleanup-hint"
+                        aria-describedby="sendto-cleanup-hint"
+                      >
+                        <span class="icon" data-glyph="info" aria-hidden="true"></span>
+                      </button>
+                      <span id="sendto-cleanup-hint" class="info-tip-popover" role="tooltip"></span>
+                    </span>
+                  </div>
+                  <p id="sendto-portable-note" class="portable-note" hidden></p>
+                </div>
+                <div class="card-control">
+                  <label class="switch">
+                    <input
+                      id="sendto-cleanup-toggle"
+                      type="checkbox"
+                      aria-describedby="sendto-cleanup-hint"
+                      disabled
+                    />
+                    <span class="switch-track" aria-hidden="true"></span>
+                  </label>
+                </div>
+              </div>
+
+              <div class="settings-card">
+                <span class="card-icon icon" data-glyph="backup" aria-hidden="true"></span>
+                <div class="card-body">
+                  <div class="card-title-row">
+                    <span id="backup-title" class="card-title"></span>
+                    <span class="info-tip-wrap">
+                      <button
+                        type="button"
+                        class="info-tip"
+                        data-tip-for="backup-hint"
+                        aria-describedby="backup-hint"
+                      >
+                        <span class="icon" data-glyph="info" aria-hidden="true"></span>
+                      </button>
+                      <span id="backup-hint" class="info-tip-popover" role="tooltip"></span>
+                    </span>
+                  </div>
+                </div>
+                <div class="card-control controls">
+                  <button type="button" id="backup-export-btn" class="primary"></button>
+                  <button type="button" id="backup-import-btn" class="secondary"></button>
+                </div>
+              </div>
+
+              <p id="integration-status" class="section-status" role="status"></p>
+            </section>
           </div>
         </div>
       </main>

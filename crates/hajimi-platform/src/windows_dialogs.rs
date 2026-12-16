@@ -20,9 +20,10 @@ use windows::{
             COINIT_APARTMENTTHREADED,
         },
         UI::Shell::{
-            Common::COMDLG_FILTERSPEC, FileOpenDialog, IFileOpenDialog, IShellItem,
-            SHCreateItemFromParsingName, FOS_FILEMUSTEXIST, FOS_FORCEFILESYSTEM, FOS_NOCHANGEDIR,
-            FOS_PATHMUSTEXIST, FOS_PICKFOLDERS, SIGDN_FILESYSPATH,
+            Common::COMDLG_FILTERSPEC, FileOpenDialog, FileSaveDialog, IFileOpenDialog,
+            IFileSaveDialog, IShellItem, SHCreateItemFromParsingName, FOS_FILEMUSTEXIST,
+            FOS_FORCEFILESYSTEM, FOS_NOCHANGEDIR, FOS_OVERWRITEPROMPT, FOS_PATHMUSTEXIST,
+            FOS_PICKFOLDERS, SIGDN_FILESYSPATH,
         },
     },
 };
@@ -49,6 +50,15 @@ struct DialogRequest {
     title: Option<String>,
     filters: Vec<DialogFilter>,
     pick_folders: bool,
+}
+
+struct SaveDialogRequest {
+    owner_hwnd: Option<isize>,
+    initial_dir: Option<PathBuf>,
+    title: Option<String>,
+    default_file_name: Option<String>,
+    default_extension: Option<String>,
+    filters: Vec<DialogFilter>,
 }
 
 /// Show a native Windows folder picker (`IFileOpenDialog` + `FOS_PICKFOLDERS`).
@@ -84,6 +94,49 @@ pub fn pick_file(
         filters: filters.to_vec(),
         pick_folders: false,
     })
+}
+
+/// Show a native Windows save-file dialog (`IFileSaveDialog`) with optional default name/extension.
+/// Returns `Ok(None)` when the user cancels the dialog.
+pub fn pick_save_file(
+    owner_hwnd: Option<isize>,
+    initial_dir: Option<&Path>,
+    title: Option<&str>,
+    default_file_name: Option<&str>,
+    default_extension: Option<&str>,
+    filters: &[DialogFilter],
+) -> Result<Option<PathBuf>, PlatformError> {
+    encode_filter_specs(filters)?;
+    let default_file_name = validate_optional_text(default_file_name)?;
+    let default_extension = validate_optional_text(default_extension)?;
+    let request = SaveDialogRequest {
+        owner_hwnd,
+        initial_dir: resolve_initial_dir(initial_dir),
+        title: validate_optional_text(title)?,
+        default_file_name,
+        default_extension,
+        filters: filters.to_vec(),
+    };
+    std::thread::Builder::new()
+        .name("save-dialog".into())
+        .spawn(move || show_save_dialog_sta(request))
+        .map_err(|_| PlatformError::new(Op::FileDialog, Kind::Unavailable))?
+        .join()
+        .map_err(|_| PlatformError::new(Op::FileDialog, Kind::Unavailable))?
+}
+
+pub(crate) fn validate_optional_text(value: Option<&str>) -> Result<Option<String>, PlatformError> {
+    let Some(raw) = value else {
+        return Ok(None);
+    };
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        return Ok(None);
+    }
+    if trimmed.contains('\0') {
+        return Err(PlatformError::new(Op::FileDialog, Kind::InvalidInput));
+    }
+    Ok(Some(trimmed.to_owned()))
 }
 
 fn run_dialog(request: DialogRequest) -> Result<Option<PathBuf>, PlatformError> {
@@ -168,6 +221,85 @@ fn show_dialog_sta(request: DialogRequest) -> Result<Option<PathBuf>, PlatformEr
             dialog.SetFileTypeIndex(1).map_err(win_error)?;
         }
 
+        if let Some(dir) = &initial_wide {
+            if let Ok(folder) =
+                SHCreateItemFromParsingName::<_, _, IShellItem>(PCWSTR(dir.as_ptr()), None)
+            {
+                let _ = dialog.SetFolder(&folder);
+            }
+        }
+
+        let owner = request
+            .owner_hwnd
+            .filter(|&hwnd| hwnd != 0)
+            .map(|hwnd| HWND(hwnd as *mut _))
+            .unwrap_or_default();
+
+        match dialog.Show(owner) {
+            Ok(()) => {}
+            Err(err) if is_cancelled_hresult(err.code()) => return Ok(None),
+            Err(err) => return Err(win_error(err)),
+        }
+
+        let item = dialog.GetResult().map_err(win_error)?;
+        let display_name = CoTaskMemStr(item.GetDisplayName(SIGDN_FILESYSPATH).map_err(win_error)?);
+        let wide = display_name.0.as_wide();
+        Ok(Some(PathBuf::from(OsString::from_wide(wide))))
+    }
+}
+
+fn show_save_dialog_sta(request: SaveDialogRequest) -> Result<Option<PathBuf>, PlatformError> {
+    let _apartment = Apartment::init()?;
+    let encoded_filters = encode_filter_specs(&request.filters)?;
+    let title_wide = match request.title.as_deref() {
+        Some(title) => Some(wide_non_empty(OsStr::new(title))?),
+        None => None,
+    };
+    let default_name_wide = match request.default_file_name.as_deref() {
+        Some(name) => Some(wide_non_empty(OsStr::new(name))?),
+        None => None,
+    };
+    let default_ext_wide = match request.default_extension.as_deref() {
+        Some(ext) => Some(wide_non_empty(OsStr::new(ext.trim_start_matches('.')))?),
+        None => None,
+    };
+    let initial_wide = request
+        .initial_dir
+        .as_deref()
+        .and_then(|dir| wide_non_empty(dir.as_os_str()).ok());
+
+    // SAFETY: STA COM is active; all COM interfaces are dropped before `_apartment`.
+    unsafe {
+        let dialog: IFileSaveDialog =
+            CoCreateInstance(&FileSaveDialog, None, CLSCTX_INPROC_SERVER).map_err(win_error)?;
+        let mut options = dialog.GetOptions().map_err(win_error)?;
+        options |= FOS_FORCEFILESYSTEM | FOS_PATHMUSTEXIST | FOS_NOCHANGEDIR | FOS_OVERWRITEPROMPT;
+        dialog.SetOptions(options).map_err(win_error)?;
+
+        if let Some(title) = &title_wide {
+            dialog.SetTitle(PCWSTR(title.as_ptr())).map_err(win_error)?;
+        }
+        if !encoded_filters.is_empty() {
+            let specs: Vec<COMDLG_FILTERSPEC> = encoded_filters
+                .iter()
+                .map(|(name, spec)| COMDLG_FILTERSPEC {
+                    pszName: PCWSTR(name.as_ptr()),
+                    pszSpec: PCWSTR(spec.as_ptr()),
+                })
+                .collect();
+            dialog.SetFileTypes(&specs).map_err(win_error)?;
+            dialog.SetFileTypeIndex(1).map_err(win_error)?;
+        }
+        if let Some(ext) = &default_ext_wide {
+            dialog
+                .SetDefaultExtension(PCWSTR(ext.as_ptr()))
+                .map_err(win_error)?;
+        }
+        if let Some(name) = &default_name_wide {
+            dialog
+                .SetFileName(PCWSTR(name.as_ptr()))
+                .map_err(win_error)?;
+        }
         if let Some(dir) = &initial_wide {
             if let Ok(folder) =
                 SHCreateItemFromParsingName::<_, _, IShellItem>(PCWSTR(dir.as_ptr()), None)
@@ -330,5 +462,19 @@ mod tests {
         assert!(!is_cancelled_hresult(HRESULT::from_win32(
             ERROR_ACCESS_DENIED.0
         )));
+    }
+
+    #[test]
+    fn save_dialog_optional_text_trims_and_rejects_interior_nul() {
+        assert_eq!(validate_optional_text(None), Ok(None));
+        assert_eq!(validate_optional_text(Some("   ")), Ok(None));
+        assert_eq!(
+            validate_optional_text(Some("  hajimi-drop-backup.json  ")),
+            Ok(Some("hajimi-drop-backup.json".to_owned()))
+        );
+        assert_eq!(
+            validate_optional_text(Some("bad\0name.json")),
+            Err(PlatformError::new(Op::FileDialog, Kind::InvalidInput))
+        );
     }
 }

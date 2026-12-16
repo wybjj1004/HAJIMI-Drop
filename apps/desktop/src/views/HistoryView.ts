@@ -1,13 +1,14 @@
 import { translator, type Locale } from "../i18n";
 import { historyFilter, operations as api, type Row, undoHint, type UndoOutcome } from "../api/operations";
 import { badge, banner, button, field, group, icon, message, node, pathFlow } from "./panel";
-import { statusTone } from "./viewFormat";
+import { statusTone, undoStatusCapsule } from "./viewFormat";
 
 const root = document.querySelector<HTMLElement>("#history")!;
 let locale: Locale;
 let rows: Row[] = [];
 let run: number | null = null;
 const fields = ["", "", "", ""];
+let dateRangeOpen = false;
 let offset = 0;
 let confirmed: { run: number; id: number | null; anchor: number } | undefined;
 let report: UndoOutcome | undefined;
@@ -43,34 +44,73 @@ function draw() {
   const form = node("fieldset");
   form.disabled = busy;
 
-  // Compact Fluent Filter Card
+  // Sleek Single-Row Compact Filter Toolbar
   const filterCard = node("section", "", "fluent-card filter-card");
-  const filters = node("div", "", "rule-grid");
-  ["filename", "rule", "from", "to"].forEach((key, i) => {
+  const filterBar = node("div", "", "history-filter-bar");
+
+  const makeSearchInput = (key: "filename" | "rule", index: number) => {
     const input = node("input");
-    input.type = i < 2 ? "search" : "datetime-local";
-    input.value = fields[i];
+    input.type = "search";
+    input.className = "history-filter-input";
+    input.placeholder = t(`journal.${key}`);
+    input.setAttribute("aria-label", t(`journal.${key}`));
+    input.value = fields[index];
     input.oninput = () => {
-      fields[i] = input.value;
+      fields[index] = input.value;
     };
     input.onkeydown = (e) => {
       if (e.key === "Enter") void query();
     };
-    filters.append(field(t(`journal.${key}`), input));
-  });
+    return input;
+  };
+
+  const hasDateFilter = Boolean(fields[2] || fields[3]);
+  const showDates = dateRangeOpen || hasDateFilter;
+  const dateToggle = button(t("journal.date_range"), () => {
+    dateRangeOpen = !showDates;
+    draw();
+  }, false, hasDateFilter ? "history-date-toggle active" : "history-date-toggle");
+  dateToggle.prepend(icon("calendar"));
+  dateToggle.setAttribute("aria-expanded", String(showDates));
 
   const searchBtn = button(t("journal.search"), () => void query(), true);
   searchBtn.prepend(icon("filter"));
   const clearBtn = button(t("journal.clear"), () => {
     fields.fill("");
     run = null;
+    dateRangeOpen = false;
     void query();
   });
-  const filterActions = group(searchBtn, clearBtn);
+
+  filterBar.append(
+    makeSearchInput("filename", 0),
+    makeSearchInput("rule", 1),
+    dateToggle,
+    searchBtn,
+    clearBtn,
+  );
   if (run !== null) {
-    filterActions.append(badge(t("journal.run", { run }), "accent", "mono-badge"));
+    filterBar.append(badge(t("journal.run", { run }), "accent", "mono-badge"));
   }
-  filterCard.append(filters, filterActions);
+  filterCard.append(filterBar);
+
+  if (showDates) {
+    const dateRow = node("div", "", "history-date-row");
+    (["from", "to"] as const).forEach((key, idx) => {
+      const fieldIndex = idx + 2;
+      const input = node("input");
+      input.type = "datetime-local";
+      input.value = fields[fieldIndex];
+      input.oninput = () => {
+        fields[fieldIndex] = input.value;
+      };
+      input.onkeydown = (e) => {
+        if (e.key === "Enter") void query();
+      };
+      dateRow.append(field(t(`journal.${key}`), input));
+    });
+    filterCard.append(dateRow);
+  }
   form.append(filterCard);
 
   // Live Status & Undo Report Area
@@ -125,10 +165,12 @@ function draw() {
       badge(`#${row.id}`, "neutral", "mono-badge"),
       node("span", new Date(row.time).toLocaleString(), "meta-time"),
     );
+    const capsule = undoStatusCapsule(row);
     const headRight = node("div", "", "history-head-badges");
     headRight.append(
       badge(t(`journal.${row.phase}`), row.phase === "undo" ? "accent" : "neutral"),
       badge(t(`status.${row.status}`), statusTone(row.status)),
+      badge(t(capsule.key), capsule.tone, "undo-capsule"),
     );
     head.append(headLeft, headRight);
 

@@ -27,6 +27,10 @@ fn read_profile(path: &Path) -> io::Result<Option<Profile>> {
     Ok(Some(profile))
 }
 
+pub(crate) fn validate_profile_identity(profile: &Profile) -> Result<(), &'static str> {
+    validate_identity(profile)
+}
+
 fn validate_identity(profile: &Profile) -> Result<(), &'static str> {
     let mut ids = HashSet::new();
     let valid = |s: &str| !s.trim().is_empty() && !s.contains('\0');
@@ -195,6 +199,48 @@ fn publish(path: &Path, text: &str, replace: bool) -> io::Result<()> {
     result
 }
 
+#[allow(unsafe_code)]
+fn publish_atomic_overwrite(path: &Path, text: &str) -> io::Result<()> {
+    use std::os::windows::ffi::OsStrExt;
+    use windows_sys::Win32::Storage::FileSystem::{
+        MoveFileExW, MOVEFILE_REPLACE_EXISTING, MOVEFILE_WRITE_THROUGH,
+    };
+
+    if entry(path)?.is_some_and(|meta| !meta.is_file()) {
+        return Err(invalid());
+    }
+    let tmp = path.with_extension(format!(
+        "{}.{}.restore.tmp",
+        std::process::id(),
+        NEXT_PREVIEW.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
+    ));
+    let mut file = fs::File::create_new(&tmp)?;
+    let written = file
+        .write_all(text.as_bytes())
+        .and_then(|_| file.sync_all());
+    drop(file);
+    if let Err(err) = written {
+        let _ = fs::remove_file(&tmp);
+        return Err(err);
+    }
+    let tmp_wide: Vec<_> = tmp.as_os_str().encode_wide().chain([0]).collect();
+    let path_wide: Vec<_> = path.as_os_str().encode_wide().chain([0]).collect();
+    // SAFETY: both NUL-terminated UTF-16 paths remain alive through MoveFileExW.
+    if unsafe {
+        MoveFileExW(
+            tmp_wide.as_ptr(),
+            path_wide.as_ptr(),
+            MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH,
+        )
+    } == 0
+    {
+        let err = io::Error::last_os_error();
+        let _ = fs::remove_file(&tmp);
+        return Err(err);
+    }
+    Ok(())
+}
+
 impl Host {
     // Read the actual disk version on startup and after a stale editor write.
     // A changed set of IDs needs the watch-binding checks of the full reload.
@@ -219,6 +265,169 @@ impl Host {
             }
         }
         self.profile_state()
+    }
+
+    pub fn all_profiles_snapshot(&self) -> (Vec<Profile>, Option<String>) {
+        let catalog = &self.config.catalog;
+        let mut profiles: Vec<Profile> = catalog.profiles.values().cloned().collect();
+        profiles.sort_by(|a, b| a.id.cmp(&b.id));
+        (profiles, catalog.selected().map(str::to_owned))
+    }
+
+    /// Atomically replace the on-disk profile catalog and watches from a validated backup bundle.
+    /// Rejects invalid profiles before mutating anything; safely skips watches whose local folders
+    /// are missing, protected, duplicated, or non-directory on this machine.
+    pub fn replace_catalog_and_watches(
+        &mut self,
+        profiles: Vec<Profile>,
+        selected_profile_id: Option<String>,
+        watches: Vec<WatchFolder>,
+    ) -> std::result::Result<(usize, usize, usize), &'static str> {
+        if profiles.len() > 1024 {
+            return Err("backup.invalid_profile");
+        }
+        let mut seen_profiles = HashSet::with_capacity(profiles.len());
+        let mut serialized_profiles = Vec::with_capacity(profiles.len());
+        for profile in &profiles {
+            validate_identity(profile).map_err(|_| "backup.invalid_profile")?;
+            Planner::validate_profile(profile).map_err(|_| "backup.invalid_profile")?;
+            if !seen_profiles.insert(profile.id.as_str()) {
+                return Err("backup.invalid_profile");
+            }
+            let text = profile.to_json().map_err(|_| "backup.invalid_profile")?;
+            serialized_profiles.push(text);
+        }
+
+        // Filter watches safely: missing, protected, reparse, or unbound folders are skipped.
+        let fs_platform = WindowsFs::new();
+        let mut valid_watches = Vec::new();
+        let mut watch_ids = HashSet::new();
+        let mut watch_roots = HashSet::new();
+        let mut skipped = 0usize;
+        for folder in watches {
+            let ok = !folder.id.trim().is_empty()
+                && seen_profiles.contains(folder.profile_id.as_str())
+                && folder.path.is_absolute()
+                && folder.path.to_str().is_some()
+                && !self.config.scheduler.is_protected(&folder.path)
+                && fs_platform
+                    .inspect(&folder.path)
+                    .is_ok_and(|node| node.kind == NodeKind::Directory)
+                && watch_ids.insert(folder.id.clone())
+                && watch_roots.insert(normalize_components(&folder.path));
+            if ok {
+                valid_watches.push(folder);
+            } else {
+                skipped += 1;
+            }
+        }
+
+        let watches_json = serde_json::to_string_pretty(&Watches {
+            schema_version: 1,
+            folders: valid_watches.clone(),
+        })
+        .map_err(|_| "backup.restore_failed")?;
+        if watches_json.len() > 1_048_576 {
+            return Err("backup.restore_failed");
+        }
+
+        let old_slot_files: Vec<PathBuf> = self
+            .config
+            .catalog
+            .files
+            .values()
+            .filter(|p| **p != self.paths.profile)
+            .cloned()
+            .collect();
+        let index_path = self.paths.root.join("profiles.json");
+        let watches_path = self.paths.root.join("watches.json");
+
+        if profiles.is_empty() {
+            for file in std::iter::once(&index_path)
+                .chain(std::iter::once(&self.paths.profile))
+                .chain(old_slot_files.iter())
+            {
+                if entry(file)
+                    .map_err(|_| "backup.restore_failed")?
+                    .is_some_and(|m| m.is_file())
+                {
+                    let _ = fs::remove_file(file);
+                }
+            }
+        } else {
+            let selected = selected_profile_id
+                .filter(|id| seen_profiles.contains(id.as_str()))
+                .unwrap_or_else(|| profiles[0].id.clone());
+
+            // Allocate fresh slots for profiles[1..] so writing them never clobbers the live index.
+            let mut next_slot = self
+                .config
+                .catalog
+                .index
+                .as_ref()
+                .and_then(|idx| idx.slots.iter().copied().max())
+                .unwrap_or(0)
+                .saturating_add(1);
+            let mut new_slots = Vec::with_capacity(profiles.len().saturating_sub(1));
+            let mut written_slots = Vec::new();
+            for text in serialized_profiles.iter().skip(1) {
+                let slot = loop {
+                    let candidate = self.paths.root.join(format!("profile-{next_slot}.json"));
+                    if entry(&candidate)
+                        .map_err(|_| "backup.restore_failed")?
+                        .is_none()
+                    {
+                        break next_slot;
+                    }
+                    next_slot = next_slot.checked_add(1).ok_or("backup.restore_failed")?;
+                };
+                let slot_path = self.paths.root.join(format!("profile-{slot}.json"));
+                if publish(&slot_path, text, false).is_err() {
+                    for cleanup in written_slots {
+                        let _ = fs::remove_file(cleanup);
+                    }
+                    return Err("backup.restore_failed");
+                }
+                written_slots.push(slot_path);
+                new_slots.push(slot);
+                next_slot = slot.saturating_add(1);
+            }
+
+            if publish_atomic_overwrite(&self.paths.profile, &serialized_profiles[0]).is_err() {
+                for cleanup in written_slots {
+                    let _ = fs::remove_file(cleanup);
+                }
+                return Err("backup.restore_failed");
+            }
+            let index = Index {
+                schema_version: 1,
+                selected,
+                slots: new_slots,
+            };
+            let index_text =
+                serde_json::to_string_pretty(&index).map_err(|_| "backup.restore_failed")?;
+            publish_atomic_overwrite(&index_path, &index_text)
+                .map_err(|_| "backup.restore_failed")?;
+
+            for old in old_slot_files {
+                let _ = fs::remove_file(old);
+            }
+        }
+
+        publish_atomic_overwrite(&watches_path, &watches_json)
+            .map_err(|_| "backup.restore_failed")?;
+
+        let mut next =
+            Config::load(&self.paths, self.paused).map_err(|_| "backup.restore_failed")?;
+        next.engine.inherit_suppressions(&mut self.config.engine);
+        self.invalidate_previews();
+        self.review = None;
+        self.config = next;
+        if !self.paused && self.config.watching {
+            self.config.engine.rescan(Instant::now());
+        }
+
+        Ok((profiles.len(), valid_watches.len(), skipped))
     }
 
     pub fn profile_menu_snapshot(&self) -> ProfileMenuSnapshot {

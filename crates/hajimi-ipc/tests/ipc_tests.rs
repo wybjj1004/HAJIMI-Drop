@@ -197,6 +197,48 @@ fn apply_requires_selection_and_absolute_inputs_and_never_accepts_client_authori
     }
 }
 
+#[test]
+fn drop_paths_validates_non_empty_bounded_absolute_paths_and_roundtrips() -> Result<(), Error> {
+    let req = Request::DropPaths {
+        paths: vec![win(r"C:\Inbox\a.txt"), win(r"D:\Photos\b.jpg")],
+    };
+    let encoded = req.encode()?;
+    assert_eq!(Request::read_from(encoded.as_slice())?, req);
+
+    let reply = Response::DropAccepted { preview: true };
+    assert!(reply.matches_request(&req));
+    assert!(!reply.matches_request(&Request::Ping {}));
+    assert_eq!(Response::read_from(reply.encode()?.as_slice())?, reply);
+
+    // Reject empty, relative, mixed-OS, and oversized batches.
+    assert_eq!(
+        Request::DropPaths { paths: vec![] }.encode(),
+        Err(Error::Malformed)
+    );
+    assert_eq!(
+        Request::DropPaths {
+            paths: vec![win("relative\\file.txt")]
+        }
+        .encode(),
+        Err(Error::Malformed)
+    );
+    assert_eq!(
+        Request::DropPaths {
+            paths: vec![win(r"C:\a.txt"), WirePath::Unix(b"/tmp/a.txt".to_vec())]
+        }
+        .encode(),
+        Err(Error::Malformed)
+    );
+    assert_eq!(
+        Request::DropPaths {
+            paths: vec![win(r"C:\a"); hajimi_ipc::MAX_DROP_PATHS + 1]
+        }
+        .encode(),
+        Err(Error::Malformed)
+    );
+    Ok(())
+}
+
 #[cfg(windows)]
 mod windows {
     use super::*;

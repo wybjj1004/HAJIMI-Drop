@@ -2,7 +2,7 @@
 
 use crate::{
     AutostartProvider, FileLockProbe, PlatformError, PlatformErrorKind, PlatformOperation,
-    SecretStore, TrashProvider,
+    SecretStore, SendToProvider, TrashProvider,
 };
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
@@ -14,6 +14,7 @@ use std::path::{Path, PathBuf};
 pub struct MockPlatform {
     secrets: BTreeMap<String, Vec<u8>>,
     autostart: bool,
+    sendto: bool,
     trashed: Vec<PathBuf>,
     locked: BTreeSet<PathBuf>,
     failures: BTreeMap<PlatformOperation, PlatformErrorKind>,
@@ -98,6 +99,19 @@ impl AutostartProvider for MockPlatform {
     fn set_autostart_enabled(&mut self, enabled: bool) -> Result<(), PlatformError> {
         self.check(PlatformOperation::AutostartWrite, true)?;
         self.autostart = enabled;
+        Ok(())
+    }
+}
+
+impl SendToProvider for MockPlatform {
+    fn sendto_enabled(&self) -> Result<bool, PlatformError> {
+        self.check(PlatformOperation::SendToRead, true)?;
+        Ok(self.sendto)
+    }
+
+    fn set_sendto_enabled(&mut self, enabled: bool) -> Result<(), PlatformError> {
+        self.check(PlatformOperation::SendToWrite, true)?;
+        self.sendto = enabled;
         Ok(())
     }
 }

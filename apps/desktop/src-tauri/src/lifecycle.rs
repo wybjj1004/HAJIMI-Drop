@@ -10,11 +10,13 @@ use crate::{
 use hajimi_core::{CoreError, LocalizedMessage};
 use hajimi_ipc::{
     windows_pipe::{Pipe, Server},
-    Rejection, Request, Response,
+    Rejection, Request, Response, WirePath,
 };
 use std::{
+    ffi::OsString,
     io,
     os::windows::io::{FromRawHandle, OwnedHandle},
+    path::PathBuf,
     sync::{
         atomic::{AtomicBool, Ordering},
         Arc, Mutex, Weak,
@@ -23,6 +25,47 @@ use std::{
     time::Duration,
 };
 use tauri::{AppHandle, Emitter, Manager, RunEvent, WebviewUrl, WebviewWindowBuilder, WindowEvent};
+
+/// Extract paths passed after `--send-to` (Explorer SendTo invocation).
+/// Returns `None` for normal launches so standard startup and probes stay untouched.
+pub fn parse_send_to_args(args: impl IntoIterator<Item = OsString>) -> Option<Vec<PathBuf>> {
+    let mut iter = args.into_iter().skip(1);
+    let mut found = false;
+    let mut out = Vec::new();
+    for arg in &mut iter {
+        if !found {
+            if arg == "--send-to" {
+                found = true;
+            }
+            continue;
+        }
+        if arg.is_empty() {
+            continue;
+        }
+        let path = PathBuf::from(arg);
+        if path.is_absolute() {
+            out.push(path);
+        } else if let Ok(cwd) = std::env::current_dir() {
+            out.push(cwd.join(path));
+        }
+    }
+    (!out.is_empty()).then_some(out)
+}
+
+/// Forward SendTo paths over the local pipe to an already-running desktop host instance.
+pub fn forward_send_to_paths(pipe: &Pipe, paths: &[PathBuf]) {
+    let wire_paths: Vec<WirePath> = paths
+        .iter()
+        .filter(|p| p.is_absolute())
+        .take(hajimi_ipc::MAX_DROP_PATHS)
+        .map(|p| WirePath::from_path(p))
+        .collect();
+    if wire_paths.is_empty() {
+        return;
+    }
+    let request = Request::DropPaths { paths: wire_paths };
+    let _ = pipe.call(&request, Duration::from_secs(5));
+}
 
 #[allow(unsafe_code)]
 pub fn instance(name: &str) -> io::Result<Option<OwnedHandle>> {
@@ -105,20 +148,34 @@ impl DesktopHost {
     }
 
     pub fn drop_paths(&self, app: &AppHandle, paths: Vec<std::path::PathBuf>) -> bool {
+        match self.drop_paths_inner(app, paths) {
+            Ok(is_preview) => is_preview,
+            Err(Rejection::Busy) => {
+                notify(
+                    app,
+                    Notices {
+                        failures: 1,
+                        ..Default::default()
+                    },
+                );
+                false
+            }
+            Err(_) => false,
+        }
+    }
+
+    fn drop_paths_inner(
+        &self,
+        app: &AppHandle,
+        paths: Vec<std::path::PathBuf>,
+    ) -> Result<bool, Rejection> {
         #[cfg(feature = "lifecycle-probe")]
         let path_count = paths.len();
         let Some(shared) = self.0.upgrade() else {
-            return false;
+            return Err(Rejection::Denied);
         };
         let Ok(mut host) = shared.try_lock() else {
-            notify(
-                app,
-                Notices {
-                    failures: 1,
-                    ..Default::default()
-                },
-            );
-            return false;
+            return Err(Rejection::Busy);
         };
         let mut notes = Notices::default();
         let settings =
@@ -165,7 +222,7 @@ impl DesktopHost {
         #[cfg(feature = "lifecycle-probe")]
         crate::probe::record(app, &format!("pending_previews count={pending_count}"));
         notify(app, notes);
-        is_preview
+        Ok(is_preview)
     }
 
     pub fn add_ctrl_drop_watches(&self, app: &AppHandle, paths: Vec<std::path::PathBuf>) -> usize {
@@ -222,6 +279,24 @@ impl DesktopHost {
     }
 
     pub fn dispatch(&self, app: &AppHandle, request: Request) -> Response {
+        if let Request::DropPaths { paths } = request {
+            let Ok(inputs) = paths
+                .iter()
+                .map(WirePath::to_path)
+                .collect::<Result<Vec<_>, _>>()
+            else {
+                return Response::Rejected {
+                    reason: Rejection::Denied,
+                };
+            };
+            let response = match self.drop_paths_inner(app, inputs) {
+                Ok(preview) => Response::DropAccepted { preview },
+                Err(reason) => Response::Rejected { reason },
+            };
+            #[cfg(feature = "lifecycle-probe")]
+            crate::probe::record(app, &format!("reply {response:?}"));
+            return response;
+        }
         let Some(shared) = self.0.upgrade() else {
             return Response::Rejected {
                 reason: Rejection::Denied,
@@ -321,6 +396,24 @@ impl DesktopHost {
 
     pub fn switch_profile(&self, id: &str) -> Result<ProfileState, LocalizedMessage> {
         self.with_host(|h| h.switch_profile(id))
+    }
+
+    pub fn with_host_ref<T>(
+        &self,
+        op: impl FnOnce(&Host) -> Result<T, &'static str>,
+    ) -> Result<T, &'static str> {
+        let shared = self.0.upgrade().ok_or("ipc.server_unavailable")?;
+        let host = shared.lock().map_err(|_| "ipc.busy")?;
+        op(&host)
+    }
+
+    pub fn with_host_mut_key<T>(
+        &self,
+        op: impl FnOnce(&mut Host) -> Result<T, &'static str>,
+    ) -> Result<T, &'static str> {
+        let shared = self.0.upgrade().ok_or("ipc.server_unavailable")?;
+        let mut host = shared.lock().map_err(|_| "ipc.busy")?;
+        op(&mut host)
     }
 
     fn with_host<T>(
@@ -433,7 +526,11 @@ fn notify(app: &AppHandle, notes: Notices) {
     let _ = app.run_on_main_thread(move || tray::notify(&handle, notes));
 }
 
-pub fn run(paths: DataPaths, pipe: Pipe) -> Result<(), Box<dyn std::error::Error>> {
+pub fn run_with_initial_drop(
+    paths: DataPaths,
+    pipe: Pipe,
+    mut initial_drop: Option<Vec<PathBuf>>,
+) -> Result<(), Box<dyn std::error::Error>> {
     let app = crate::register(tauri::Builder::default(), paths)
         .manage(Watches::default())
         .build(tauri::generate_context!())?;
@@ -457,6 +554,17 @@ pub fn run(paths: DataPaths, pipe: Pipe) -> Result<(), Box<dyn std::error::Error
                     tray = Some(icon);
                     #[cfg(feature = "lifecycle-probe")]
                     crate::probe::start(handle);
+                    if let Some(paths) = initial_drop.take() {
+                        let app_handle = handle.clone();
+                        let _ =
+                            thread::Builder::new()
+                                .name("send-to-init".into())
+                                .spawn(move || {
+                                    app_handle
+                                        .state::<DesktopHost>()
+                                        .drop_paths(&app_handle, paths);
+                                });
+                    }
                 }
                 Err(err) => {
                     eprintln!("{err}");
@@ -497,6 +605,7 @@ pub fn run(paths: DataPaths, pipe: Pipe) -> Result<(), Box<dyn std::error::Error
         }
         RunEvent::ExitRequested { code, api, .. } if keep_running(code) => api.prevent_exit(),
         RunEvent::Exit => {
+            crate::startup::cleanup_sendto_on_exit(&handle.state::<DataPaths>());
             let stopped = services.take().is_none_or(Services::shutdown);
             let removed = tray.take().is_none_or(tray::Tray::remove);
             if floating_installed {
@@ -519,6 +628,33 @@ pub fn run(paths: DataPaths, pipe: Pipe) -> Result<(), Box<dyn std::error::Error
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn parse_send_to_args_extracts_paths_only_when_flag_is_present() {
+        let os = |items: &[&str]| items.iter().map(OsString::from).collect::<Vec<_>>();
+        assert_eq!(parse_send_to_args(os(&["hajimi-desktop.exe"])), None);
+        assert_eq!(
+            parse_send_to_args(os(&["hajimi-desktop.exe", r"C:\Inbox\a.txt"])),
+            None
+        );
+        assert_eq!(
+            parse_send_to_args(os(&["hajimi-desktop.exe", "--send-to"])),
+            None
+        );
+        assert_eq!(
+            parse_send_to_args(os(&[
+                "hajimi-desktop.exe",
+                "--send-to",
+                r"C:\Inbox\a.txt",
+                "",
+                r"D:\Photos\b.jpg",
+            ])),
+            Some(vec![
+                PathBuf::from(r"C:\Inbox\a.txt"),
+                PathBuf::from(r"D:\Photos\b.jpg"),
+            ])
+        );
+    }
+
     #[test]
     fn single_instance_is_exclusive_until_release() -> std::io::Result<()> {
         let name = format!("s403-{}", std::process::id());

@@ -141,12 +141,22 @@ impl Pipe {
 }
 
 fn check_native(req: &Request) -> Result<(), Error> {
-    if let Request::RunPaths { config, paths, .. } = req {
-        for path in std::iter::once(config).chain(paths) {
-            if !path.to_path()?.is_absolute() {
-                return Err(Error::Malformed);
+    match req {
+        Request::RunPaths { config, paths, .. } => {
+            for path in std::iter::once(config).chain(paths) {
+                if !path.to_path()?.is_absolute() {
+                    return Err(Error::Malformed);
+                }
             }
         }
+        Request::DropPaths { paths } => {
+            for path in paths {
+                if !path.to_path()?.is_absolute() {
+                    return Err(Error::Malformed);
+                }
+            }
+        }
+        Request::Ping {} | Request::GetStatus {} | Request::ReloadConfig {} => {}
     }
     Ok(())
 }

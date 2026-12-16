@@ -4,12 +4,13 @@
 
 use crate::{
     i18n::{Language, Locale},
-    paths::{entry, DataPaths},
+    paths::{entry, DataPaths, Mode},
 };
 use hajimi_platform::{
     windows::WindowsPlatform,
     windows_dialogs::{self, DialogFilter},
-    AutostartProvider,
+    windows_sendto::WindowsSendTo,
+    AutostartProvider, SendToProvider,
 };
 use serde::{Deserialize, Serialize};
 use std::{
@@ -36,12 +37,20 @@ static STARTUP_LOCK: Mutex<()> = Mutex::new(());
 #[serde(default, deny_unknown_fields)]
 pub struct StartupConfig {
     pub start_hidden: bool,
+    pub sendto_cleanup_on_exit: bool,
 }
 
 #[derive(Debug, Default, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub struct StartupSettings {
     pub autostart: bool,
     pub start_hidden: bool,
+}
+
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub struct IntegrationSettings {
+    pub sendto_enabled: bool,
+    pub sendto_cleanup_on_exit: bool,
+    pub portable_mode: bool,
 }
 
 pub fn load_startup_config(path: &Path) -> io::Result<StartupConfig> {
@@ -62,6 +71,19 @@ pub fn save_startup_config(path: &Path, config: &StartupConfig) -> io::Result<()
         .lock()
         .map_err(|_| io::Error::other("startup settings lock poisoned"))?;
     save_startup_config_unlocked(path, config)
+}
+
+fn mutate_startup_config(
+    path: &Path,
+    mutate: impl FnOnce(&mut StartupConfig),
+) -> io::Result<StartupConfig> {
+    let _guard = STARTUP_LOCK
+        .lock()
+        .map_err(|_| io::Error::other("startup settings lock poisoned"))?;
+    let mut config = load_startup_config(path).unwrap_or_default();
+    mutate(&mut config);
+    save_startup_config_unlocked(path, &config)?;
+    Ok(config)
 }
 
 fn save_startup_config_unlocked(path: &Path, config: &StartupConfig) -> io::Result<()> {
@@ -134,14 +156,85 @@ pub(crate) fn update_autostart(
 }
 
 pub(crate) fn update_start_hidden(path: &Path, enabled: bool) -> Result<bool, &'static str> {
-    save_startup_config(
-        path,
-        &StartupConfig {
-            start_hidden: enabled,
-        },
-    )
-    .map_err(|_| "settings.startup_save_failed")?;
+    mutate_startup_config(path, |cfg| cfg.start_hidden = enabled)
+        .map_err(|_| "settings.startup_save_failed")?;
     Ok(enabled)
+}
+
+pub(crate) fn read_integration_settings(
+    path: &Path,
+    mode: &Mode,
+    provider: &dyn SendToProvider,
+) -> Result<IntegrationSettings, &'static str> {
+    let config = load_startup_config(path).map_err(|_| "settings.unavailable")?;
+    let sendto_enabled = provider
+        .sendto_enabled()
+        .map_err(|_| "settings.sendto_read_failed")?;
+    Ok(IntegrationSettings {
+        sendto_enabled,
+        sendto_cleanup_on_exit: config.sendto_cleanup_on_exit,
+        portable_mode: *mode == Mode::Portable,
+    })
+}
+
+pub(crate) fn update_sendto_enabled(
+    provider: &mut dyn SendToProvider,
+    enabled: bool,
+) -> Result<bool, &'static str> {
+    provider
+        .set_sendto_enabled(enabled)
+        .map_err(|_| "settings.sendto_save_failed")?;
+    Ok(enabled)
+}
+
+pub(crate) fn update_sendto_cleanup_on_exit(
+    path: &Path,
+    enabled: bool,
+) -> Result<bool, &'static str> {
+    mutate_startup_config(path, |cfg| cfg.sendto_cleanup_on_exit = enabled)
+        .map_err(|_| "settings.startup_save_failed")?;
+    Ok(enabled)
+}
+
+pub(crate) fn cleanup_sendto_on_exit_with(
+    startup_path: &Path,
+    mode: &Mode,
+    provider: &mut dyn SendToProvider,
+) {
+    if *mode != Mode::Portable {
+        return;
+    }
+    if load_startup_config(startup_path)
+        .unwrap_or_default()
+        .sendto_cleanup_on_exit
+    {
+        let _ = provider.set_sendto_enabled(false);
+    }
+}
+
+/// Remove our owned SendTo shortcut on exit when running in Portable mode with cleanup enabled.
+/// Never fails shutdown.
+pub fn cleanup_sendto_on_exit(paths: &DataPaths) {
+    if paths.mode != Mode::Portable {
+        return;
+    }
+    let startup_path = paths.root.join(STARTUP_FILE);
+    if !load_startup_config(&startup_path)
+        .unwrap_or_default()
+        .sendto_cleanup_on_exit
+    {
+        return;
+    }
+    if let Ok(exe) = env::current_exe() {
+        if let Ok(mut provider) = WindowsSendTo::new(&exe) {
+            cleanup_sendto_on_exit_with(&startup_path, &paths.mode, &mut provider);
+        }
+    }
+}
+
+fn current_sendto() -> Result<WindowsSendTo, &'static str> {
+    let exe = env::current_exe().map_err(|_| "settings.sendto_read_failed")?;
+    WindowsSendTo::new(&exe).map_err(|_| "settings.sendto_read_failed")
 }
 
 fn current_platform() -> Result<WindowsPlatform, &'static str> {
@@ -194,6 +287,31 @@ pub fn set_autostart(enabled: bool) -> Result<bool, String> {
 #[tauri::command(async)]
 pub fn set_start_hidden(paths: State<'_, DataPaths>, enabled: bool) -> Result<bool, String> {
     update_start_hidden(&paths.root.join(STARTUP_FILE), enabled).map_err(str::to_owned)
+}
+
+#[tauri::command(async)]
+pub fn get_integration_settings(
+    paths: State<'_, DataPaths>,
+) -> Result<IntegrationSettings, String> {
+    let sendto = current_sendto().map_err(str::to_owned)?;
+    read_integration_settings(&paths.root.join(STARTUP_FILE), &paths.mode, &sendto)
+        .map_err(str::to_owned)
+}
+
+#[tauri::command(async)]
+pub fn set_sendto_enabled(enabled: bool) -> Result<bool, String> {
+    let exe = env::current_exe().map_err(|_| "settings.sendto_save_failed".to_owned())?;
+    let mut sendto =
+        WindowsSendTo::new(&exe).map_err(|_| "settings.sendto_save_failed".to_owned())?;
+    update_sendto_enabled(&mut sendto, enabled).map_err(str::to_owned)
+}
+
+#[tauri::command(async)]
+pub fn set_sendto_cleanup_on_exit(
+    paths: State<'_, DataPaths>,
+    enabled: bool,
+) -> Result<bool, String> {
+    update_sendto_cleanup_on_exit(&paths.root.join(STARTUP_FILE), enabled).map_err(str::to_owned)
 }
 
 #[tauri::command(async)]
@@ -262,7 +380,8 @@ mod tests {
         assert_eq!(
             load_startup_config(&file)?,
             StartupConfig {
-                start_hidden: false
+                start_hidden: false,
+                sendto_cleanup_on_exit: false,
             }
         );
         assert!(initial_floating_visible(&file));
@@ -270,25 +389,99 @@ mod tests {
         assert_eq!(update_start_hidden(&file, true), Ok(true));
         assert_eq!(
             load_startup_config(&file)?,
-            StartupConfig { start_hidden: true }
+            StartupConfig {
+                start_hidden: true,
+                sendto_cleanup_on_exit: false,
+            }
         );
         assert!(!initial_floating_visible(&file));
         // No leftover temp file after atomic MoveFileExW replace.
         assert_eq!(fs::read_dir(&dir.0)?.count(), 1);
 
+        assert_eq!(update_sendto_cleanup_on_exit(&file, true), Ok(true));
+        assert_eq!(
+            load_startup_config(&file)?,
+            StartupConfig {
+                start_hidden: true,
+                sendto_cleanup_on_exit: true,
+            }
+        );
+
         assert_eq!(update_start_hidden(&file, false), Ok(false));
         assert_eq!(
             load_startup_config(&file)?,
             StartupConfig {
-                start_hidden: false
+                start_hidden: false,
+                sendto_cleanup_on_exit: true,
             }
         );
         assert!(initial_floating_visible(&file));
+
+        // Legacy startup.json without sendto_cleanup_on_exit defaults cleanly to false.
+        fs::write(&file, r#"{"start_hidden":true}"#)?;
+        assert_eq!(
+            load_startup_config(&file)?,
+            StartupConfig {
+                start_hidden: true,
+                sendto_cleanup_on_exit: false,
+            }
+        );
 
         // Corrupt JSON fails load and initial_floating_visible safely defaults to visible.
         fs::write(&file, "{broken")?;
         assert!(load_startup_config(&file).is_err());
         assert!(initial_floating_visible(&file));
+        Ok(())
+    }
+
+    #[test]
+    fn integration_settings_and_portable_exit_cleanup_respect_mode_and_flag() -> io::Result<()> {
+        let dir = TempDir::new("sendto-cleanup")?;
+        let file = dir.0.join(STARTUP_FILE);
+        let mut mock = MockPlatform::default();
+
+        assert_eq!(
+            read_integration_settings(&file, &Mode::Portable, &mock),
+            Ok(IntegrationSettings {
+                sendto_enabled: false,
+                sendto_cleanup_on_exit: false,
+                portable_mode: true,
+            })
+        );
+        assert_eq!(update_sendto_enabled(&mut mock, true), Ok(true));
+        assert_eq!(update_sendto_cleanup_on_exit(&file, true), Ok(true));
+
+        // Installed mode never cleans up SendTo on exit even when flag is true.
+        cleanup_sendto_on_exit_with(&file, &Mode::Installed, &mut mock);
+        assert_eq!(mock.sendto_enabled(), Ok(true));
+
+        // Portable mode with flag disabled keeps shortcut intact.
+        assert_eq!(update_sendto_cleanup_on_exit(&file, false), Ok(false));
+        cleanup_sendto_on_exit_with(&file, &Mode::Portable, &mut mock);
+        assert_eq!(mock.sendto_enabled(), Ok(true));
+
+        // Portable mode with flag enabled removes owned shortcut on exit.
+        assert_eq!(update_sendto_cleanup_on_exit(&file, true), Ok(true));
+        cleanup_sendto_on_exit_with(&file, &Mode::Portable, &mut mock);
+        assert_eq!(mock.sendto_enabled(), Ok(false));
+
+        // Read/write faults propagate localized keys without mutating state.
+        mock.set_failure(
+            PlatformOperation::SendToWrite,
+            Some(PlatformErrorKind::Unavailable),
+        );
+        assert_eq!(
+            update_sendto_enabled(&mut mock, true),
+            Err("settings.sendto_save_failed")
+        );
+        mock.set_failure(
+            PlatformOperation::SendToRead,
+            Some(PlatformErrorKind::PermissionDenied),
+        );
+        assert_eq!(
+            read_integration_settings(&file, &Mode::Installed, &mock),
+            Err("settings.sendto_read_failed")
+        );
         Ok(())
     }
 

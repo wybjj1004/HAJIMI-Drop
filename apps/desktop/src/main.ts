@@ -2,7 +2,7 @@ import { loadWatches, renderWatches } from "./views/WatchesView";
 import { loadHistory, renderHistory } from "./views/HistoryView";
 import builtin from "../../../locales/zh-CN.json";
 import { listLocales, loadLocale, type Locale, type LocaleMeta, translator } from "./i18n";
-import { startupApi } from "./api/dialogs";
+import { backupApi, integrationApi, startupApi } from "./api/dialogs";
 import { operations } from "./api/operations";
 import { loadFloatingTarget, refreshFloatingProfiles, renderFloatingTarget } from "./views/FloatingTarget";
 import { loadPendingDropPreviews, renderDropPreviews } from "./views/DropPreview";
@@ -25,6 +25,12 @@ const themeGroup = document.querySelector<HTMLElement>("#sidebar-theme")!;
 const themeButtons = [...themeGroup.querySelectorAll<HTMLButtonElement>("button[data-theme-option]")];
 const autostartToggle = document.querySelector<HTMLInputElement>("#autostart-toggle")!;
 const startHiddenToggle = document.querySelector<HTMLInputElement>("#start-hidden-toggle")!;
+const sendtoToggle = document.querySelector<HTMLInputElement>("#sendto-toggle")!;
+const sendtoCleanupToggle = document.querySelector<HTMLInputElement>("#sendto-cleanup-toggle")!;
+const sendtoPortableNote = document.querySelector<HTMLElement>("#sendto-portable-note")!;
+const backupExportBtn = document.querySelector<HTMLButtonElement>("#backup-export-btn")!;
+const backupImportBtn = document.querySelector<HTMLButtonElement>("#backup-import-btn")!;
+const integrationStatus = document.querySelector<HTMLElement>("#integration-status")!;
 const nav = document.querySelector<HTMLElement>("#main-nav")!;
 const tabs = [...document.querySelectorAll<HTMLButtonElement>(".sections button")];
 const pageTitle = document.querySelector<HTMLElement>("#page-title")!;
@@ -35,6 +41,7 @@ let current: Locale | undefined;
 let renderedLocale: Locale | undefined;
 let activePage = "rules";
 let reviewCount = 0;
+let portableMode = false;
 let themeMode: ThemeMode = applyThemeToDocument(loadTheme());
 
 void syncWindowTheme(themeMode);
@@ -86,6 +93,17 @@ function showGeneralError(error: unknown, fallbackKey: string) {
   status.textContent = translator(locale)(key);
 }
 
+function showIntegrationMessage(key: string, params: Record<string, unknown> = {}) {
+  const locale = renderedLocale ?? current;
+  if (!locale) return;
+  integrationStatus.textContent = translator(locale)(key, params);
+}
+
+function showIntegrationError(error: unknown, fallbackKey: string) {
+  const key = typeof error === "string" && error.length > 0 ? error : fallbackKey;
+  showIntegrationMessage(key);
+}
+
 async function loadStartupSettings() {
   try {
     const settings = await startupApi.get();
@@ -96,6 +114,22 @@ async function loadStartupSettings() {
   } finally {
     autostartToggle.disabled = false;
     startHiddenToggle.disabled = false;
+  }
+}
+
+async function loadIntegrationSettings() {
+  try {
+    const settings = await integrationApi.get();
+    sendtoToggle.checked = settings.sendto_enabled;
+    sendtoCleanupToggle.checked = settings.sendto_cleanup_on_exit;
+    portableMode = settings.portable_mode;
+    sendtoPortableNote.hidden = portableMode;
+    sendtoCleanupToggle.disabled = !portableMode;
+  } catch (error) {
+    showIntegrationError(error, "settings.sendto_read_failed");
+    sendtoCleanupToggle.disabled = !portableMode;
+  } finally {
+    sendtoToggle.disabled = false;
   }
 }
 
@@ -142,7 +176,10 @@ function show(page: string, run?: number) {
   updatePageTitle(renderedLocale);
   if (page === "watches" || page === "review") loadWatches(page);
   if (page === "history") loadHistory(run);
-  if (page === "preferences") void refreshFloatingProfiles();
+  if (page === "preferences") {
+    void refreshFloatingProfiles();
+    void loadIntegrationSettings();
+  }
   void refreshReviewBadge();
 }
 
@@ -193,6 +230,91 @@ startHiddenToggle.addEventListener("change", async () => {
   }
 });
 
+sendtoToggle.addEventListener("change", async () => {
+  const next = sendtoToggle.checked;
+  sendtoToggle.disabled = true;
+  integrationStatus.textContent = "";
+  try {
+    sendtoToggle.checked = await integrationApi.setSendTo(next);
+  } catch (error) {
+    sendtoToggle.checked = !next;
+    showIntegrationError(error, "settings.sendto_save_failed");
+  } finally {
+    sendtoToggle.disabled = false;
+  }
+});
+
+sendtoCleanupToggle.addEventListener("change", async () => {
+  const next = sendtoCleanupToggle.checked;
+  sendtoCleanupToggle.disabled = true;
+  integrationStatus.textContent = "";
+  try {
+    sendtoCleanupToggle.checked = await integrationApi.setSendToCleanup(next);
+  } catch (error) {
+    sendtoCleanupToggle.checked = !next;
+    showIntegrationError(error, "settings.startup_save_failed");
+  } finally {
+    sendtoCleanupToggle.disabled = !portableMode;
+  }
+});
+
+backupExportBtn.addEventListener("click", async () => {
+  backupExportBtn.disabled = true;
+  backupImportBtn.disabled = true;
+  integrationStatus.textContent = "";
+  try {
+    const summary = await backupApi.exportAll();
+    if (summary) {
+      showIntegrationMessage("settings.backup_exported", {
+        profiles: summary.profiles_count,
+        watches: summary.watches_count,
+        path: summary.path,
+      });
+    }
+  } catch (error) {
+    showIntegrationError(error, "backup.export_failed");
+  } finally {
+    backupExportBtn.disabled = false;
+    backupImportBtn.disabled = false;
+  }
+});
+
+backupImportBtn.addEventListener("click", async () => {
+  backupExportBtn.disabled = true;
+  backupImportBtn.disabled = true;
+  integrationStatus.textContent = "";
+  try {
+    const summary = await backupApi.importAll();
+    if (!summary) return;
+    await update(summary.language ?? undefined);
+    await Promise.all([
+      loadStartupSettings(),
+      loadIntegrationSettings(),
+      loadFloatingTarget(),
+      loadRules(),
+      refreshReviewBadge(),
+    ]);
+    loadWatches("watches");
+    if (summary.watches_skipped > 0) {
+      showIntegrationMessage("settings.backup_restored_with_skipped", {
+        profiles: summary.profiles_count,
+        watches: summary.watches_restored,
+        skipped: summary.watches_skipped,
+      });
+    } else {
+      showIntegrationMessage("settings.backup_restored", {
+        profiles: summary.profiles_count,
+        watches: summary.watches_restored,
+      });
+    }
+  } catch (error) {
+    showIntegrationError(error, "backup.restore_failed");
+  } finally {
+    backupExportBtn.disabled = false;
+    backupImportBtn.disabled = false;
+  }
+});
+
 // External files and URLs must never navigate the settings WebView away.
 function preventDropNavigation(event: DragEvent) {
   event.preventDefault();
@@ -239,6 +361,17 @@ function render(locale: Locale, choices: LocaleMeta[]) {
   setTooltip("autostart-hint", infoLabel, t("settings.autostart_hint"));
   document.querySelector("label[for=start-hidden-toggle]")!.textContent = t("settings.start_hidden");
   setTooltip("start-hidden-hint", infoLabel, t("settings.start_hidden_hint"));
+
+  document.querySelector("#integration-heading")!.textContent = t("settings.integration_title");
+  document.querySelector("label[for=sendto-toggle]")!.textContent = t("settings.sendto");
+  setTooltip("sendto-hint", infoLabel, t("settings.sendto_hint"));
+  document.querySelector("label[for=sendto-cleanup-toggle]")!.textContent = t("settings.sendto_cleanup_on_exit");
+  setTooltip("sendto-cleanup-hint", infoLabel, t("settings.sendto_cleanup_hint"));
+  sendtoPortableNote.textContent = t("settings.sendto_portable_only");
+  document.querySelector("#backup-title")!.textContent = t("settings.backup_title");
+  setTooltip("backup-hint", infoLabel, t("settings.backup_hint"));
+  backupExportBtn.textContent = t("settings.backup_export");
+  backupImportBtn.textContent = t("settings.backup_import");
 
   renderWatches(
     locale,
@@ -306,6 +439,7 @@ language.addEventListener("change", () => void update(language.value));
 refresh.addEventListener("click", () => void update());
 void update();
 void loadStartupSettings();
+void loadIntegrationSettings();
 void loadFloatingTarget();
 void loadPendingDropPreviews();
 void loadRules();

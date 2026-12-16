@@ -1,7 +1,26 @@
-import type { Item, Rule } from "../api/profiles";
+import type { Folder, Row } from "../api/operations.ts";
+import type { Item, Rule } from "../api/profiles.ts";
 
 export type Tone = "neutral" | "accent" | "ok" | "error" | "caution";
 export type TranslateFn = (key: string, params?: Record<string, unknown>) => string;
+export const WATCH_MODES = ["auto", "review", "paused"] as const;
+export type WatchMode = (typeof WATCH_MODES)[number];
+
+export type IgnoreDrawerState = {
+  open: boolean;
+  loaded: boolean;
+  loading: boolean;
+  before: string | null;
+  text: string;
+  error?: unknown;
+};
+
+export type UndoCapsule = {
+  key: string;
+  tone: Tone;
+  canUndo: boolean;
+  needsRecovery: boolean;
+};
 
 const COMPARISON_OPS: Record<string, string> = {
   equal: "=",
@@ -186,4 +205,65 @@ export function extractUnmatchedPattern(sourcePath: string): string {
     return `*.${name.slice(dot + 1).toLowerCase()}`;
   }
   return name;
+}
+
+export function applyWatchMode(
+  folders: readonly Folder[],
+  folderId: string,
+  nextMode: WatchMode,
+): Folder[] | null {
+  const index = folders.findIndex((f) => f.id === folderId);
+  if (index < 0 || folders[index].mode === nextMode) return null;
+  return folders.map((folder, i) => (i === index ? { ...folder, mode: nextMode } : folder));
+}
+
+export function createIgnoreDrawerState(): IgnoreDrawerState {
+  return { open: false, loaded: false, loading: false, before: null, text: "" };
+}
+
+export function cancelIgnoreDrawer(state: IgnoreDrawerState): IgnoreDrawerState {
+  return {
+    ...state,
+    open: false,
+    text: state.before ?? "",
+    error: undefined,
+  };
+}
+
+export function pruneIgnoreDrawers(
+  drawers: Map<string, IgnoreDrawerState>,
+  folders: readonly Folder[],
+) {
+  const valid = new Set(folders.map((f) => f.id));
+  for (const id of drawers.keys()) {
+    if (!valid.has(id)) drawers.delete(id);
+  }
+}
+
+/**
+ * Classifies a history row into a semantic undo-status capsule.
+ * Mirrors `undoHint` strictly so unsupported or unverified rows never look undoable.
+ */
+export function undoStatusCapsule(
+  row: Pick<Row, "action" | "phase" | "status" | "committed" | "uncertain" | "claimed">,
+): UndoCapsule {
+  if (row.uncertain) {
+    return { key: "journal.undo_capsule_recovery", tone: "error", canUndo: false, needsRecovery: true };
+  }
+  if (row.phase === "undo") {
+    return { key: "journal.undo_capsule_undo_entry", tone: "accent", canUndo: false, needsRecovery: false };
+  }
+  if (row.phase !== "execution" || row.status !== "succeeded" || !row.committed) {
+    return { key: "journal.undo_capsule_ineligible", tone: "neutral", canUndo: false, needsRecovery: false };
+  }
+  if (row.claimed) {
+    return { key: "journal.undo_capsule_undone", tone: "neutral", canUndo: false, needsRecovery: false };
+  }
+  if (row.action === "action.delete_trash") {
+    return { key: "journal.undo_capsule_trash", tone: "caution", canUndo: false, needsRecovery: false };
+  }
+  if (["action.copy", "action.move", "action.rename"].includes(row.action)) {
+    return { key: "journal.undo_capsule_reversible", tone: "ok", canUndo: true, needsRecovery: false };
+  }
+  return { key: "journal.undo_capsule_unsupported", tone: "neutral", canUndo: false, needsRecovery: false };
 }

@@ -1,16 +1,23 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
+import type { Folder } from "../api/operations.ts";
 import type { Rule } from "../api/profiles.ts";
 import {
+  applyWatchMode,
+  cancelIgnoreDrawer,
+  createIgnoreDrawerState,
   extractUnmatchedPattern,
   formatByteSize,
   formatLocalTimestamp,
+  pruneIgnoreDrawers,
   splitPath,
   statusTone,
   summarizeActions,
   summarizeCondition,
   summarizeConditions,
   summarizeRuleNatural,
+  undoStatusCapsule,
+  WATCH_MODES,
   watchModeTone,
 } from "./viewFormat.ts";
 
@@ -169,4 +176,102 @@ test("formatByteSize, formatLocalTimestamp, and extractUnmatchedPattern handle e
   assert.equal(extractUnmatchedPattern("C:\\Inbox\\README"), "README");
   assert.equal(extractUnmatchedPattern("C:\\Inbox\\.gitignore"), ".gitignore");
   assert.equal(extractUnmatchedPattern("C:\\Inbox\\trailing."), "trailing.");
+});
+
+test("applyWatchMode updates only target folder mode and returns null on no-op", () => {
+  assert.deepEqual(WATCH_MODES, ["auto", "review", "paused"]);
+  const folders: Folder[] = [
+    { id: "w1", path: "C:\\Inbox", profile_id: "default", mode: "review", recursive: false },
+    { id: "w2", path: "C:\\Photos", profile_id: "photos", mode: "paused", recursive: true },
+  ];
+  assert.equal(applyWatchMode(folders, "w1", "review"), null);
+  assert.equal(applyWatchMode(folders, "missing", "auto"), null);
+
+  const updated = applyWatchMode(folders, "w1", "auto");
+  assert.ok(updated);
+  assert.equal(updated[0].mode, "auto");
+  assert.equal(updated[1].mode, "paused");
+  assert.equal(folders[0].mode, "review");
+});
+
+test("ignore drawer state helpers reset unsaved edits on cancel and prune removed folders", () => {
+  const initial = createIgnoreDrawerState();
+  assert.deepEqual(initial, { open: false, loaded: false, loading: false, before: null, text: "" });
+
+  const dirty = {
+    open: true,
+    loaded: true,
+    loading: false,
+    before: "*.tmp\n",
+    text: "*.tmp\n*.bak\n",
+    error: new Error("boom"),
+  };
+  const cancelled = cancelIgnoreDrawer(dirty);
+  assert.equal(cancelled.open, false);
+  assert.equal(cancelled.text, "*.tmp\n");
+  assert.equal(cancelled.error, undefined);
+
+  const drawers = new Map([
+    ["keep", dirty],
+    ["gone", createIgnoreDrawerState()],
+  ]);
+  pruneIgnoreDrawers(drawers, [
+    { id: "keep", path: "C:\\Keep", profile_id: "p", mode: "review", recursive: false },
+  ]);
+  assert.deepEqual([...drawers.keys()], ["keep"]);
+});
+
+test("undoStatusCapsule classifies all history row states without fabricating undoability", () => {
+  const base = {
+    action: "action.move",
+    phase: "execution",
+    status: "succeeded",
+    committed: true,
+    uncertain: false,
+    claimed: false,
+  };
+  assert.deepEqual(undoStatusCapsule(base), {
+    key: "journal.undo_capsule_reversible",
+    tone: "ok",
+    canUndo: true,
+    needsRecovery: false,
+  });
+  assert.deepEqual(undoStatusCapsule({ ...base, action: "action.copy" }).canUndo, true);
+  assert.deepEqual(undoStatusCapsule({ ...base, action: "action.rename" }).canUndo, true);
+  assert.deepEqual(undoStatusCapsule({ ...base, claimed: true }), {
+    key: "journal.undo_capsule_undone",
+    tone: "neutral",
+    canUndo: false,
+    needsRecovery: false,
+  });
+  assert.deepEqual(undoStatusCapsule({ ...base, action: "action.delete_trash" }), {
+    key: "journal.undo_capsule_trash",
+    tone: "caution",
+    canUndo: false,
+    needsRecovery: false,
+  });
+  assert.deepEqual(undoStatusCapsule({ ...base, action: "action.delete_permanent" }), {
+    key: "journal.undo_capsule_unsupported",
+    tone: "neutral",
+    canUndo: false,
+    needsRecovery: false,
+  });
+  assert.deepEqual(undoStatusCapsule({ ...base, uncertain: true }), {
+    key: "journal.undo_capsule_recovery",
+    tone: "error",
+    canUndo: false,
+    needsRecovery: true,
+  });
+  assert.deepEqual(undoStatusCapsule({ ...base, phase: "undo" }), {
+    key: "journal.undo_capsule_undo_entry",
+    tone: "accent",
+    canUndo: false,
+    needsRecovery: false,
+  });
+  assert.deepEqual(undoStatusCapsule({ ...base, status: "failed", committed: false }), {
+    key: "journal.undo_capsule_ineligible",
+    tone: "neutral",
+    canUndo: false,
+    needsRecovery: false,
+  });
 });

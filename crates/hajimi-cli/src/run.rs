@@ -74,7 +74,12 @@ fn delegate(config: &Path, profile: &Profile, paths: &[PathBuf]) -> Result<Optio
     match pipe.call(&request, Duration::from_secs(5)) {
         Err(Error::ServerUnavailable) => Ok(None),
         Err(Error::OutcomeUnknown)
-        | Ok(Response::Pong {} | Response::Status { .. } | Response::Reloaded {}) => Err(Failure(
+        | Ok(
+            Response::Pong {}
+            | Response::Status { .. }
+            | Response::Reloaded {}
+            | Response::DropAccepted { .. },
+        ) => Err(Failure(
             3,
             LocalizedMessage::new(Error::OutcomeUnknown.key()),
         )),

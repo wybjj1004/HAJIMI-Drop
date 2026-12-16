@@ -342,7 +342,13 @@ impl Host {
                     outcomes: self.apply(&profile_id, &inputs, notes),
                 }
             }
+            // Intercepted by DesktopHost::dispatch so native preview windows open on the main thread.
+            Request::DropPaths { .. } => denied,
         }
+    }
+
+    pub fn watches_snapshot(&self) -> Vec<WatchFolder> {
+        self.config.folders.clone()
     }
     pub fn drop_paths(
         &mut self,

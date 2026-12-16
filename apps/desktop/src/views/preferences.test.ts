@@ -3,7 +3,7 @@ import fs from "node:fs";
 import path from "node:path";
 import { test } from "node:test";
 import { clearMocks, mockIPC } from "@tauri-apps/api/mocks";
-import { pickFolder, pickImageFile, startupApi } from "../api/dialogs.ts";
+import { backupApi, integrationApi, pickFolder, pickImageFile, startupApi } from "../api/dialogs.ts";
 import {
   browseImagePath,
   FLOATING_SIZES,
@@ -173,6 +173,21 @@ test("dialog and startup IPC helpers invoke exact Tauri command names", async (c
     if (command === "set_start_hidden") {
       return (payload as { enabled: boolean }).enabled;
     }
+    if (command === "get_integration_settings") {
+      return { sendto_enabled: true, sendto_cleanup_on_exit: false, portable_mode: true };
+    }
+    if (command === "set_sendto_enabled") {
+      return (payload as { enabled: boolean }).enabled;
+    }
+    if (command === "set_sendto_cleanup_on_exit") {
+      return (payload as { enabled: boolean }).enabled;
+    }
+    if (command === "export_full_backup") {
+      return { path: "C:\\Backups\\hajimi.json", profiles_count: 2, watches_count: 1 };
+    }
+    if (command === "import_full_backup") {
+      return { profiles_count: 2, watches_restored: 1, watches_skipped: 0, language: "zh-CN" };
+    }
     throw new Error(`unexpected command: ${command}`);
   });
 
@@ -182,6 +197,24 @@ test("dialog and startup IPC helpers invoke exact Tauri command names", async (c
   assert.deepEqual(await startupApi.get(), { autostart: true, start_hidden: false });
   assert.equal(await startupApi.setAutostart(false), false);
   assert.equal(await startupApi.setStartHidden(true), true);
+  assert.deepEqual(await integrationApi.get(), {
+    sendto_enabled: true,
+    sendto_cleanup_on_exit: false,
+    portable_mode: true,
+  });
+  assert.equal(await integrationApi.setSendTo(false), false);
+  assert.equal(await integrationApi.setSendToCleanup(true), true);
+  assert.deepEqual(await backupApi.exportAll(), {
+    path: "C:\\Backups\\hajimi.json",
+    profiles_count: 2,
+    watches_count: 1,
+  });
+  assert.deepEqual(await backupApi.importAll(), {
+    profiles_count: 2,
+    watches_restored: 1,
+    watches_skipped: 0,
+    language: "zh-CN",
+  });
 
   assert.deepEqual(calls, [
     ["pick_folder", { initialDir: "C:\\Inbox" }],
@@ -190,6 +223,11 @@ test("dialog and startup IPC helpers invoke exact Tauri command names", async (c
     ["get_startup_settings", {}],
     ["set_autostart", { enabled: false }],
     ["set_start_hidden", { enabled: true }],
+    ["get_integration_settings", {}],
+    ["set_sendto_enabled", { enabled: false }],
+    ["set_sendto_cleanup_on_exit", { enabled: true }],
+    ["export_full_backup", {}],
+    ["import_full_backup", {}],
   ]);
 });
 
@@ -239,6 +277,37 @@ test("zh-CN and en-US locale catalogs have identical keys and index.html stays C
     "watch.ctrl_drop_added",
     "watch.ctrl_drop_none",
     "watch.ctrl_drop_failed",
+    "settings.integration_title",
+    "settings.sendto",
+    "settings.sendto_hint",
+    "settings.sendto_cleanup_on_exit",
+    "settings.sendto_cleanup_hint",
+    "settings.sendto_portable_only",
+    "settings.backup_title",
+    "settings.backup_hint",
+    "settings.backup_export",
+    "settings.backup_import",
+    "settings.backup_exported",
+    "settings.backup_restored",
+    "settings.backup_restored_with_skipped",
+    "settings.dialog_export_backup",
+    "settings.dialog_import_backup",
+    "settings.dialog_backup_filter",
+    "monitor.browse_folder",
+    "monitor.ignore_loading",
+    "journal.date_range",
+    "journal.undo_capsule_reversible",
+    "journal.undo_capsule_undone",
+    "journal.undo_capsule_trash",
+    "journal.undo_capsule_recovery",
+    "journal.undo_capsule_unsupported",
+    "journal.undo_capsule_ineligible",
+    "journal.undo_capsule_undo_entry",
+    "backup.invalid_file",
+    "backup.unsupported_version",
+    "backup.invalid_profile",
+    "backup.export_failed",
+    "backup.restore_failed",
   ]) {
     assert.ok(zhKeys.includes(required), `missing locale key: ${required}`);
   }

@@ -1,6 +1,8 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
 #[cfg(windows)]
+mod backup;
+#[cfg(windows)]
 mod commands;
 #[cfg(windows)]
 mod drop_window;
@@ -53,8 +55,13 @@ fn register<R: tauri::Runtime>(builder: tauri::Builder<R>, paths: DataPaths) -> 
         startup::get_startup_settings,
         startup::set_autostart,
         startup::set_start_hidden,
+        startup::get_integration_settings,
+        startup::set_sendto_enabled,
+        startup::set_sendto_cleanup_on_exit,
         startup::pick_folder,
-        startup::pick_image_file
+        startup::pick_image_file,
+        backup::export_full_backup,
+        backup::import_full_backup
     ]);
     #[cfg(not(windows))]
     let builder = builder.invoke_handler(tauri::generate_handler![
@@ -129,7 +136,11 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     );
     #[cfg(feature = "lifecycle-probe")]
     let (name, pipe) = probe::endpoint()?;
+    let send_to = lifecycle::parse_send_to_args(std::env::args_os());
     let Some(_guard) = lifecycle::instance(&name)? else {
+        if let Some(paths) = send_to {
+            lifecycle::forward_send_to_paths(&pipe, &paths);
+        }
         return Ok(());
     };
     let paths = DataPaths::discover().inspect_err(|_| {
@@ -141,7 +152,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     })?;
     #[cfg(not(feature = "lifecycle-probe"))]
     let locale = i18n::Language::new(&paths).current();
-    lifecycle::run(paths, pipe).inspect_err(|_| {
+    lifecycle::run_with_initial_drop(paths, pipe, send_to).inspect_err(|_| {
         #[cfg(not(feature = "lifecycle-probe"))]
         show_error(locale.text("app.name"), locale.text("tray.start_failed"));
     })

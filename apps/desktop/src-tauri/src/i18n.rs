@@ -238,6 +238,32 @@ fn save(paths: &DataPaths, code: &str) -> io::Result<()> {
         })
 }
 
+#[cfg(windows)]
+pub(crate) fn saved_code(paths: &DataPaths) -> Option<String> {
+    if !directory(&paths.root) {
+        return None;
+    }
+    read(&paths.root.join(PREFERENCE), 64)
+        .map(|raw| raw.trim().to_owned())
+        .filter(|code| !code.is_empty())
+}
+
+#[cfg(windows)]
+pub(crate) fn apply_restored_code(
+    paths: &DataPaths,
+    language: Option<&Language>,
+    code: &str,
+) -> Option<String> {
+    let resolved = resolve(paths, code.trim())?;
+    save(paths, &resolved.meta.code).ok()?;
+    if let Some(state) = language {
+        if let Ok(mut current) = state.0.lock() {
+            *current = resolved.clone();
+        }
+    }
+    Some(resolved.meta.code)
+}
+
 #[tauri::command(async)]
 pub fn list_locales(paths: State<'_, DataPaths>) -> Vec<Meta> {
     let mut locales = vec![ZH.meta.clone(), EN.meta.clone()];

@@ -143,6 +143,11 @@ label {
 .icon[data-glyph="wheel"]::before { content: "\e962"; }
 .icon[data-glyph="lock"]::before { content: "\e72e"; }
 .icon[data-glyph="dock"]::before { content: "\e90c"; }
+.icon[data-glyph="sendto"]::before { content: "\e724"; }
+.icon[data-glyph="cleanup"]::before { content: "\e74d"; }
+.icon[data-glyph="backup"]::before { content: "\e74e"; }
+.icon[data-glyph="calendar"]::before { content: "\e787"; }
+.icon[data-glyph="ignore"]::before { content: "\e8a5"; }
 
 /* Base controls */
 button,
@@ -833,7 +838,8 @@ select option {
   cursor: pointer;
 }
 
-.card-desc {
+.card-desc,
+.portable-note {
   margin: 0;
   font-size: 0.78rem;
   line-height: 1.4;
@@ -2617,13 +2623,24 @@ button.danger:hover:enabled {
   gap: 8px;
 }
 
+.watch-card {
+  padding: 14px 16px;
+}
+
 .watch-card-head,
 .review-card-head {
   display: flex;
   flex-wrap: wrap;
   align-items: center;
   justify-content: space-between;
-  gap: 8px;
+  gap: 10px 14px;
+}
+
+.watch-card-main {
+  flex: 1 1 260px;
+  min-width: 0;
+  display: grid;
+  gap: 6px;
 }
 
 .watch-card-path {
@@ -2631,6 +2648,75 @@ button.danger:hover:enabled {
   align-items: center;
   gap: 10px;
   min-width: 0;
+}
+
+.watch-mode-segment {
+  flex-shrink: 0;
+}
+
+.operations .watch-mode-segment .segmented-radio-btn {
+  padding: 4px 10px;
+  font-size: 0.76rem;
+}
+
+.operations .watch-mode-segment .segmented-radio-btn[data-watch-mode="auto"][aria-checked="true"] {
+  border-color: var(--ok);
+  color: var(--ok);
+  box-shadow: 0 0 0 1px color-mix(in srgb, var(--ok) 25%, transparent);
+}
+
+.operations .watch-mode-segment .segmented-radio-btn[data-watch-mode="review"][aria-checked="true"] {
+  border-color: var(--accent);
+  color: var(--accent);
+  box-shadow: 0 0 0 1px color-mix(in srgb, var(--accent) 25%, transparent);
+}
+
+.operations .watch-mode-segment .segmented-radio-btn[data-watch-mode="paused"][aria-checked="true"] {
+  border-color: var(--caution);
+  color: var(--caution);
+  box-shadow: 0 0 0 1px color-mix(in srgb, var(--caution) 25%, transparent);
+}
+
+.watch-card-foot {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: flex-end;
+}
+
+.watch-ignore-drawer {
+  border-top: 1px solid var(--line);
+  padding-top: 8px;
+}
+
+.watch-ignore-summary {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 0.8rem;
+  font-weight: 500;
+  color: var(--text2);
+  cursor: pointer;
+  user-select: none;
+  list-style: none;
+}
+
+.watch-ignore-summary::-webkit-details-marker {
+  display: none;
+}
+
+.watch-ignore-summary:hover {
+  color: var(--accent);
+}
+
+.watch-ignore-drawer[open] .watch-ignore-summary {
+  color: var(--accent);
+}
+
+.watch-ignore-body {
+  margin-top: 8px;
+  display: grid;
+  gap: 8px;
 }
 
 /* Review Queue standalone lookup card */
@@ -2674,7 +2760,45 @@ button.danger:hover:enabled {
 /* History Filter Card, Undo Report & Timeline Cards */
 .filter-card {
   display: grid;
-  gap: 10px;
+  gap: 8px;
+  padding: 10px 12px;
+}
+
+.history-filter-bar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+}
+
+.operations .history-filter-input {
+  flex: 1 1 10rem;
+  width: auto;
+  min-width: 8rem;
+}
+
+.operations .history-date-toggle {
+  flex-shrink: 0;
+  white-space: nowrap;
+}
+
+.operations .history-date-toggle.active {
+  border-color: var(--accent);
+  color: var(--accent);
+  background: color-mix(in srgb, var(--accent) 10%, var(--control));
+}
+
+.history-date-row {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 13rem), 1fr));
+  gap: 8px 12px;
+  padding-top: 8px;
+  border-top: 1px solid var(--line);
+}
+
+.undo-capsule {
+  font-weight: 600;
+  letter-spacing: 0.01em;
 }
 
 .undo-report {
