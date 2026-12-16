@@ -4,7 +4,7 @@ export function bindRuleDrag(list: HTMLElement, reorder: (from: number, to: numb
   let cancel: (() => void) | undefined;
 
   list.addEventListener("pointerdown", (start) => {
-    if (cancel || !start.isPrimary || start.button !== 0) return;
+    if (cancel || !start.isPrimary || start.button !== 0 || start.ctrlKey) return;
     const handle = (start.target as Element).closest<HTMLElement>(".drag-handle");
     if (!handle) return;
     const cards = Array.from(list.querySelectorAll<HTMLElement>(":scope > .rule-card"));

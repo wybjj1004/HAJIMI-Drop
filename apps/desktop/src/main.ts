@@ -6,7 +6,7 @@ import { startupApi } from "./api/dialogs";
 import { operations } from "./api/operations";
 import { loadFloatingTarget, refreshFloatingProfiles, renderFloatingTarget } from "./views/FloatingTarget";
 import { loadPendingDropPreviews, renderDropPreviews } from "./views/DropPreview";
-import { loadRules, renderRules } from "./views/RulesView";
+import { loadRules, openQuickRuleForPattern, renderRules } from "./views/RulesView";
 import { nextRadioIndex, syncRadioCards, syncTooltip } from "./views/preferencesHelpers";
 import {
   applyThemeToDocument,
@@ -261,7 +261,10 @@ function render(locale: Locale, choices: LocaleMeta[]) {
   );
   language.value = locale.meta.code;
   renderFloatingTarget(locale);
-  renderDropPreviews(locale);
+  renderDropPreviews(locale, (pattern) => {
+    show("rules");
+    openQuickRuleForPattern(pattern);
+  });
   renderRules(locale);
 }
 

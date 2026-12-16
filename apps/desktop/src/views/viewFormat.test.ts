@@ -2,11 +2,15 @@ import assert from "node:assert/strict";
 import { test } from "node:test";
 import type { Rule } from "../api/profiles.ts";
 import {
+  extractUnmatchedPattern,
+  formatByteSize,
+  formatLocalTimestamp,
   splitPath,
   statusTone,
   summarizeActions,
   summarizeCondition,
   summarizeConditions,
+  summarizeRuleNatural,
   watchModeTone,
 } from "./viewFormat.ts";
 
@@ -25,6 +29,8 @@ const dict: Record<string, string> = {
   "rules.condition.exif": "EXIF",
   "rules.enum.modified": "Modified",
   "rules.enum.hidden": "Hidden",
+  "rules.summary_any_item": "All matching items",
+  "rules.summary_action_with_target": "{action} to {target}",
 };
 
 const t = (key: string, params: Record<string, unknown> = {}) =>
@@ -119,4 +125,48 @@ test("summarizeActions extracts action chain, target destination, and permanent-
     destination: undefined,
     permanentDelete: true,
   });
+});
+
+test("summarizeRuleNatural produces readable single-line rule sentences", () => {
+  const photoRule: Rule = {
+    id: "r1",
+    name: "Photos",
+    enabled: true,
+    target_kind: "file",
+    filter_mode: "all",
+    conditions: [{ type: "name_glob", pattern: "*.jpg; *.png" }],
+    actions: [{ type: "move", destination: "D:\\Photos\\{modified:YYYY-MM}" }],
+    continue_matching: false,
+  };
+  assert.equal(
+    summarizeRuleNatural(photoRule, t, actionName),
+    "Photos · *.jpg; *.png → MOVE to D:\\Photos\\{modified:YYYY-MM}",
+  );
+  const noCond: Rule = {
+    ...photoRule,
+    conditions: [],
+    actions: [{ type: "delete", permanent: false }],
+  };
+  assert.equal(
+    summarizeRuleNatural(noCond, t, actionName),
+    "Photos · All matching items → Recycle Bin",
+  );
+});
+
+test("formatByteSize, formatLocalTimestamp, and extractUnmatchedPattern handle edge cases", () => {
+  assert.equal(formatByteSize(0), "0 B");
+  assert.equal(formatByteSize(512), "512 B");
+  assert.equal(formatByteSize(1536), "1.5 KB");
+  assert.equal(formatByteSize(1_488_978), "1.42 MB");
+  assert.equal(formatByteSize(-10), "0 B");
+
+  const ts = formatLocalTimestamp(Date.UTC(2026, 11, 16, 8, 30));
+  assert.match(ts, /^\d{4}-\d{2}-\d{2} \d{2}:\d{2}$/);
+  assert.equal(formatLocalTimestamp(Number.NaN), "");
+
+  assert.equal(extractUnmatchedPattern("C:\\Inbox\\Quarterly.PDF"), "*.pdf");
+  assert.equal(extractUnmatchedPattern("C:\\Inbox\\archive.tar.gz"), "*.gz");
+  assert.equal(extractUnmatchedPattern("C:\\Inbox\\README"), "README");
+  assert.equal(extractUnmatchedPattern("C:\\Inbox\\.gitignore"), ".gitignore");
+  assert.equal(extractUnmatchedPattern("C:\\Inbox\\trailing."), "trailing.");
 });

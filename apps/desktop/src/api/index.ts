@@ -19,6 +19,8 @@ export type DropPreviewStep = {
 export type DropPreviewChain = {
   chain_index: number;
   source: string;
+  source_size?: number | null;
+  source_modified_ms?: number | null;
   selected_by_default: boolean;
   requires_high_risk_approval: boolean;
   risks: LocalizedMessage[];

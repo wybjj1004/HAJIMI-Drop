@@ -225,6 +225,8 @@ pub struct DropPreview {
 pub struct DropPreviewChain {
     pub chain_index: u32,
     pub source: String,
+    pub source_size: Option<u64>,
+    pub source_modified_ms: Option<i64>,
     pub selected_by_default: bool,
     pub requires_high_risk_approval: bool,
     pub risks: Vec<LocalizedMessage>,
@@ -756,6 +758,8 @@ fn preview_summary(id: &str, pending: &PendingDrop) -> DropPreview {
                 DropPreviewChain {
                     chain_index: index as u32,
                     source: chain.source.path.clone(),
+                    source_size: Some(chain.source.size),
+                    source_modified_ms: i64::try_from(chain.source.mtime_nanos / 1_000_000).ok(),
                     selected_by_default: !chain.steps.is_empty()
                         && chain.default_selected
                         && !requires_high_risk_approval,

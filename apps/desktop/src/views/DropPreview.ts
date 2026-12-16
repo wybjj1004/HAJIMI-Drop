@@ -11,11 +11,12 @@ import {
   type PreviewSnapshot,
 } from "../api";
 import { badge, banner, icon, node, pathFlow, pathLabel } from "./panel";
-import { statusTone } from "./viewFormat";
+import { extractUnmatchedPattern, formatByteSize, formatLocalTimestamp, statusTone } from "./viewFormat";
 
 const controller = createPreviewController(undefined, renderSnapshot);
 let locale: Locale | undefined;
 let initialized = false;
+let onCreateRule: ((pattern: string) => void) | undefined;
 
 function translatedMessage(message: LocalizedMessage, t: ReturnType<typeof translator>) {
   return t(message.key, message.params);
@@ -129,6 +130,34 @@ function renderChain(
 
   const children: HTMLElement[] = [chainHead];
 
+  // Per-file metadata: full path, size, and local modified time
+  const metaRow = node("div", "", "preview-file-meta");
+  metaRow.append(node("code", chain.source, "preview-full-path"));
+  const metaBadges = node("div", "", "preview-file-meta-badges");
+  if (typeof chain.source_size === "number") {
+    metaBadges.append(
+      badge(
+        `${t("settings.preview_file_size")}: ${formatByteSize(chain.source_size)}`,
+        "neutral",
+        "mono-badge",
+      ),
+    );
+  }
+  if (typeof chain.source_modified_ms === "number") {
+    const formattedTime = formatLocalTimestamp(chain.source_modified_ms);
+    if (formattedTime) {
+      metaBadges.append(
+        badge(
+          `${t("settings.preview_file_modified")}: ${formattedTime}`,
+          "neutral",
+          "mono-badge",
+        ),
+      );
+    }
+  }
+  if (metaBadges.childElementCount > 0) metaRow.append(metaBadges);
+  children.push(metaRow);
+
   if (chain.matches.length) {
     const matches = node("div", "", "preview-matches");
     for (const match of chain.matches) {
@@ -145,12 +174,34 @@ function renderChain(
     children.push(matches);
   }
 
+  const unmatched = chain.matches.length === 0 || chain.steps.length === 0;
   if (chain.steps.length) {
     const list = node("ol", "", "preview-steps");
     for (const step of chain.steps) list.append(renderStep(step, t));
     children.push(list);
-  } else {
-    children.push(node("p", t("settings.preview_no_actions"), "muted-text"));
+  }
+
+  if (unmatched) {
+    const pattern = extractUnmatchedPattern(chain.source);
+    const unmatchedRow = node("div", "", "preview-unmatched-row");
+    if (!chain.steps.length) {
+      unmatchedRow.append(node("p", t("settings.preview_no_actions"), "muted-text"));
+    }
+    if (onCreateRule) {
+      const createBtn = actionButton(
+        t("settings.preview_create_rule", { pattern }),
+        async () => {
+          const dialog = document.querySelector<HTMLDialogElement>("#drop-preview");
+          if (dialog?.open) dialog.close();
+          onCreateRule?.(pattern);
+          await controller.reject(plan.id);
+          if (dialog?.open) dialog.close();
+        },
+        { disabled: locked, cls: "preview-create-rule-btn" },
+      );
+      unmatchedRow.append(createBtn);
+    }
+    children.push(unmatchedRow);
   }
 
   if (chain.requires_high_risk_approval || chain.risks.length) {
@@ -326,8 +377,9 @@ function renderSnapshot(snapshot: PreviewSnapshot) {
   if (!snapshot.pending.length && !snapshot.outcomes.length && dialog.open) dialog.close();
 }
 
-export function renderDropPreviews(next: Locale) {
+export function renderDropPreviews(next: Locale, createRule?: (pattern: string) => void) {
   locale = next;
+  if (createRule) onCreateRule = createRule;
   const t = translator(locale);
   updateHeading(t);
   document.querySelector("#preview-status")!.textContent = t("settings.preview_waiting_decision");

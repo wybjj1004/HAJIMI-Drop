@@ -18,10 +18,14 @@ pub struct BasicMatcher {
 
 #[derive(Debug)]
 pub(super) enum BasicCondition {
-    Glob {
+    NameGlob {
+        includes: Vec<Pattern>,
+        excludes: Vec<Pattern>,
+        sensitive: bool,
+    },
+    PathGlob {
         pattern: Pattern,
         sensitive: bool,
-        path: bool,
     },
     Regex(Regex),
     Extension {
@@ -81,18 +85,13 @@ impl BasicCondition {
             Condition::NameGlob {
                 pattern,
                 case_sensitive,
-            } => Self::Glob {
-                pattern: compile_glob(pattern, *case_sensitive, index, "name_glob")?,
-                sensitive: *case_sensitive,
-                path: false,
-            },
+            } => compile_name_glob(pattern, *case_sensitive, index)?,
             Condition::PathGlob {
                 pattern,
                 case_sensitive,
-            } => Self::Glob {
+            } => Self::PathGlob {
                 pattern: compile_glob(pattern, *case_sensitive, index, "path_glob")?,
                 sensitive: *case_sensitive,
-                path: true,
             },
             Condition::NameRegex {
                 pattern,
@@ -147,12 +146,25 @@ impl BasicCondition {
         name: &str,
     ) -> Option<bool> {
         Some(match self {
-            Self::Glob {
-                pattern,
+            Self::NameGlob {
+                includes,
+                excludes,
                 sensitive,
-                path: use_path,
-            } => pattern.matches_with(
-                &fold(if *use_path { path } else { name }, *sensitive),
+            } => {
+                let folded = fold(name, *sensitive);
+                let options = MatchOptions {
+                    case_sensitive: true,
+                    require_literal_separator: true,
+                    require_literal_leading_dot: false,
+                };
+                if excludes.iter().any(|p| p.matches_with(&folded, options)) {
+                    false
+                } else {
+                    includes.is_empty() || includes.iter().any(|p| p.matches_with(&folded, options))
+                }
+            }
+            Self::PathGlob { pattern, sensitive } => pattern.matches_with(
+                &fold(path, *sensitive),
                 MatchOptions {
                     case_sensitive: true,
                     require_literal_separator: true,
@@ -185,6 +197,41 @@ impl BasicCondition {
             }
         })
     }
+}
+
+fn compile_name_glob(
+    pattern: &str,
+    sensitive: bool,
+    index: usize,
+) -> Result<BasicCondition, CoreError> {
+    if pattern.is_empty() {
+        return Ok(BasicCondition::NameGlob {
+            includes: vec![compile_glob("", sensitive, index, "name_glob")?],
+            excludes: Vec::new(),
+            sensitive,
+        });
+    }
+    let mut includes = Vec::new();
+    let mut excludes = Vec::new();
+    for raw in pattern.split(';') {
+        let token = raw.trim();
+        if token.is_empty() {
+            return Err(config_error("matcher.glob_invalid", index, "name_glob"));
+        }
+        if let Some(excluded) = token.strip_prefix('/') {
+            if excluded.is_empty() {
+                return Err(config_error("matcher.glob_invalid", index, "name_glob"));
+            }
+            excludes.push(compile_glob(excluded, sensitive, index, "name_glob")?);
+        } else {
+            includes.push(compile_glob(token, sensitive, index, "name_glob")?);
+        }
+    }
+    Ok(BasicCondition::NameGlob {
+        includes,
+        excludes,
+        sensitive,
+    })
 }
 
 fn compile_glob(

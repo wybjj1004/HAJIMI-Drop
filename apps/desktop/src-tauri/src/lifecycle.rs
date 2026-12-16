@@ -376,6 +376,15 @@ pub fn export_profile(
     host.with_host(|h| h.export_profile(expected.as_deref()))
 }
 
+#[tauri::command(async)]
+pub fn copy_rule_to_profile(
+    host: tauri::State<'_, DesktopHost>,
+    target_profile_id: String,
+    rule_json: String,
+) -> Result<String, LocalizedMessage> {
+    host.with_host(|h| h.copy_rule_to_profile(&target_profile_id, &rule_json))
+}
+
 impl Services {
     fn start(app: &AppHandle, pipe: Pipe) -> Result<Self, Box<dyn std::error::Error>> {
         let host = Arc::new(Mutex::new(Host::open(

@@ -350,6 +350,65 @@ impl Host {
         self.profile_state()
     }
 
+    pub fn copy_rule_to_profile(
+        &mut self,
+        target_profile_id: &str,
+        rule_json: &str,
+    ) -> Result<String, CoreError> {
+        let mut rule: hajimi_core::Rule = serde_json::from_str(rule_json)
+            .map_err(|_| LocalizedMessage::new("cli.invalid_rule"))?;
+        let valid = |s: &str| !s.trim().is_empty() && !s.contains('\0');
+        if !valid(&rule.id) || !valid(&rule.name) || rule.actions.is_empty() {
+            return Err(LocalizedMessage::new("cli.invalid_rule").into());
+        }
+        if !self.config.catalog.current(&self.paths) {
+            return Err(LocalizedMessage::new("rules.changed").into());
+        }
+        let mut target = self
+            .config
+            .catalog
+            .profiles
+            .get(target_profile_id)
+            .cloned()
+            .ok_or_else(|| LocalizedMessage::new("drop.profile_unavailable"))?;
+        let path = self
+            .config
+            .catalog
+            .files
+            .get(target_profile_id)
+            .cloned()
+            .ok_or_else(|| LocalizedMessage::new("drop.profile_unavailable"))?;
+        let existing: HashSet<String> = target.rules.iter().map(|r| r.id.clone()).collect();
+        if existing.contains(&rule.id) {
+            let base = rule.id.clone();
+            let mut n = 2u32;
+            loop {
+                let candidate = format!("{base}-{n}");
+                if !existing.contains(&candidate) {
+                    rule.id = candidate;
+                    break;
+                }
+                n = n
+                    .checked_add(1)
+                    .ok_or_else(|| LocalizedMessage::new("rules.write_failed"))?;
+            }
+        }
+        let assigned_id = rule.id.clone();
+        target.rules.push(rule);
+        validate_identity(&target).map_err(LocalizedMessage::new)?;
+        Planner::validate_profile(&target)?;
+        let text = target.to_json()?;
+        publish(&path, &text, true).map_err(write_error)?;
+        self.config
+            .catalog
+            .profiles
+            .insert(target_profile_id.to_owned(), target);
+        if self.config.catalog.selected() == Some(target_profile_id) {
+            self.invalidate_previews();
+        }
+        Ok(assigned_id)
+    }
+
     pub fn export_profile(&self, expected: Option<&str>) -> Result<PathBuf, CoreError> {
         self.check_expected(expected)?;
         let text = expected.ok_or_else(|| LocalizedMessage::new("drop.profile_unavailable"))?;
@@ -421,6 +480,62 @@ mod tests {
         move_new(&staged, &target)?;
         assert!(!staged.try_exists()?);
         assert_eq!(fs::read_to_string(target)?, "ready");
+        Ok(())
+    }
+
+    #[test]
+    fn copy_rule_to_profile_appends_validates_deduplicates_and_keeps_active_profile(
+    ) -> Result<(), Box<dyn std::error::Error>> {
+        let dir = Scratch::new()?;
+        let data = dir.0.join("data");
+        fs::create_dir(&data)?;
+        let paths = DataPaths::new(crate::paths::Mode::Portable, data)?;
+        let mut host = Host::open(paths.clone())?;
+
+        let first = host.save_profile(
+            r#"{"schema_version":1,"id":"work","name":"Work","rules":[{"id":"r1","name":"Docs","enabled":true,"target_kind":"file","filter_mode":"all","conditions":[{"type":"name_glob","pattern":"*.pdf","case_sensitive":false}],"actions":[{"type":"ignore","on_error":"stop"}],"continue_matching":false}]}"#,
+            true,
+            None,
+        )?;
+        let second = host.save_profile(
+            r#"{"schema_version":1,"id":"photos","name":"Photos","rules":[{"id":"r1","name":"Existing","enabled":true,"target_kind":"file","filter_mode":"all","conditions":[{"type":"name_glob","pattern":"*.jpg","case_sensitive":false}],"actions":[{"type":"ignore","on_error":"stop"}],"continue_matching":false}]}"#,
+            true,
+            first.json.as_deref(),
+        )?;
+        let active_before = host.select_profile("work", second.json.as_deref())?;
+
+        let rule_json = r#"{"id":"r1","name":"Copied rule","enabled":true,"target_kind":"file","filter_mode":"all","conditions":[{"type":"name_glob","pattern":"*.jpg; *.png; /thumb_*","case_sensitive":false}],"actions":[{"type":"move","destination":"C:\\Sorted\\Photos\\{modified:YYYY-MM}\\{filename}","conflict_policy":"rename_new","on_error":"stop"}],"continue_matching":false}"#;
+        let assigned = host.copy_rule_to_profile("photos", rule_json)?;
+        assert_eq!(assigned, "r1-2");
+        assert_eq!(host.config.catalog.selected(), Some("work"));
+        assert_eq!(host.profile_state()?.json, active_before.json);
+
+        // Saving the active profile with its prior expected snapshot still succeeds.
+        host.save_profile(
+            r#"{"schema_version":1,"id":"work","name":"Work Renamed","rules":[]}"#,
+            false,
+            active_before.json.as_deref(),
+        )?;
+
+        // Invalid rule and missing target profile are rejected cleanly.
+        assert!(host.copy_rule_to_profile("missing", rule_json).is_err());
+        assert!(host
+            .copy_rule_to_profile("photos", r#"{"id":"bad","name":"Bad","actions":[]}"#)
+            .is_err());
+        assert!(host
+            .copy_rule_to_profile(
+                "photos",
+                r#"{"id":"bad2","name":"Bad","enabled":true,"target_kind":"file","filter_mode":"all","conditions":[],"actions":[{"type":"move","destination":"relative/path.txt","conflict_policy":"rename_new","on_error":"stop"}]}"#,
+            )
+            .is_err());
+
+        // Persisted target profile reloads with both rules intact.
+        let reopened = Host::open(paths)?;
+        let photos = &reopened.config.catalog.profiles["photos"];
+        assert_eq!(photos.rules.len(), 2);
+        assert_eq!(photos.rules[0].id, "r1");
+        assert_eq!(photos.rules[1].id, "r1-2");
+        assert_eq!(photos.rules[1].name, "Copied rule");
         Ok(())
     }
 }

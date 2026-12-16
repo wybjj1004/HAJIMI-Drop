@@ -135,3 +135,55 @@ export function summarizeActions(
   const permanentDelete = rule.actions.some((a) => a.type === "delete" && a.permanent === true);
   return { label, destination, permanentDelete };
 }
+
+export function summarizeRuleNatural(
+  rule: Rule,
+  t: TranslateFn,
+  actionName: (kind: string, permanent?: boolean) => string,
+): string {
+  let matchPhrase: string;
+  if (!rule.conditions.length) {
+    matchPhrase = t("rules.summary_any_item");
+  } else if (rule.conditions.length === 1 && rule.filter_mode === "all") {
+    matchPhrase = summarizeCondition(rule.conditions[0], t);
+  } else {
+    const cond = summarizeConditions(rule, t);
+    matchPhrase = `${cond.modeTag} · ${cond.detail}`;
+  }
+  const act = summarizeActions(rule, actionName);
+  const actionPhrase = act.destination
+    ? t("rules.summary_action_with_target", { action: act.label, target: act.destination })
+    : act.label;
+  return `${rule.name} · ${matchPhrase} → ${actionPhrase}`;
+}
+
+export function formatByteSize(bytes: number): string {
+  if (!Number.isFinite(bytes) || bytes < 0) return "0 B";
+  if (bytes < 1024) return `${Math.round(bytes)} B`;
+  const units = ["KB", "MB", "GB", "TB"];
+  let value = bytes / 1024;
+  let unit = 0;
+  while (value >= 1024 && unit < units.length - 1) {
+    value /= 1024;
+    unit++;
+  }
+  return `${value.toFixed(unit === 0 ? 1 : 2)} ${units[unit]}`;
+}
+
+export function formatLocalTimestamp(ms: number): string {
+  if (!Number.isFinite(ms)) return "";
+  const d = new Date(ms);
+  if (Number.isNaN(d.getTime())) return "";
+  const pad = (n: number) => String(n).padStart(2, "0");
+  return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())} ${pad(d.getHours())}:${pad(d.getMinutes())}`;
+}
+
+export function extractUnmatchedPattern(sourcePath: string): string {
+  const { name } = splitPath(sourcePath);
+  if (!name) return "*";
+  const dot = name.lastIndexOf(".");
+  if (dot > 0 && dot < name.length - 1) {
+    return `*.${name.slice(dot + 1).toLowerCase()}`;
+  }
+  return name;
+}

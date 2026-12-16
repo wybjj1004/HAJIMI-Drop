@@ -42,6 +42,7 @@ fn register<R: tauri::Runtime>(builder: tauri::Builder<R>, paths: DataPaths) -> 
         lifecycle::save_profile,
         lifecycle::select_profile,
         lifecycle::export_profile,
+        lifecycle::copy_rule_to_profile,
         lifecycle::get_pending_drop_previews,
         lifecycle::refresh_drop_preview,
         lifecycle::get_drop_execution_result,

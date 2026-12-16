@@ -639,3 +639,115 @@ fn unicode_folding_and_glob_literals_have_documented_limits() -> TestResult {
     }
     Ok(())
 }
+
+// Catches regressions in classic DropIt ';' multi-wildcards, '/' exclusions, and invalid tokens.
+#[test]
+fn name_glob_supports_semicolon_multi_wildcards_and_slash_exclusions() -> TestResult {
+    for (pattern, path, sensitive, expected) in [
+        (
+            "*.jpg; *.png; /thumb_*",
+            "C:\\Pics\\holiday.JPG",
+            false,
+            true,
+        ),
+        ("*.jpg; *.png; /thumb_*", "C:\\Pics\\icon.png", false, true),
+        (
+            "*.jpg; *.png; /thumb_*",
+            "C:\\Pics\\thumb_01.jpg",
+            false,
+            false,
+        ),
+        (
+            "*.jpg; *.png; /thumb_*",
+            "C:\\Pics\\THUMB_01.JPG",
+            false,
+            false,
+        ),
+        (
+            "*.jpg; *.png; /thumb_*",
+            "C:\\Pics\\THUMB_01.jpg",
+            true,
+            true,
+        ),
+        (
+            "*.jpg; *.png; /thumb_*",
+            "C:\\Pics\\notes.pdf",
+            false,
+            false,
+        ),
+        ("/*.tmp", "C:\\Work\\report.docx", false, true),
+        ("/*.tmp", "C:\\Work\\draft.TMP", false, false),
+        ("/*.tmp; /*.bak", "C:\\Work\\draft.bak", false, false),
+        ("/*.tmp; /*.bak", "C:\\Work\\draft.txt", false, true),
+        (
+            "É*.txt; 报告*.pdf; /报告_草稿*",
+            "docs/É文.TXT",
+            false,
+            true,
+        ),
+        (
+            "É*.txt; 报告*.pdf; /报告_草稿*",
+            "docs/报告_终稿.pdf",
+            false,
+            true,
+        ),
+        (
+            "É*.txt; 报告*.pdf; /报告_草稿*",
+            "docs/报告_草稿1.pdf",
+            false,
+            false,
+        ),
+    ] {
+        assert_eq!(
+            check(
+                Condition::NameGlob {
+                    pattern: pattern.into(),
+                    case_sensitive: sensitive
+                },
+                path
+            )?,
+            expected,
+            "{pattern}: {path}"
+        );
+    }
+
+    for bad in [
+        " ",
+        ";",
+        "*.jpg;",
+        ";*.jpg",
+        "*.jpg; ; *.png",
+        "/",
+        "*.jpg; /",
+        "*.jpg; /[",
+    ] {
+        let error = check(
+            Condition::NameGlob {
+                pattern: bad.into(),
+                case_sensitive: false,
+            },
+            "photo.jpg",
+        )
+        .err()
+        .ok_or("invalid multi-glob accepted")?;
+        assert_eq!(error.message.key, "matcher.glob_invalid", "{bad}");
+        assert_eq!(error.message.params["condition_type"], "name_glob");
+    }
+
+    // PathGlob stays strictly lexical and does not treat leading '/' as exclusion.
+    assert!(check(
+        Condition::PathGlob {
+            pattern: "/var/log/*.log".into(),
+            case_sensitive: true,
+        },
+        "/var/log/app.log",
+    )?);
+    assert!(!check(
+        Condition::PathGlob {
+            pattern: "/var/log/*.log".into(),
+            case_sensitive: true,
+        },
+        "/etc/hosts",
+    )?);
+    Ok(())
+}

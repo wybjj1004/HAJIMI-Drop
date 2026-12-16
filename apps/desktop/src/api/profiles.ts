@@ -36,19 +36,27 @@ export function stringify(value: unknown) {
   });
 }
 
-export function encode(profile: Profile) {
-  const copy = structuredClone(profile);
-  for (const rule of copy.rules) {
-    for (const c of rule.conditions) {
-      const key = c.type === "size" ? "bytes" : c.type === "date" ? "unix_seconds" : null;
-      if (key && typeof c[key] === "string") {
-        if (!/^-?\d+$/.test(c[key])) throw "rules.integer";
-        const n = BigInt(c[key]);
-        if (key === "bytes" ? BigInt.asUintN(64, n) !== n : BigInt.asIntN(64, n) !== n) throw "rules.integer";
-        c[key] = Number.isSafeInteger(Number(n)) ? Number(n) : n;
-      }
+function normalizeRuleIntegers(rule: Rule) {
+  for (const c of rule.conditions) {
+    const key = c.type === "size" ? "bytes" : c.type === "date" ? "unix_seconds" : null;
+    if (key && typeof c[key] === "string") {
+      if (!/^-?\d+$/.test(c[key])) throw "rules.integer";
+      const n = BigInt(c[key]);
+      if (key === "bytes" ? BigInt.asUintN(64, n) !== n : BigInt.asIntN(64, n) !== n) throw "rules.integer";
+      c[key] = Number.isSafeInteger(Number(n)) ? Number(n) : n;
     }
   }
+}
+
+export function encode(profile: Profile) {
+  const copy = structuredClone(profile);
+  for (const rule of copy.rules) normalizeRuleIntegers(rule);
+  return stringify(copy);
+}
+
+export function encodeRule(rule: Rule) {
+  const copy = structuredClone(rule);
+  normalizeRuleIntegers(copy);
   return stringify(copy);
 }
 
@@ -62,6 +70,8 @@ export function decodeFile(bytes: Uint8Array) {
 }
 
 export const getProfiles = () => invoke<State>("get_profiles");
+export const copyRuleToProfile = (targetProfileId: string, rule: Rule) =>
+  invoke<string>("copy_rule_to_profile", { targetProfileId, ruleJson: encodeRule(rule) });
 
 export function move<T>(items: T[], from: number, to: number) {
   if (from >= 0 && from < items.length && to >= 0 && to < items.length) {

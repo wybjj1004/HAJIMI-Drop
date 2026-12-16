@@ -1256,3 +1256,21 @@ fn partial_copy_pending_never_replays_via_host_or_rescan() -> Result {
     assert_eq!(fs::read_dir(&root)?.count(), 2);
     Ok(())
 }
+
+#[test]
+fn drop_preview_populates_source_size_and_modified_ms() -> Result {
+    let f = Fixture::new()?;
+    let input = f.0.join("report.txt");
+    fs::write(&input, b"0123456789abcdef")?;
+    let mut host = Host::open(f.1.clone())?;
+    let mut notes = Notices::default();
+    let preview = host
+        .drop_paths(vec![input], true, &mut notes)
+        .ok_or("expected preview")?;
+    assert_eq!(preview.chains.len(), 1);
+    assert_eq!(preview.chains[0].source_size, Some(16));
+    assert!(preview.chains[0]
+        .source_modified_ms
+        .is_some_and(|ms| ms > 0));
+    Ok(())
+}
