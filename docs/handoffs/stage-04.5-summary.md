@@ -1,17 +1,56 @@
-# Stage 4.5 体验精修阶段交接（经典 DropIt × PecoFence）
+# Stage 4.5 体验精修与全仓审计整改阶段交接（经典 DropIt × PecoFence）
 
-`stage/s4.5-ux-polish` 从 `4fb36bf` 起步，四步原子产品改动（`S4.5-01`–`S4.5-04`）均按三层会话协议由独立开发子会话实现并经阶段主会话独立核查 diff、重跑全套单测/构建/格式/严格 Clippy 后串行提交至 `3ffb236`。候选 `3ffb236` 在本机 Windows 11 x64（120 DPI、解锁桌面）已完成**全量离线 CI（`windows-ci.ps1` 退出 `0`，Rust **435** 项 + 前端 **69** 项零失败零忽略，零修改 `Cargo.lock`）**与**两套完整 Release 探针（`s404-probe.ps1` 与 `s403-probe.ps1` 均退出 `0`，60 点整树内存逐点复算 0 偏差且全部满足 M0 Private Bytes 红线，stderr 均为 0 字节，退出 5 秒后归属进程为零）**。
+`stage/s4.5-ux-polish` 从 `4fb36bf` 起步，先后完成了两阶段完整交付并全部严格遵循三层会话协议（单写开发子会话原子实现 → 阶段主会话独立核查 diff 与重跑全套单测/构建/格式/严格 Clippy → 串行提交）：
 
-## 提交清单（`4fb36bf..3ffb236`）
+1. **体验精修主线（`S4.5-01`–`S4.5-04`，`8fefb66`..`3ffb236`）**：经典 DropIt 浮窗手势与 4 字段极速规则表单、PecoFence 减噪偏好设置、监控/历史精修、Explorer SendTo 与全量备份/恢复。
+2. **全仓深度审计 P0/P1 清零整改（`S4.5-R1`–`S4.5-R6`，`f1c3d4a`..`S4.5-R6`）**：围绕全仓审计报告中 **9 项 P0** 与 **14 项 P1** 缺陷完成 100% 根因修复与回归测试闭环，并在最新候选提交 `e3cabbd` 上完成本机 Windows 11 x64（120 DPI、解锁桌面）**全量离线 CI（`windows-ci.ps1` 退出 `0`，Rust **507** 项 + 前端 **81** 项零失败零忽略，`Cargo.lock` 零修改）**与**两套完整 Release 探针（`s404-probe.ps1` 与 `s403-probe.ps1` 均退出 `0`，60 点整树内存逐点复算 0 偏差且全部满足 M0 Private Bytes 红线，stderr 均为 0 字节，退出 5 秒后归属进程为零）**。
+
+## 提交清单（`4fb36bf..HEAD`）
 
 | 步骤与交接 | 提交 | 可复核的行为 |
 |---|---|---|
 | [S4.5-01](S4.5-01.md) | `8fefb66` | 纯 Win32 `IFileOpenDialog` 原生文件夹与图像选择器、接入 `AutostartProvider`（「开机自启动」与「启动时隐藏到托盘」`startup.json` 原子持久化）、PecoFence 减噪偏好设置（主题与 4 套浮窗样式可视化缩略预览卡片、`ⓘ` 轻提示） |
 | [S4.5-02](S4.5-02.md) | `6839046` | 经典 DropIt 浮窗高频手势（底部单行显示活动 Profile 名、`WM_MOUSEWHEEL` 滚轮切配置、`WM_LBUTTONDBLCLK` 双击收起至托盘、锁定位置 + `Shift` 拖动、贴边自动隐藏半透明感应条、`Ctrl`+拖入文件夹以安全 `Review` + 非递归加入监控并通知确认）、向后兼容 `FloatingSettings`（`small` 84px / `medium` 104px / `large` 128px）、纯 Win32 WIC 多格式（PNG/JPG/ICO/BMP）32-bit 预乘 BGRA 解码与按 Profile 绑定图标、设置修改实时预览 |
 | [S4.5-03](S4.5-03.md) | `a72653e` | 经典 DropIt 4 字段极速规则表单（① 名称 → ② 匹配文件支持 `;` 多通配符与 `/` 排除及正则切换 → ③ 动作 → ④ 目标位置含原生「浏览文件夹…」与分类「插入占位符 ▾」）↔ 可折叠高级模式无损共用底层模型；自然语言规则摘要、双击编辑、复制/跨 Profile 复制、`Ctrl+N` / `Del` / `Ctrl+Click` 快捷键、空配置 3 张安全入门模板；审批预览窗单文件元信息与未命中 `+ 为 *.ext 创建规则` 直达（保留高危默认不选与二次批准铁律） |
-| [S4.5-04](S4.5-04.md) | `3ffb236` | 监控页原生「浏览文件夹…」、`SettingsCard` + 内联三态分段开关（`自动`/`待审`/`暂停`）、折叠 `.dropitignore`；历史页紧凑单行筛选条与撤销状态胶囊；资源管理器「发送到（SendTo）」COM 快捷方式集成（含便携模式退出清理选项与 `--send-to` 单实例命名管道/冷启动转发）；全量 Profiles + 设置一键原子备份与先验校验恢复；整阶段 CI 与双 Release 探针证据归档 |
+| [S4.5-04](S4.5-04.md) | `3ffb236` | 监控页原生「浏览文件夹…」、`SettingsCard` + 内联三态分段开关（`自动`/`待审`/`暂停`）、折叠 `.dropitignore`；历史页紧凑单行筛选条与撤销状态胶囊；资源管理器「发送到（SendTo）」COM 快捷方式集成（含便携模式退出清理选项与 `--send-to` 单实例命名管道/冷启动转发）；全量 Profiles + 设置一键原子备份与先验校验恢复；首轮整阶段 CI 与双探针证据归档 |
+| 阶段初版汇总 | `4722652` | 初版 Stage 4.5 验收汇总与 60 点探针数据 |
+| 审计整改计划 | `a6f8ecc` | `docs/plans/stage-04.5-audit-remediation.md`（9 P0 + 14 P1 整改规划与验收门禁） |
+| [S4.5-R1](S4.5-R1.md) | `f1c3d4a` | `hajimi-core` 安全边界、防 DoS 炸弹与归档预检加固（`P0-05`/`P0-06`/`P0-07`/`P0-08`/`P0-09`/`P1-05b`/`P1-13a`） |
+| [S4.5-R2](S4.5-R2.md) | `5bec518` | `hajimi-core` 计划器二次校验、公共不动点目标探测、账本/撤销一致性、惰性求值与监控可靠边界（`P1-06`/`P1-07`/`P1-08`/`P1-09b,d`/`P1-10`） |
+| [S4.5-R3](S4.5-R3.md) | `42d97f9` | `hajimi-platform` + `hajimi-ipc` + `hajimi-cli` 回收站 COM 进度槽、MOTW 保留与本地卷兼容、WIC 内存流白名单、凭据命名空间与内存清零、命名管道 SID/IL/超时/上限加固与 `probe-pipe` 门控（`P0-01`/`P0-07b`/`P1-01`/`P1-02a`/`P1-03`/`P1-04`/`P1-05a`/`P1-09c`） |
+| [S4.5-R4](S4.5-R4.md) | `3f54815` | `apps/desktop/src-tauri` 消除主线程死锁与 8+ 同步命令异步化、备份 `Auto -> Review` 降级与字节级事务回滚、缺失监控目录降级启动、`GetAsyncKeyState` 与 Win32 浮窗全面加固、重复 JSON 键拒绝、后端残留图标裁剪与结果关闭持久化（`P0-02`/`P0-03`/`P0-04`/`P1-02b`/`P1-06c`/`P1-09a`/`P1-11`/`P1-12`/`P1-13b`/`P1-14d,e` 后端） |
+| [S4.5-R5](S4.5-R5.md) | `e3cabbd` | `apps/desktop/src` + `locales` 前端 6 项 P1 交互/状态同步/本地化闭环（`.content` 拖拽滚屏、快捷匹配索引同步与空值清理、备份清草稿与 `localStorage` 自愈及全视图刷新、浮窗残留图标裁剪、结果关闭持久化与审批按钮状态联动、统一 `formatLocalizedMessage` + `zh-CN` 错字修复 + `package.json` 自动发现全量测试，`P1-14a..f`） |
+| [S4.5-R6](S4.5-R6.md) | 本提交 | 最新整阶段离线 CI、双完整 Release 探针、60 点整树内存复算、证据归档与全仓审计 P0/P1 闭环汇总 |
 
-## `3ffb236` 整阶段离线 CI 与 Release 探针回归
+## 全仓审计 P0/P1 整改闭环对照表（9 P0 + 14 P1 全部清零）
+
+| 审计编号 | 级别 | 缺陷摘要与核心根因修复 | 修复提交 | 对应回归测试 |
+|---|---|---|---|---|
+| **P0-01** | P0 | `TrashProvider::move_to_trash` 实现 COM `IFileOperationProgressSink`（静态 vtable + 原子引用计数），`PreDeleteItem` 遇无 `TSF_DELETE_RECYCLE_IF_POSSIBLE` 立即返回 `E_ABORT` 阻断静默永久删除，`PostDeleteItem` 强校验 `psi_newly_created` 非空 | `42d97f9` (S4.5-R3) | `windows::tests::recycle_sink_refuses_permanent_delete_downgrade_with_e_abort`<br>`windows::tests::recycle_sink_rejects_missing_newly_created_recycle_item`<br>`windows::tests::recycle_sink_com_vtable_refuses_downgrade_and_releases_cleanly`<br>`windows::tests::recycle_completion_requires_success_and_no_aborted_operations`<br>`windows_platform_tests::recycle_own_unicode_file_and_nonempty_directory` |
+| **P0-02** | P0 | 备份恢复强制将所有有效 `MonitorMode::Auto` 降级为 `MonitorMode::Review`（回传 `watches_downgraded`），恢复后严禁触发 `engine.rescan`，前端展示双语安全降级提示 | `3f54815` (S4.5-R4)<br>`e3cabbd` (S4.5-R5) | `backup::tests::restore_backup_downgrades_auto_watches_to_review_and_never_auto_executes`<br>`preferences.test.ts::formatBackupRestoreMessage formats downgraded automatic watch notice in both zh-CN and en-US` |
+| **P0-03** | P0 | 备份恢复前完成全量预检与路径校验，RAII `RestoreTransaction` 暂存所有相关配置文件并写入新槽位，任何失败逆序字节级回滚，全部成功 `commit` 后才清理旧槽位 | `3f54815` (S4.5-R4) | `backup::tests::restore_backup_rolls_back_all_files_byte_for_byte_on_failure`<br>`backup::tests::corrupt_or_invalid_backup_is_rejected_without_mutating_existing_state`<br>`backup::tests::full_backup_roundtrip_restores_profiles_settings_language_and_skips_missing_watches` |
+| **P0-04** | P0 | `i18n::load_locale` 在 `window.set_title`/`run_on_main_thread` 前释放 `language.0` 锁；修复 `import_full_backup` 交叉锁序；6 个拖放审批命令与 3 个浮窗命令（及 `dismiss_drop_execution_result`）全部改为 `#[tauri::command(async)]` + `spawn_blocking` | `3f54815` (S4.5-R4) | `i18n::tests::load_locale_and_backup_restore_do_not_deadlock_under_concurrent_access`<br>`i18n::tests::dismiss_drop_execution_result_command_clears_cached_result_across_webview_reopen` |
+| **P0-05** | P0 | `LazyFileContext::exif_value` 对 JPEG 流式扫描仅读 `<= 64 KiB` APP1（支持 `> 16 MiB` 原图），调用 `kamadak-exif` 前强制 `validate_tiff_ifds` 阻断子 IFD 环路/DAG 指数爆炸（`<= 16` IFD、`<= 4,096` 条目） | `f1c3d4a` (S4.5-R1) | `matcher_metadata_tests::crafted_sub_ifd_bomb_in_tiff_and_jpeg_returns_none_quickly`<br>`matcher_metadata_tests::valid_jpeg_over_16mib_extracts_exif_from_streaming_app1_header` |
+| **P0-06** | P0 | 以已有 `regex::RegexBuilder`（`size_limit(256 KiB)`）实现线性时间 `GlobPattern` 替换 `matcher/basic.rs` 与 `watcher/ignore.rs` 中的 `glob 0.3.4` 指数回溯；限定 `.dropitignore`（`<= 64 KiB`/`1024` 规则/`512B` 模式）及 `legacy_template` 修饰符上限 | `f1c3d4a` (S4.5-R1) | `matcher_basic_tests::overlapping_star_glob_runs_in_linear_time_without_backtracking`<br>`watch_router_tests::overlapping_star_ignore_glob_runs_in_linear_time`<br>`watch_router_tests::oversized_dropitignore_file_rules_and_patterns_are_bounded`<br>`legacy_template_tests::chained_date_separator_amplification_downgrades_safely_without_oom` |
+| **P0-07** | P0 | `hajimi_core::is_windows_reserved_name` 统一覆盖首点前 stem 去尾空格、`CONIN$`/`CONOUT$`/`CLOCK$`、`COM0..9`/`LPT0..9` 与上标 `¹²³`，由 `template.rs`、`archive.rs`、`windows_fs.rs::path_check` 共同复用 | `f1c3d4a` (S4.5-R1)<br>`42d97f9` (S4.5-R3) | `template_tests::shared_windows_reserved_names_cover_trailing_spaces_clock_zero_and_superscripts`<br>`archive_tests::every_format_rejects_windows_reserved_device_name_variants`<br>`windows_fs_tests::reserved_windows_device_names_with_spaces_or_superscripts_are_rejected` |
+| **P0-08** | P0 | Unicode BiDi/RTLO 控制字符纳入 `template::illegal()` 与 `planner::deceptive()` 并扩展 14 个高危脚本/执行后缀；软删除隔离名改为确定性有界 SHA-256 `.hajimi-q-{hex16}` 且不对隔离名误判 `deceptive` | `f1c3d4a` (S4.5-R1) | `template_tests::bidi_and_rtlo_control_characters_are_rejected_as_literals_and_sanitized_in_interpolations`<br>`planner_tests::deceptive_bidi_rtlo_and_expanded_script_extensions_flag_risk`<br>`planner_tests::soft_delete_quarantine_is_deterministic_bounded_and_not_deceptive_for_normal_exe` |
+| **P0-09** | P0 | `archive::zip_preflight` 仅扫描末尾 `<= 65,557` 字节 EOCD 窗口并严格校验偏移对齐与 ZIP64，消除嵌套 Store 模式 `.zip`/`.docx` 误报同时阻断尾部追加多态 ZIP；`extract*` 统一对齐 `512 MiB` 上限 | `f1c3d4a` (S4.5-R1) | `archive_tests::zip_preallocation_uses_both_eocd_counts_and_rejects_zip64`<br>`archive_tests::store_mode_nested_zip_and_docx_roundtrip_without_preflight_false_positive`<br>`archive_tests::zip_preflight_rejects_trailing_bytes_and_appended_polyglot`<br>`archive_tests::preview_extract_and_extract_share_512mib_archive_limit` |
+| **P1-01** | P1 | `WindowsFs::streams` 白名单放行 `:Zone.Identifier:$DATA` 并经 `propagate_motw` 有界透传 MOTW（继续严拒未知 ADS）；`eligible` 支持本地 `NTFS`/`ReFS`/`exFAT`/`FAT32`；`copy_tree` 支持 2 秒 mtime 粒度容差 | `42d97f9` (S4.5-R3) | `windows_fs::tests::classify_local_volume_accepts_safe_local_filesystems_and_rejects_remote`<br>`windows_fs::tests::stream_allowlist_accepts_default_and_motw_only`<br>`windows_fs_tests::motw_zone_identifier_allowed_and_preserved_while_unknown_ads_rejected`<br>`fs_ops_tests::copy_tree_tolerates_fat32_two_second_mtime_granularity_and_rejects_large_drift` |
+| **P1-02** | P1 | `is_unsafe_external_path` / `is_unsafe_local_path` 全局拦截 UNC/设备/重解析点路径；WIC 改为 `FILE_FLAG_OPEN_REPARSE_POINT \| FILE_FLAG_OPEN_NO_RECALL` 读入 `<= 16 MiB` 内存流（`IWICStream::InitializeFromMemory`）并白名单校验 `{PNG,JPEG,ICO,BMP}` 容器；覆盖 `backup`/`drop_window`/`startup` | `42d97f9` (S4.5-R3)<br>`3f54815` (S4.5-R4) | `windows_image::tests::rejects_unc_mixed_slash_and_device_paths_without_network_io`<br>`windows_image::tests::rejects_disguised_non_whitelisted_gif_and_tiff_containers`<br>`windows_image::tests::rejects_reparse_point_ancestor_and_oversized_image`<br>`backup::tests::backup_rejects_unc_device_and_reparse_image_paths`<br>`startup::tests::normalize_initial_dir_rejects_unc_device_relative_and_reparse_paths` |
+| **P1-03** | P1 | 命名管道改用用户 SID 派生默认名 + Medium-IL SDDL + 双端 SID/IL 校验、`RunPaths`/`DropPaths` 双向 `<= 2048` 路径上限、`call_with_timeouts`（5s/60s）、写回后 50ms 排空防慢客户端饿死；`hajimi-cli` 增 `probe-pipe` 门控在普通 Release 禁用 `HAJIMI_DROP_PIPE` 覆盖并适配 `s403-probe.ps1` | `42d97f9` (S4.5-R3) | `windows_pipe::tests::default_pipe_name_is_deterministic_and_sid_derived`<br>`windows_pipe::tests::live_pipe_grants_only_current_user_owner_with_medium_integrity_label`<br>`ipc_tests::run_paths_and_drop_paths_enforce_2048_path_cap_before_handler`<br>`ipc_tests::windows::oversized_run_paths_frame_is_rejected_before_server_handler`<br>`ipc_tests::windows::call_with_timeouts_splits_connect_and_execution_deadlines`<br>`ipc_tests::windows::post_reply_slow_clients_cannot_starve_worker_pool` |
+| **P1-04** | P1 | `SecretStore` 强制 `HAJIMI-Drop:` 目标名前缀与 ASCII `[A-Za-z0-9._-]` 字符集校验、空指针 blob 保护，以及基于 `write_volatile` + `compiler_fence` 的凭据与目标名内存清零 | `42d97f9` (S4.5-R3) | `windows::tests::credential_target_name_enforces_namespace_prefix_and_charset`<br>`windows::tests::zeroize_helpers_clear_buffers`<br>`windows_platform_tests::credentials_roundtrip_binary_empty_and_cleanup_even_on_unwind`<br>`windows_platform_tests::credential_validation_errors_do_not_disclose_reference_or_payload` |
+| **P1-05** | P1 | `P1-05a`：`WindowsFs::create_file` 加入 `DELETE` 访问权限消除异常孤儿临时文件；`P1-05b`：ZIP/7z/tar.gz 解压膨胀比炸弹守卫（双语键 `archive.bomb_suspected`）与 tar.gz 尾部零块上限 | `f1c3d4a` (S4.5-R1)<br>`42d97f9` (S4.5-R3) | `windows_fs::tests::create_file_error_cleanup_removes_temp_orphan`<br>`archive_tests::expansion_ratio_bombs_are_rejected_with_bomb_suspected_key` |
+| **P1-06** | P1 | `Planner::build_verified` 对 `RenameNew`/`within_plan` 最终目标执行 `inspect` 复核并强校对单文件 SHA-256 掉包、放行目录安全 `RenameNew`/`Skip`；公共迭代不动点探测 `discover_targets_fixed_point` 贯穿 core / CLI / desktop | `5bec518` (S4.5-R2)<br>`42d97f9` (S4.5-R3)<br>`3f54815` (S4.5-R4) | `planner_tests::build_verified_rejects_equal_size_same_mtime_sha256_tamper`<br>`planner_tests::build_verified_checks_rename_new_and_within_plan_final_target_existence`<br>`planner_tests::occupied_directory_allows_rename_new_and_skip_but_forbids_overwrite`<br>`planner_tests::discover_targets_fixed_point_resolves_double_collision_a_and_a_1`<br>`cli_tests::cli_rename_new_multi_hop_collision_discovers_fixed_point_target`<br>`commands::tests::desktop_plan_resolves_multi_round_rename_collision` |
+| **P1-07** | P1 | 启动清理孤立 `watch_intents`、提交前不落 `watch_receipts`、`anti_retrigger.path_key` 索引迁移（含目录祖先/mtime/过期校验）、`Undo::record` 预检/祖先绑定与提交前失败释放 claim、`Executor::run` 必然结案与 NTP 时钟回拨钳制及无条件清理 staging | `5bec518` (S4.5-R2) | `ledger_tests::anti_retrigger_uses_path_key_index_and_respects_mtime_and_expiry_with_1000_plus_rows`<br>`ledger_tests::anti_retrigger_protects_children_of_undone_directory`<br>`ledger_tests::startup_reopen_cleans_orphaned_watch_intents_left_after_crash`<br>`watch_scheduler_tests::pre_commit_cancelled_execution_does_not_write_watch_receipt_and_allows_reprocessing`<br>`executor_tests::executor_run_always_finishes_run_on_uncertain_and_replace_cleans_stage_without_receipt`<br>`undo_tests::undo_record_checks_recovery_binds_ancestors_and_releases_precommit_claim`<br>`undo_tests::undo_record_blocks_when_run_has_unpaired_started_intent` |
+| **P1-08** | P1 | 补齐 `NodeMetadata.hidden`；`LazyFileContext`/`IgnoreFilter`/`WatchEngine` 全面收口至 `FsPlatform`；监控调度器先基础条件再惰性 I/O；`Template::uses_hash()` AST 检测避免转义误触发；`manifest_with_control` 透传取消点 | `5bec518` (S4.5-R2) | `fs_ops_tests::manifest_with_control_honors_cancellation_checkpoint`<br>`matcher_metadata_tests::lazy_file_context_with_platform_routes_reads_through_fs_platform`<br>`watch_scheduler_tests::non_matching_bin_file_does_zero_content_or_exif_or_hash_reads`<br>`watch_scheduler_tests::escaped_hash_literal_template_does_not_trigger_hashing`<br>`watch_scheduler_tests::ignore_filter_from_dir_with_platform_routes_reads_through_fs_platform` |
+| **P1-09** | P1 | `P1-09a` 桌面冷启动缺失监控目录降级保留不崩溃；`P1-09b` `WatchEngine::start` 单目录降级与 `SQLITE_BUSY` 事务批防吞丢；`P1-09c` 核心与 Win32 `FileLockProbe` 支持只读文件并拒重解析点；`P1-09d` Auto 模式透传 `FileAttribute::Hidden` | `5bec518` (S4.5-R2)<br>`42d97f9` (S4.5-R3)<br>`3f54815` (S4.5-R4) | `commands::tests::missing_watch_folder_degrades_gracefully_at_startup_without_crashing`<br>`watch_engine_tests::start_degrades_single_missing_folder_without_blocking_valid_folders`<br>`watch_engine_tests::poll_preserves_batch_on_transient_sqlite_busy_and_retries_cleanly`<br>`watch_engine_tests::default_lock_probe_accepts_readonly_files`<br>`windows_platform_tests::lock_probe_allows_idle_readonly_file_detects_exclusive_lock_and_rejects_junction`<br>`watch_scheduler_tests::hidden_attribute_rule_executes_in_auto_mode_via_node_metadata_hidden` |
+| **P1-10** | P1 | `self_move_suppressions`/`seen_emitted` 设立 `50,000` 容量上限与补扫淘汰、`notify` 改为有界 `sync_channel(8192)` 溢出触发补扫、嵌套 `Paused`/非递归子目录严格阻断向父级 `Auto` 穿透 | `5bec518` (S4.5-R2) | `watch_engine_tests::tracked_maps_respect_capacity_bounds_and_rescan_evicts_deleted_entries`<br>`watch_engine_tests::rescan_skips_nested_paused_child_subtree_under_parent_auto`<br>`watch_router_tests::nested_paused_or_non_recursive_child_blocks_fallthrough_to_parent_auto` |
+| **P1-11** | P1 | `drop_window.rs` 将 `Ctrl`+拖放与 `Shift`+拖动改用 `GetAsyncKeyState` 并仅校验最高位 `0x8000` | `3f54815` (S4.5-R4) | `drop_window::tests::async_key_helper_checks_high_bit_not_toggle_bit` |
+| **P1-12** | P1 | `drop_window.rs` 补齐 `WM_DPICHANGED`/`BeginPaint` 判空、`checked_mul` DIB 算术、多屏饱和几何、消除 `RefCell` 重入借用、拖拽/菜单防误折叠、副屏拔除坐标钳制、DPI 贴边半透明恢复与关停 `IsWindow` 守卫 | `3f54815` (S4.5-R4) | `drop_window::tests::detect_snap_edge_clamp_opacity_and_dib_math_handle_extremes_and_unplugged_monitor` |
+| **P1-13** | P1 | `P1-13a`：`legacy_import` 含未迁移约束规则一律降级为 `ActionSpec::Unknown` 并修正 `**` 边界与同义反复测试；`P1-13b`：`backup.rs` 单遍 `UniqueKeyDeserializer` 拒绝嵌套重复 JSON 键并限集合 `<= 256` | `f1c3d4a` (S4.5-R1)<br>`3f54815` (S4.5-R4) | `legacy_import_tests::dangerous_missing_unknown_fields_never_default_to_authorized_actions`<br>`legacy_import_tests::special_legacy_rules_are_disabled_not_reinterpreted_as_and_or_plain_globs`<br>`backup::tests::validate_backup_rejects_duplicate_json_keys_and_oversized_collections` |
+| **P1-14** | P1 | 覆盖 `a`–`f` 全 6 项：`.content` 拖拽滚屏、快捷匹配索引同步与空值清理、备份恢复清草稿 + `localStorage` 自愈 + 全视图刷新、前后端残留 Profile 图标裁剪、结果关闭持久化（`dismiss_drop_execution_result`）与审批按钮状态联动、全前端统一 `formatLocalizedMessage`（1-based 索引与 reason 翻译）+ `zh-CN` 错字修复 + `package.json` 全量测试自动发现 | `3f54815` (S4.5-R4)<br>`e3cabbd` (S4.5-R5) | `ruleDrag.test.ts` (+2)、`ruleForm.test.ts` (+2)、`profiles.test.ts` (+2)、`preferences.test.ts` (+2)、`dropPreview.test.ts` (+3)、`viewFormat.test.ts` (+1)、`drop_window::tests::prune_stale_profile_images_and_unsafe_paths_are_rejected_or_scrubbed`、`commands::tests::dismiss_execution_result_removes_entry_and_is_idempotent` |
+
+## 最新 `S4.5-R6`（`e3cabbd`）整阶段离线 CI 与双 Release 探针回归
 
 在仓库根目录、外置 `$env:CARGO_TARGET_DIR='E:\hajimi-s4-stage04-target'` 下串行执行：
 
@@ -22,46 +61,47 @@ pwsh -NoProfile -File apps/desktop/scripts/s404-probe.ps1
 pwsh -NoProfile -File apps/desktop/scripts/s403-probe.ps1
 ```
 
-- **全量离线 CI**：[ci.txt](evidence/S4.5-04/ci.txt) 与 [ci.exit](evidence/S4.5-04/ci.exit) 退出码 `0`。
+- **全量离线 CI**：[ci.txt](evidence/S4.5-R6/ci.txt) 与 [ci.exit](evidence/S4.5-R6/ci.exit) 退出码 `0`。
   - `test-probes.ps1`：通过。
-  - 前端单测：`pnpm --dir apps/desktop test` 共 **69 项**通过、0 失败（较 M1 基线 47 项净增 22 项，覆盖主题/浮窗预览卡片、4 字段↔高级双向无损往返、复制/跨 Profile 复制、快捷键、入门模板、未命中建规则、监控三态分段与 `.dropitignore` 折叠、历史撤销状态胶囊、SendTo 与全量备份 IPC、`zh-CN`/`en-US` key 100% 一致性及 `index.html` CSP 静态核查）。
+  - 前端单测：`pnpm --dir apps/desktop test`（`node --test "src/**/*.test.ts"`）共 **81 项**通过、0 失败、0 跳过（较整改前 69 项净增 +12 项，较 M1 基线 47 项净增 +34 项）。
   - 前端生产构建：`pnpm --dir apps/desktop build`（`tsc --noEmit && vite build`，26 modules）通过。
   - Rust 格式/离线构建/严格 Clippy：`cargo fmt --all -- --check`、`cargo build --offline --locked --workspace`、工作区与 `hajimi-desktop`（默认 / `lifecycle-probe` / `custom-protocol`）严格 Clippy（`-D warnings`）全部退出 `0`，`Cargo.lock` 全程零修改。
-  - Rust 测试：`cargo test --offline --locked --workspace -j 2` 共 **435 项**通过（27 个非空测试组，0 失败、0 忽略；较 M1 基线 408 项净增 27 项，含 Win32 原生对话框、WIC 多格式图像解码、SendTo 隔离目录所有权保护、`NameGlob` `;`/`/` 匹配、跨 Profile 复制规则、`Ctrl`+拖入安全监控、`DropPaths` IPC 与全量备份/恢复测试）。
+  - Rust 测试：`cargo test --offline --locked --workspace -j 2` 共 **507 项**通过（27 个非空测试组，0 失败、0 忽略；较整改前 435 项净增 +72 项，较 M1 基线 408 项净增 +99 项：`hajimi-cli` 21、`hajimi-core` 279、`hajimi-desktop` 96、`hajimi-ipc` 19、`hajimi-platform` 92）。
 - **完整 Release 探针**：
-  - [s404.exit](evidence/S4.5-04/s404.exit) 退出 `0`（现场目录 `target/s404-1502a7be10ac424ebe77bb05cb01ce3f`，`stderr.txt` 与 `second.stderr.txt` 均为 `0` 字节，退出 5 秒后归属进程为 `0`）。探针版 `hajimi-desktop.exe` 为 `16,555,520` bytes，普通 `custom-protocol` Release 为 `16,498,176` bytes。
-  - [s404 事件](evidence/S4.5-04/s404/events.txt) 记录：120 DPI 下默认 `Medium`（104 逻辑像素）实测 `130×130` 物理像素，`floating_saved visible=false/true x=321 y=246 opacity=54/88`，`floating_paint center=ffcd60 beside=6d583f alpha=224`，GDI/USER 句柄计数 `floating_show (gdi=8 user=9)` → `floating_hide (gdi=8 user=9)` → `floating_destroyed (gdi=8 user=8)` → `floating_rebuilt (gdi=8 user=9)`（零句柄泄漏），销毁重建 HWND `3082470` → `3213542` 恢复 `(321, 246)`；低风险混合文件+目录直出、总是预览与 `.pdf.exe` 双扩展名分流预览、关窗与最小化两次销毁 WebView 及 `shutdown true true` 全部通过。
-  - [s403.exit](evidence/S4.5-04/s403.exit) 退出 `0`（现场目录 `target/s403-9c0fc367ae8746529b3c7b9c153b4dd2`，宿主 PID `38128`，二次实例 PID `34840` 退出 `0`，`stderr.txt` 为 `0` 字节，退出 5 秒后归属进程为 `0`）。[s403 管道记录](evidence/S4.5-04/s403/cli.txt)与[事件](evidence/S4.5-04/s403/events.txt)验证二次启动退出 `0`、三项 CLI（中文重命名 `0` / `.pdf.exe` `NeedsReview` `1` / `ProfileMismatch` `1`）、真实目录监控通知及 `shutdown true true` 全部正常。
+  - [s404.exit](evidence/S4.5-R6/s404.exit) 退出 `0`（现场目录 `target/s404-f088c8bdf7344113a377c88b2105b401`，`stderr.txt` 与 `second.stderr.txt` 均为 `0` 字节，退出 5 秒后归属进程为 `0`）。探针版 `hajimi-desktop.exe` 为 `17,042,432` bytes，普通 `custom-protocol` Release 为 `16,830,976` bytes。
+  - [s404 事件](evidence/S4.5-R6/s404/events.txt) 记录：120 DPI 下默认 `Medium`（104 逻辑像素）实测 `130×130` 物理像素，`floating_saved visible=false/true x=321 y=246 opacity=54/88`，`floating_paint center=ffcd60 beside=6d583f alpha=224`，GDI/USER 句柄计数 `floating_show (gdi=8 user=9)` → `floating_hide (gdi=8 user=9)` → `floating_destroyed (gdi=8 user=8)` → `floating_rebuilt (gdi=8 user=9)`（零句柄泄漏），销毁重建 HWND `1313032` → `16715516` 恢复 `(321, 246)`；低风险混合文件+目录直出、总是预览与 `.pdf.exe` 双扩展名分流预览、关窗与最小化两次销毁 WebView 及 `shutdown true true` 全部通过。
+  - [s403.exit](evidence/S4.5-R6/s403.exit) 退出 `0`（现场目录 `target/s403-43d215cd4365414786857e3b6dd473f0`，宿主 PID `41076` 退出 `0`，二次实例 PID `42108` 退出 `0`，`stderr.txt` 为 `0` 字节，退出 5 秒后归属进程为 `0`；探针版 `hajimi-drop.exe` 为 `6,315,520` bytes，普通 Release 为 `6,315,008` bytes）。[s403 管道记录](evidence/S4.5-R6/s403/cli.txt) 与 [事件](evidence/S4.5-R6/s403/events.txt) 验证二次启动退出 `0`、三项 CLI（中文重命名 `0` / `.pdf.exe` `NeedsReview` `1` / `ProfileMismatch` `1`）、真实目录监控通知及 `shutdown true true` 全部正常。
 
-## 60 点整树内存逐点复算（41 + 19）
+## 最新 60 点整树内存逐点复算（`S4.5-R6`，41 + 19）
 
-按 [s404 采样](evidence/S4.5-04/s404/samples.jsonl)（41 点）与 [s403 采样](evidence/S4.5-04/s403/samples.jsonl)（19 点）逐点核对 `sum(tree.private) == private`、`sum(tree.ws) == ws` 与 `tree.len == processes`，**60 点偏差为 0**，全部满足 M0 Private Bytes 门槛（隐藏/销毁 `< 20,000,000` bytes，浮窗可见 `≤ 60,000,000` bytes）：
+按 [s404 采样](evidence/S4.5-R6/s404/samples.jsonl)（41 点）与 [s403 采样](evidence/S4.5-R6/s403/samples.jsonl)（19 点）逐点核对 `sum(tree.private) == private`、`sum(tree.ws) == ws` 与 `tree.len == processes`，**60 点偏差为 0**，全部满足 M0 Private Bytes 门槛（隐藏/销毁 `< 20,000,000` bytes，浮窗可见 `≤ 60,000,000` bytes）：
 
 | 探针与状态 | 采样点数 | 最大进程数 | 最大 Private bytes | MB | MiB | 最大 WS bytes | WS MB | WS MiB | M0 门槛判定 |
 |---|---:|---:|---:|---:|---:|---:|---:|---:|---|
-| `s404` `tray_hidden`（托盘，浮窗隐藏） | 5 | 1 | 3,235,840 | 3.236 | 3.086 | 15,839,232 | 15.839 | 15.105 | 通过（`< 20 MB`） |
-| `s404` `floating_visible`（浮窗显示） | 5 | 1 | 3,207,168 | 3.207 | 3.059 | 15,892,480 | 15.892 | 15.156 | 通过（`≤ 60 MB`） |
-| `s404` `floating_destroyed`（浮窗销毁） | 5 | 1 | 3,170,304 | 3.170 | 3.023 | 16,048,128 | 16.048 | 15.305 | 通过（`< 20 MB`） |
-| `s404` `settings_open`（设置打开，单列开销） | 5 | 7 | 196,120,576 | 196.121 | 187.035 | 417,828,864 | 417.829 | 398.473 | 单列观察 |
-| `s404` `settings_closed`（设置关闭，浮窗可见） | 5 | 1 | 6,975,488 | 6.975 | 6.652 | 31,907,840 | 31.908 | 30.430 | 通过（`≤ 60 MB`） |
-| `s404` `minimized`（最小化销毁 WebView） | 1 | 1 | 7,876,608 | 7.877 | 7.512 | 32,292,864 | 32.293 | 30.797 | 通过（`≤ 60 MB`） |
+| `s404` `tray_hidden`（托盘，浮窗隐藏） | 5 | 1 | 4,042,752 | 4.043 | 3.855 | 17,379,328 | 17.379 | 16.574 | 通过（`< 20 MB`） |
+| `s404` `floating_visible`（浮窗显示） | 5 | 1 | 3,952,640 | 3.953 | 3.770 | 17,346,560 | 17.347 | 16.543 | 通过（`≤ 60 MB`） |
+| `s404` `floating_destroyed`（浮窗销毁） | 5 | 1 | 3,862,528 | 3.863 | 3.684 | 17,399,808 | 17.400 | 16.594 | 通过（`< 20 MB`） |
+| `s404` `settings_open`（设置打开，单列开销） | 5 | 7 | 210,014,208 | 210.014 | 200.285 | 438,808,576 | 438.809 | 418.480 | 单列观察 |
+| `s404` `settings_closed`（设置关闭，浮窗可见） | 5 | 1 | 7,966,720 | 7.967 | 7.598 | 33,107,968 | 33.108 | 31.574 | 通过（`≤ 60 MB`） |
+| `s404` `minimized`（最小化销毁 WebView） | 1 | 1 | 8,646,656 | 8.647 | 8.246 | 33,529,856 | 33.530 | 31.977 | 通过（`≤ 60 MB`） |
 | `s404` `after_exit`（退出 5 秒后） | 1 | 0 | 0 | 0.000 | 0.000 | 0 | 0.000 | 0.000 | 零残留 |
-| `s403` `tray_initial`（启动托盘常驻） | 5 | 1 | 3,190,784 | 3.191 | 3.043 | 15,425,536 | 15.426 | 14.711 | 通过（`< 20 MB`） |
-| `s403` `tray_after_close`（关窗后常驻） | 5 | 1 | 7,217,152 | 7.217 | 6.883 | 29,704,192 | 29.704 | 28.328 | 通过（`< 20 MB`） |
-| `s403` `tray_after_minimize`（最小化后常驻） | 5 | 1 | 7,692,288 | 7.692 | 7.336 | 29,970,432 | 29.970 | 28.582 | 通过（`< 20 MB`） |
+| `s403` `tray_initial`（启动托盘常驻） | 5 | 1 | 4,022,272 | 4.022 | 3.836 | 17,010,688 | 17.011 | 16.223 | 通过（`< 20 MB`） |
+| `s403` `tray_after_close`（关窗后常驻） | 5 | 1 | 8,212,480 | 8.212 | 7.832 | 33,153,024 | 33.153 | 31.617 | 通过（`< 20 MB`） |
+| `s403` `tray_after_minimize`（最小化后常驻） | 5 | 1 | 8,708,096 | 8.708 | 8.305 | 33,583,104 | 33.583 | 32.027 | 通过（`< 20 MB`） |
 | `s403` `after_exit`（退出 5 秒后） | 1 | 0 | 0 | 0.000 | 0.000 | 0 | 0.000 | 0.000 | 零残留 |
 
-`s404` 转换期最大观测为 `transition_8`（打开设置期间，7 进程：`226,713,600` Private / `435,990,528` WS bytes）；两探针退出后归属进程均为 `0`。
+`s404` 转换期最大观测为 `transition_8`（打开设置期间，7 进程：`230,735,872` Private / `445,943,808` WS bytes）；两探针退出后归属进程均为 `0`。（首轮 `S4.5-04` 历史基线证据仍完整保留在 [evidence/S4.5-04/](evidence/S4.5-04/)。）
 
 ## 架构与安全红线核验
 
-- **零重型框架 & 100% 离线**：纯 TypeScript + CSS 与纯 Rust/Win32 COM（`IFileOpenDialog` / `IFileSaveDialog` / WIC / `IShellLinkW`），全程零网络依赖、`Cargo.lock` 零变更。
-- **严守 `tauri.conf.json` CSP**：静态扫描确认零内联 `style=`、零 `<style>`、零内联脚本、`onclick=` 及 `innerHTML`。
-- **零硬编码文案**：`locales/zh-CN.json` 与 `locales/en-US.json` key 集合及参数由自动化单测验证 100% 一致。
-- **审批与安全边界不变**：`Ctrl`+拖入文件夹严格仅以 `MonitorMode::Review` + `recursive: false` 加入监控；SendTo `--send-to` 路径经 `DesktopHost::drop_paths` 完整走 `ExecutionPlan` 高危/冲突审批门禁；全量备份恢复在修改磁盘前全量预检，不自动开启 OS 自启/SendTo，不自动执行任何规则；预览窗高危默认不选与二次批准保持不变。
+- **零重型框架 & 100% 离线**：纯 TypeScript + CSS 与纯 Rust/Win32 COM（`IFileOpenDialog` / `IFileSaveDialog` / WIC / `IShellLinkW` / `IFileOperationProgressSink`），全程零网络依赖、`Cargo.lock` 零变更。
+- **严守 `tauri.conf.json` CSP**：静态扫描确认零 `innerHTML`/`outerHTML`/`insertAdjacentHTML`/`document.write`/`eval`/`new Function`/内联 `style=`/内联 `<style>`/内联脚本/`onclick=`。
+- **零硬编码文案**：`locales/zh-CN.json` 与 `locales/en-US.json` key 集合及占位符参数由 `hajimi-core` / `hajimi-platform` / `hajimi-desktop` / 前端 4 套自动化测试验证 100% 一致。
+- **审批与安全边界全面加固**：回收站 COM 进度槽严禁静默永久删除；备份恢复强制 `Auto -> Review` 降级、零自动执行、单遍去重反序列化与多文件字节级回滚；全链路拦截 UNC/设备/重解析点；命名管道 SID 派生 + Medium-IL SACL + 双向认证；EXIF 子 IFD 炸弹、线性 glob、解压膨胀比炸弹、BiDi/RTLO 与 Windows 保留名全覆盖。
 
 ## 已知限制与待人工目视复核项
 
 1. **原生 GUI 弹窗与真机桌面交互手势**：无头 CI 与自动化探针不弹出阻塞式系统文件对话框（`IFileOpenDialog`/`IFileSaveDialog`）或修改测试机真实 HKCU/SendTo，也未注入合成鼠标滚轮/物理双击/`Shift` 拖动/贴边滑出/Explorer 右键 SendTo 点击；上述逻辑均已拆分为纯函数与隔离目录/Mock 后端单测覆盖，建议在日常桌面实机使用时补充目视与交互抽验。
-2. **EXIF 模板占位符边界**：`hajimi-core::Template::parse` 当前支持文件/日期/计数器占位符而未实现 `{exif:...}` 目标路径插值（EXIF 匹配条件已支持）；占位符菜单的 EXIF/照片分组提供合法照片日期占位符并标注 EXIF 条件入口，确保所有插入模板均可通过 `Planner::validate_profile`。
-3. **12 组跨系统 / 多屏 DPI 真机矩阵**：仍按 M1 登记策略留待 1.0 发行前补测。
+2. **Cargo manifest `unused dependency glob` 提示**：为遵守 `--offline --locked` 与 `Cargo.lock` 零修改纪律，`crates/hajimi-core/Cargo.toml` 保留未使用的 `glob = "0.3.4"` 依赖（实际匹配已全部改为 `regex` 线性引擎，`-D warnings` 退出 `0`）；待后续联网升级窗口再清理 `Cargo.lock`。
+3. **非 NTFS 实机卷与 Low-IL 跨进程实跑**：测试机仅挂载本地 NTFS 分区并运行在 Medium-IL，ReFS/exFAT/FAT32 分类与 2s 容差已由单测覆盖，命名管道 Medium-IL SACL 已由 `GetSecurityInfo` 实机核验，跨 Low-IL 沙箱进程拒绝连接未在沙箱中实跑。
+4. **EXIF 模板占位符边界与 12 组跨系统 / 多屏 DPI 真机矩阵**：保持原 M1/S4.5 登记策略，留待 1.0 发行前补测。
