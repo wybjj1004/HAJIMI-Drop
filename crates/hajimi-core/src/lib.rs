@@ -1,6 +1,7 @@
 //! Cross-platform core models, planning, and verified filesystem operation contracts.
 
 pub mod archive;
+pub mod crypto;
 pub mod error;
 pub mod executor;
 pub mod fs_ops;
@@ -11,6 +12,7 @@ pub mod legacy_template;
 pub mod matcher;
 pub mod model;
 pub mod planner;
+pub mod split_join;
 pub mod template;
 pub mod undo;
 pub mod watcher;
