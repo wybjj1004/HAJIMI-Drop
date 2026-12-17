@@ -1,0 +1,57 @@
+D:\Program_code\cloudflare_worker\HAJIMI-Drop\target\s403-82b777433ea948d29fd5176ed624cd05
+
+> hajimi-desktop@ build D:\Program_code\cloudflare_worker\HAJIMI-Drop\apps\desktop
+> tsc --noEmit && vite build
+
+[36mvite v8.4.2 [32mbuilding client environment for production...[36m[39m
+transforming...
+✓ 26 modules transformed.
+rendering chunks...
+computing gzip size...
+dist/assets/icon-DtSxe9VG.svg     0.42 kB │ gzip:  0.25 kB
+dist/index.html                  37.90 kB │ gzip:  3.50 kB
+dist/assets/index-XYaNxiyX.css   45.61 kB │ gzip:  8.63 kB
+dist/assets/index-DXYiXcFL.js   151.36 kB │ gzip: 50.23 kB
+
+[32m✓ built in 90ms[39m
+   Compiling hajimi-cli v0.1.0 (D:\Program_code\cloudflare_worker\HAJIMI-Drop\crates\hajimi-cli)
+   Compiling hajimi-desktop v0.1.0 (D:\Program_code\cloudflare_worker\HAJIMI-Drop\apps\desktop\src-tauri)
+    Finished `release` profile [optimized] target(s) in 26.37s
+   Compiling hajimi-cli v0.1.0 (D:\Program_code\cloudflare_worker\HAJIMI-Drop\crates\hajimi-cli)
+   Compiling hajimi-desktop v0.1.0 (D:\Program_code\cloudflare_worker\HAJIMI-Drop\apps\desktop\src-tauri)
+    Finished `release` profile [optimized] target(s) in 25.73s
+startup n=1 Private=3948544 WS=17145856
+tray_initial n=1 Private=4091904 WS=17268736
+tray_initial n=1 Private=4091904 WS=17268736
+tray_initial n=1 Private=4091904 WS=17268736
+tray_initial n=1 Private=4091904 WS=17268736
+tray_initial n=1 Private=4091904 WS=17268736
+settings_1 n=7 Private=196648960 WS=405962752
+tray_after_close n=1 Private=8368128 WS=33984512
+tray_after_close n=1 Private=8368128 WS=33984512
+tray_after_close n=1 Private=8368128 WS=33984512
+tray_after_close n=1 Private=8368128 WS=33984512
+tray_after_close n=1 Private=8368128 WS=33988608
+settings_2 n=7 Private=194416640 WS=410206208
+tray_after_minimize n=1 Private=8953856 WS=34537472
+tray_after_minimize n=1 Private=8953856 WS=34537472
+tray_after_minimize n=1 Private=8953856 WS=34537472
+tray_after_minimize n=1 Private=8953856 WS=34148352
+tray_after_minimize n=1 Private=8953856 WS=34148352
+after_exit n=0 Private=0 WS=0
+ready
+open 13306978
+close 13306978
+destroyed
+settings_closed floating_visible=true
+reply RunPaths { outcomes: [Applied { run_id: 1 }] }
+reply RunPaths { outcomes: [NeedsReview] }
+notice 1 0 true
+reply Rejected { reason: ProfileMismatch }
+notice 1 0 true
+open 789536
+minimize 789536
+destroyed
+settings_closed floating_visible=true
+floating_destroyed gdi=13 user=14
+shutdown true true

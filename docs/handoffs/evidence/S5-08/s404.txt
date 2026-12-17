@@ -1,0 +1,121 @@
+Evidence: D:\Program_code\cloudflare_worker\HAJIMI-Drop\target\s404-c84aecf5481d4a15b2435e2bf4a22405
+
+> hajimi-desktop@ build D:\Program_code\cloudflare_worker\HAJIMI-Drop\apps\desktop
+> tsc --noEmit && vite build
+
+[36mvite v8.4.2 [32mbuilding client environment for production...[36m[39m
+transforming...
+✓ 26 modules transformed.
+rendering chunks...
+computing gzip size...
+dist/assets/icon-DtSxe9VG.svg     0.42 kB │ gzip:  0.25 kB
+dist/index.html                  37.90 kB │ gzip:  3.50 kB
+dist/assets/index-XYaNxiyX.css   45.61 kB │ gzip:  8.63 kB
+dist/assets/index-DXYiXcFL.js   151.36 kB │ gzip: 50.23 kB
+
+[32m✓ built in 88ms[39m
+   Compiling subtle v2.6.1
+   Compiling curve25519-dalek v4.1.3
+   Compiling inout v0.1.4
+   Compiling curve25519-dalek-derive v0.1.1
+   Compiling opaque-debug v0.3.1
+   Compiling base64ct v1.8.3
+   Compiling rand_core v0.6.4
+   Compiling signature v2.2.0
+   Compiling aead v0.5.2
+   Compiling windows v0.58.0
+   Compiling hajimi-ipc v0.1.0 (D:\Program_code\cloudflare_worker\HAJIMI-Drop\crates\hajimi-ipc)
+   Compiling ed25519 v2.2.3
+   Compiling digest v0.10.7
+   Compiling universal-hash v0.5.1
+   Compiling cipher v0.4.4
+   Compiling poly1305 v0.8.0
+   Compiling password-hash v0.5.0
+   Compiling blake2 v0.10.6
+   Compiling sha2 v0.10.9
+   Compiling chacha20 v0.9.1
+   Compiling chacha20poly1305 v0.10.1
+   Compiling argon2 v0.5.3
+   Compiling ed25519-dalek v2.2.0
+   Compiling hajimi-core v0.1.0 (D:\Program_code\cloudflare_worker\HAJIMI-Drop\crates\hajimi-core)
+   Compiling hajimi-platform v0.1.0 (D:\Program_code\cloudflare_worker\HAJIMI-Drop\crates\hajimi-platform)
+   Compiling hajimi-desktop v0.1.0 (D:\Program_code\cloudflare_worker\HAJIMI-Drop\apps\desktop\src-tauri)
+    Finished `release` profile [optimized] target(s) in 45.01s
+   Compiling hajimi-desktop v0.1.0 (D:\Program_code\cloudflare_worker\HAJIMI-Drop\apps\desktop\src-tauri)
+    Finished `release` profile [optimized] target(s) in 29.77s
+startup n=1 Private=3923968 WS=16994304
+tray_hidden n=1 Private=4075520 WS=17596416
+tray_hidden n=1 Private=4075520 WS=17596416
+tray_hidden n=1 Private=4075520 WS=17596416
+tray_hidden n=1 Private=4075520 WS=17596416
+tray_hidden n=1 Private=4075520 WS=17596416
+transition_0 n=1 Private=4079616 WS=17612800
+floating_visible n=1 Private=3985408 WS=17563648
+floating_visible n=1 Private=3985408 WS=17563648
+floating_visible n=1 Private=3985408 WS=17563648
+floating_visible n=1 Private=3985408 WS=17563648
+floating_visible n=1 Private=3985408 WS=17563648
+transition_1 n=1 Private=3989504 WS=17625088
+transition_2 n=1 Private=4026368 WS=17707008
+transition_3 n=1 Private=3981312 WS=17715200
+floating_destroyed n=1 Private=3919872 WS=17682432
+floating_destroyed n=1 Private=3919872 WS=17682432
+floating_destroyed n=1 Private=3919872 WS=17682432
+floating_destroyed n=1 Private=3919872 WS=17682432
+floating_destroyed n=1 Private=3919872 WS=17682432
+transition_4 n=1 Private=3940352 WS=17698816
+transition_5 n=1 Private=4026368 WS=18276352
+transition_6 n=1 Private=4550656 WS=20975616
+transition_7 n=7 Private=156860416 WS=354340864
+transition_8 n=7 Private=232542208 WS=439267328
+settings_open n=7 Private=210882560 WS=429412352
+settings_open n=7 Private=210886656 WS=429408256
+settings_open n=7 Private=210890752 WS=429420544
+settings_open n=7 Private=210862080 WS=429408256
+settings_open n=7 Private=210862080 WS=429408256
+transition_9 n=6 Private=175267840 WS=353968128
+settings_closed n=1 Private=8302592 WS=33906688
+settings_closed n=1 Private=8302592 WS=33906688
+settings_closed n=1 Private=8302592 WS=33906688
+settings_closed n=1 Private=8302592 WS=33906688
+settings_closed n=1 Private=8269824 WS=33890304
+transition_10 n=3 Private=12214272 WS=46690304
+transition_11 n=7 Private=212332544 WS=429318144
+minimized n=1 Private=8613888 WS=34242560
+transition_12 n=0 Private=0 WS=0
+after_exit n=0 Private=0 WS=0
+floating_initially_hidden
+ready
+notice 3 0 true
+floating_show hwnd=13175906 dpi=120 width=130 height=130 x=1758 y=816 visible=true gdi=8 user=9
+floating_moved x=321 y=246
+floating_saved visible=false x=321 y=246 opacity=54
+floating_paint center=ffcd60 beside=6d583f alpha=224
+floating_saved visible=true x=321 y=246 opacity=88
+floating_hide hwnd=13175906 dpi=120 width=130 height=130 x=321 y=246 visible=false gdi=8 user=9
+floating_destroyed gdi=8 user=8
+floating_rebuilt hwnd=13241442 dpi=120 width=130 height=130 x=321 y=246 visible=true gdi=8 user=9
+route_auto submitted paths=2 preview=false
+native_drop paths=2 preview=false
+pending_previews count=0
+route_preview submitted paths=1 preview=true
+native_drop paths=1 preview=true
+pending_previews count=1
+preview_window_open id=drop-39088-1 label=settings
+notice 1 0 true
+route_risk submitted paths=1 preview=true
+native_drop paths=1 preview=true
+pending_previews count=2
+preview_window_open id=drop-39088-2 label=settings
+notice 1 0 true
+open 4326246
+close 4326246
+destroyed
+settings_closed floating_visible=true
+open 2625468
+minimize 2625468
+destroyed
+settings_closed floating_visible=true
+floating_destroyed gdi=13 user=15
+shutdown true true
+Host exit=0; evidence retained at D:\Program_code\cloudflare_worker\HAJIMI-Drop\target\s404-c84aecf5481d4a15b2435e2bf4a22405
