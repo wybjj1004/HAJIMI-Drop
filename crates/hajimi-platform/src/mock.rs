@@ -2,10 +2,14 @@
 
 use crate::{
     AutostartProvider, ClipboardContent, ClipboardProvider, FileLockProbe, FilePropertiesProvider,
-    FilePropertiesUpdate, OpenWithProvider, PlatformError, PlatformErrorKind, PlatformOperation,
-    PrintProvider, SecretStore, SendToProvider, ShortcutProvider, ShortcutRequest, TrashProvider,
+    FilePropertiesUpdate, HttpsClient, OpenWithProvider, PlatformError, PlatformErrorKind,
+    PlatformOperation, PrintProvider, SecretStore, SendToProvider, ShortcutProvider,
+    ShortcutRequest, TrashProvider, UpdaterError,
 };
+use hajimi_core::updater::validate_https_url;
 use std::collections::{BTreeMap, BTreeSet};
+use std::fs::{self, OpenOptions};
+use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::sync::Mutex;
 
@@ -392,5 +396,107 @@ impl hajimi_core::M2Services for MockPlatform {
     ) -> Result<(), hajimi_core::LocalizedMessage> {
         OpenWithProvider::open_with(self, executable, arguments, target)
             .map_err(crate::platform_error_to_localized)
+    }
+}
+
+#[derive(Default)]
+struct MockHttpsState {
+    responses: BTreeMap<String, Result<Vec<u8>, UpdaterError>>,
+    global_fault: Option<UpdaterError>,
+    requested_urls: Vec<String>,
+}
+
+/// Deterministic, thread-safe in-memory [`HttpsClient`] test double. Never opens network sockets.
+#[derive(Default)]
+pub struct MockHttpsClient {
+    state: Mutex<MockHttpsState>,
+}
+
+impl MockHttpsClient {
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    pub fn set_response(&self, url: impl Into<String>, body: impl Into<Vec<u8>>) {
+        self.state
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .responses
+            .insert(url.into(), Ok(body.into()));
+    }
+
+    pub fn set_url_error(&self, url: impl Into<String>, error: UpdaterError) {
+        self.state
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .responses
+            .insert(url.into(), Err(error));
+    }
+
+    pub fn set_global_fault(&self, error: Option<UpdaterError>) {
+        self.state
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .global_fault = error;
+    }
+
+    pub fn requested_urls(&self) -> Vec<String> {
+        self.state
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .requested_urls
+            .clone()
+    }
+
+    pub fn clear_recorded(&self) {
+        self.state
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .requested_urls
+            .clear();
+    }
+
+    fn resolve_payload(&self, url: &str, max_bytes: u64) -> Result<Vec<u8>, UpdaterError> {
+        let mut guard = self.state.lock().unwrap_or_else(|e| e.into_inner());
+        guard.requested_urls.push(url.to_owned());
+        validate_https_url(url)?;
+        if let Some(fault) = guard.global_fault.clone() {
+            return Err(fault);
+        }
+        let payload = match guard.responses.get(url) {
+            Some(Ok(bytes)) => bytes.clone(),
+            Some(Err(err)) => return Err(err.clone()),
+            None => return Err(UpdaterError::http_status(404)),
+        };
+        if payload.len() as u64 > max_bytes {
+            return Err(UpdaterError::download_too_large(max_bytes));
+        }
+        Ok(payload)
+    }
+}
+
+impl HttpsClient for MockHttpsClient {
+    fn get_bytes_bounded(&self, url: &str, max_bytes: u64) -> Result<Vec<u8>, UpdaterError> {
+        self.resolve_payload(url, max_bytes)
+    }
+
+    fn download_to_file_bounded(
+        &self,
+        url: &str,
+        destination: &Path,
+        max_bytes: u64,
+    ) -> Result<u64, UpdaterError> {
+        let payload = self.resolve_payload(url, max_bytes)?;
+        let mut file = OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .open(destination)
+            .map_err(|_| UpdaterError::io_error())?;
+        if file.write_all(&payload).is_err() || file.sync_all().is_err() {
+            drop(file);
+            let _ = fs::remove_file(destination);
+            return Err(UpdaterError::io_error());
+        }
+        Ok(payload.len() as u64)
     }
 }

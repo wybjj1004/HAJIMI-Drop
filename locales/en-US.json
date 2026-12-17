@@ -809,6 +809,26 @@
     "render_failed": "Could not render the summary output payload.",
     "size_limit_exceeded": "Rendered summary output exceeds the 64 MiB safety limit."
   },
+  "updater": {
+    "invalid_url": "Update URL is invalid or unsafe: only public HTTPS URLs are allowed.",
+    "invalid_public_key": "The configured update verification public key is invalid.",
+    "invalid_envelope": "The signed update envelope is malformed or corrupted.",
+    "envelope_too_large": "The update manifest exceeds the safety size limit ({max_bytes} bytes).",
+    "signature_invalid": "Ed25519 signature verification failed for the update manifest; the update was rejected.",
+    "unsupported_schema": "Unsupported update manifest schema version {actual} (expected {expected}).",
+    "invalid_manifest": "The update manifest is invalid or missing required verification fields.",
+    "invalid_version": "Version string is invalid and does not conform to semantic versioning.",
+    "version_downgrade": "Update downgrade rejected: remote version {remote} is older than current version {current}.",
+    "portable_download_forbidden": "Portable mode forbids automatic installer downloads or self-replacement; verify the checksum and download manually.",
+    "invalid_staging_dir": "Update staging directory is invalid or contains an unsafe symbolic link.",
+    "download_too_large": "Downloaded file exceeds the safety size limit ({max_bytes} bytes); temporary file was removed.",
+    "checksum_mismatch": "Installer SHA-256 checksum mismatch; the temporary file was immediately deleted.",
+    "redirect_blocked": "Update redirect was blocked by security policy (HTTP downgrade, private host, or redirect limit exceeded).",
+    "tls_error": "HTTPS TLS handshake or certificate verification failed. Check your system clock and network.",
+    "http_status": "Update server returned an unexpected HTTP status code: {status}.",
+    "network_error": "Could not connect to the update server. Check your network connection or system proxy settings.",
+    "io_error": "A disk I/O error occurred while saving or reading the temporary update file."
+  },
   "common": {
     "yes": "Yes",
     "no": "No"

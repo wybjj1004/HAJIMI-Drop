@@ -16,6 +16,7 @@ pub mod split_join;
 pub mod summary_out;
 pub mod template;
 pub mod undo;
+pub mod updater;
 pub mod watcher;
 
 pub use error::CoreError;

@@ -17,9 +17,13 @@ pub mod windows_dialogs;
 #[cfg(windows)]
 pub mod windows_fs;
 #[cfg(windows)]
+pub mod windows_http;
+#[cfg(windows)]
 pub mod windows_image;
 #[cfg(windows)]
 pub mod windows_sendto;
+
+pub use hajimi_core::updater::{HttpsClient, UpdaterError, UpdaterErrorKind};
 
 /// Stable operation codes for localized diagnostics and fault injection.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
