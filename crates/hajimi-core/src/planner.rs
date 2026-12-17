@@ -64,6 +64,17 @@ pub enum PlanOutput {
     RemoteTarget(String),
 }
 
+impl PlanOutput {
+    /// Returns all concrete local filesystem output paths represented by this output.
+    pub fn paths(&self) -> Vec<&str> {
+        match self {
+            Self::LocalFile(path) | Self::BatchAggregate(path) => vec![path.as_str()],
+            Self::LocalMulti(paths) => paths.iter().map(String::as_str).collect(),
+            Self::SideEffectOnly | Self::RemoteTarget(_) => Vec::new(),
+        }
+    }
+}
+
 #[derive(Debug, Clone, PartialEq)]
 pub struct PlanStep {
     pub rule_index: usize,
@@ -75,6 +86,19 @@ pub struct PlanStep {
     pub status: StepStatus,
     pub conflict: Option<Conflict>,
     pub warnings: Vec<LocalizedMessage>,
+}
+
+impl PlanStep {
+    /// Returns every local target path touched by this step (`output` paths plus `to`, e.g., trash quarantine).
+    pub fn target_paths(&self) -> Vec<&str> {
+        let mut paths = self.output.paths();
+        if let Some(to) = self.to.as_deref() {
+            if !paths.contains(&to) {
+                paths.push(to);
+            }
+        }
+        paths
+    }
 }
 /// Selection/approval is atomic at chain level, never independently per step.
 #[derive(Debug, Clone, PartialEq)]
@@ -97,7 +121,8 @@ pub(crate) struct VerifiedPlan {
     pub chains: Vec<PlanChain>,
     pub rule_ids: Vec<String>,
     pub sources: Vec<crate::fs_ops::Manifest>,
-    pub targets: Vec<Vec<Option<crate::fs_ops::Manifest>>>,
+    pub source_audio_tags: Vec<std::collections::BTreeMap<AudioTagField, String>>,
+    pub targets: Vec<Vec<std::collections::BTreeMap<String, Option<crate::fs_ops::Manifest>>>>,
     pub ancestors: Vec<Vec<(std::path::PathBuf, Vec<u8>)>>,
 }
 pub struct Planner;
@@ -134,10 +159,35 @@ impl Planner {
                 {
                     validate_secret_ref(secret_ref)?;
                 }
-                if let ActionSpec::Split { chunk_bytes, .. } = action {
-                    if *chunk_bytes < 4096 {
-                        return Err(problem("invalid_chunk_size").into());
+                match action {
+                    ActionSpec::Split { chunk_bytes, .. } => {
+                        if *chunk_bytes < crate::split_join::MIN_CHUNK_BYTES {
+                            return Err(problem("invalid_chunk_size").into());
+                        }
                     }
+                    ActionSpec::ChangeProperties {
+                        read_only,
+                        hidden,
+                        modified_unix_seconds,
+                        ..
+                    } => {
+                        validate_change_properties(*read_only, *hidden, *modified_unix_seconds)?;
+                    }
+                    ActionSpec::OpenWith {
+                        executable,
+                        arguments,
+                        ..
+                    } => {
+                        validate_open_with(executable, arguments)?;
+                    }
+                    ActionSpec::CreateShortcut {
+                        arguments,
+                        description,
+                        ..
+                    } => {
+                        validate_shortcut_params(arguments, description)?;
+                    }
+                    _ => {}
                 }
                 let (text, mode) = match action {
                     ActionSpec::Rename { template, .. } => (template, TemplateMode::Rename),
@@ -183,6 +233,10 @@ impl Planner {
                         .insert("reason".into(), "absolute_leaf_required".into());
                     return Err(message.into());
                 }
+                if matches!(action, ActionSpec::CreateShortcut { .. }) && !has_lnk_extension(&path)
+                {
+                    return Err(problem("invalid_shortcut_extension").into());
+                }
             }
         }
         Ok(())
@@ -222,12 +276,21 @@ impl Planner {
                     .map(|hash| (identity(&s.snapshot.path), hash))
             })
             .collect();
+        let source_audio_tags_map: std::collections::BTreeMap<
+            String,
+            std::collections::BTreeMap<AudioTagField, String>,
+        > = input
+            .sources
+            .iter()
+            .map(|s| (identity(&s.snapshot.path), s.content.audio_tags.clone()))
+            .collect();
         let existing_map: std::collections::BTreeMap<String, bool> = input
             .existing
             .iter()
             .map(|entry| (identity(&entry.path), entry.is_dir))
             .collect();
         let mut sources = Vec::new();
+        let mut source_audio_tags = Vec::new();
         let mut targets = Vec::new();
         let mut ancestors = Vec::new();
         for chain in &plan.chains {
@@ -271,21 +334,28 @@ impl Planner {
                             }
                         })?;
                 }
-                let target = if let Some(to) = &step.to {
-                    match platform.inspect(Path::new(to)) {
+                if matches!(step.action, ActionSpec::Join { .. })
+                    && matches!(step.status, StepStatus::Planned)
+                {
+                    crate::split_join::discover_join_parts(platform, Path::new(&step.from))
+                        .map_err(|_| CoreError::from(problem("join_parts_invalid")))?;
+                }
+                let step_paths = step.target_paths();
+                let mut step_observed = std::collections::BTreeMap::new();
+                let mut any_existing_observed = false;
+                for target_path in &step_paths {
+                    let target = match platform.inspect(Path::new(target_path)) {
                         Ok(_) => Some(
-                            manifest(platform, Path::new(to))
+                            manifest(platform, Path::new(target_path))
                                 .map_err(|_| CoreError::from(problem("target_authority")))?,
                         ),
                         Err(e) if e.kind() == std::io::ErrorKind::NotFound => None,
                         Err(_) => return Err(problem("target_authority").into()),
+                    };
+                    if target.is_some() {
+                        any_existing_observed = true;
                     }
-                } else {
-                    None
-                };
-                // The supplied namespace must agree with native observations; never silently replan.
-                if let Some(to) = &step.to {
-                    let expected_existing = existing_map.get(&identity(to));
+                    let expected_existing = existing_map.get(&identity(target_path));
                     match (&step.conflict, &step.status) {
                         (Some(conflict), StepStatus::Planned)
                             if conflict.policy == ConflictPolicy::RenameNew =>
@@ -300,7 +370,7 @@ impl Planner {
                                     return Err(problem("namespace_changed").into());
                                 }
                             } else if conflict.policy != ConflictPolicy::RenameNew
-                                && target.is_none()
+                                && target.is_some() != expected_existing.is_some()
                             {
                                 return Err(problem("namespace_changed").into());
                             }
@@ -320,13 +390,30 @@ impl Planner {
                             return Err(problem("namespace_changed").into());
                         }
                     }
+                    step_observed.insert((*target_path).to_owned(), target);
                 }
-                observed.push(target);
+                if !step_paths.is_empty() {
+                    if let Some(conflict) = &step.conflict {
+                        if !conflict.within_plan
+                            && conflict.policy != ConflictPolicy::RenameNew
+                            && !any_existing_observed
+                        {
+                            return Err(problem("namespace_changed").into());
+                        }
+                    }
+                }
+                observed.push(step_observed);
             }
             sources.push(source);
+            source_audio_tags.push(
+                source_audio_tags_map
+                    .get(&identity(&chain.source.path))
+                    .cloned()
+                    .unwrap_or_default(),
+            );
             let mut bound = std::collections::BTreeMap::new();
             for path in std::iter::once(chain.source.path.as_str())
-                .chain(chain.steps.iter().filter_map(|s| s.to.as_deref()))
+                .chain(chain.steps.iter().flat_map(PlanStep::target_paths))
             {
                 for parent in Path::new(path).ancestors().skip(1) {
                     if bound.contains_key(parent) {
@@ -349,6 +436,7 @@ impl Planner {
             chains: plan.chains.clone(),
             rule_ids: input.profile.rules.iter().map(|r| r.id.clone()).collect(),
             sources,
+            source_audio_tags,
             targets,
             ancestors,
         }));
@@ -440,6 +528,8 @@ impl Planner {
                     is_dir: source.snapshot.is_dir,
                     planned: false,
                     source: true,
+                    aggregate: None,
+                    disk_conflict: None,
                 },
             );
         }
@@ -465,6 +555,8 @@ impl Planner {
                         is_dir: entry.is_dir,
                         planned: false,
                         source: false,
+                        aggregate: None,
+                        disk_conflict: None,
                     },
                 );
             }
@@ -474,6 +566,7 @@ impl Planner {
             requires_revalidation: true,
             frozen: None,
         };
+        let mut batch_resolutions: BatchResolutions = std::collections::BTreeMap::new();
         for source in sources {
             let mut chain_namespace = namespace.clone();
             let mut current = checked_path(&source.snapshot.path, true)?;
@@ -547,6 +640,7 @@ impl Planner {
                         &mut step,
                         &mut chain_namespace,
                         &protected,
+                        &mut batch_resolutions,
                         verified,
                     );
                     match outcome {
@@ -565,7 +659,7 @@ impl Planner {
                         }
                     }
                     if !matches!(action, ActionSpec::Delete { .. })
-                        && step.to.as_deref().is_some_and(deceptive)
+                        && step.target_paths().into_iter().any(deceptive)
                     {
                         risk(&mut chain, "risk.deceptive_executable");
                     }
@@ -587,13 +681,21 @@ impl Planner {
             // previous one vacating a path. Reserve every touched target across chains.
             for step in &chain.steps {
                 if matches!(step.status, StepStatus::Planned) {
-                    if let Some(target) = &step.to {
+                    let agg = aggregate_key(&step.action);
+                    let disk_conflict = step
+                        .conflict
+                        .as_ref()
+                        .filter(|c| !c.within_plan)
+                        .map(|c| c.policy);
+                    for target in step.target_paths() {
                         namespace.insert(
                             identity(target),
                             Occupant {
                                 is_dir: false,
                                 planned: true,
                                 source: false,
+                                aggregate: agg.clone(),
+                                disk_conflict,
                             },
                         );
                     }
@@ -606,11 +708,55 @@ impl Planner {
     }
 }
 
-#[derive(Clone, Copy)]
+#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord)]
+enum AggregateKey {
+    List(u8),
+    Playlist(u8),
+    Gallery(String),
+}
+
+fn aggregate_key(action: &ActionSpec) -> Option<AggregateKey> {
+    match action {
+        ActionSpec::CreateList { format, .. } => Some(AggregateKey::List(match format {
+            crate::ListFormat::Txt => 0,
+            crate::ListFormat::Csv => 1,
+            crate::ListFormat::Json => 2,
+            crate::ListFormat::Markdown => 3,
+            crate::ListFormat::Html => 4,
+        })),
+        ActionSpec::CreatePlaylist { format, .. } => Some(AggregateKey::Playlist(match format {
+            crate::PlaylistFormat::M3u8 => 0,
+            crate::PlaylistFormat::Pls => 1,
+        })),
+        ActionSpec::CreateGallery { title, .. } => Some(AggregateKey::Gallery(title.clone())),
+        _ => None,
+    }
+}
+
+fn conflict_policy_tag(policy: ConflictPolicy) -> u8 {
+    match policy {
+        ConflictPolicy::Skip => 0,
+        ConflictPolicy::RenameNew => 1,
+        ConflictPolicy::Overwrite => 2,
+        ConflictPolicy::TrashExisting => 3,
+    }
+}
+
+#[derive(Clone, Debug)]
+struct BatchResolution {
+    resolved_target: String,
+    conflict: Option<Conflict>,
+    skipped: bool,
+}
+type BatchResolutions = std::collections::BTreeMap<(String, AggregateKey, u8), BatchResolution>;
+
+#[derive(Clone)]
 struct Occupant {
     is_dir: bool,
     planned: bool,
     source: bool,
+    aggregate: Option<AggregateKey>,
+    disk_conflict: Option<ConflictPolicy>,
 }
 type Namespace = std::collections::BTreeMap<String, Occupant>;
 enum Effect {
@@ -677,6 +823,7 @@ fn on_error(action: &ActionSpec) -> crate::OnError {
         ActionSpec::Unknown(_) => crate::OnError::Stop,
     }
 }
+#[allow(clippy::too_many_arguments)]
 fn plan_action(
     action: &ActionSpec,
     source: &PlanSource,
@@ -684,33 +831,27 @@ fn plan_action(
     step: &mut PlanStep,
     namespace: &mut Namespace,
     protected: &std::collections::BTreeSet<String>,
+    batch_resolutions: &mut BatchResolutions,
     verified: bool,
 ) -> Result<Effect, LocalizedMessage> {
     use crate::{ContinueWith, Template, TemplateContext, TemplateMode};
-    if !verified && source.snapshot.is_dir && !matches!(action, ActionSpec::Ignore { .. }) {
+    if !verified
+        && source.snapshot.is_dir
+        && matches!(
+            action,
+            ActionSpec::Move { .. }
+                | ActionSpec::Copy { .. }
+                | ActionSpec::Rename { .. }
+                | ActionSpec::Delete { .. }
+                | ActionSpec::Compress { .. }
+                | ActionSpec::Extract { .. }
+        )
+    {
         return Err(problem("directory_manifest_required"));
     }
-    let (template, policy, mode) = match action {
-        ActionSpec::Move {
-            destination,
-            conflict_policy,
-            ..
-        }
-        | ActionSpec::Copy {
-            destination,
-            conflict_policy,
-            ..
-        }
-        | ActionSpec::Compress {
-            destination,
-            conflict_policy,
-            ..
-        } => (destination, *conflict_policy, TemplateMode::Destination),
-        ActionSpec::Rename {
-            template,
-            conflict_policy,
-            ..
-        } => (template, *conflict_policy, TemplateMode::Rename),
+
+    // Side-effect-only and non-standard actions handled before single-target path resolution.
+    match action {
         ActionSpec::Delete { permanent, .. } => {
             if verified && !permanent {
                 // Owned isolation handoff, never an unchecked path-based recycle operation.
@@ -732,27 +873,58 @@ fn plan_action(
             namespace.remove(&identity(current));
             return Ok(Effect::Gone);
         }
-        ActionSpec::Ignore { .. } => return Ok(Effect::Unchanged),
-        ActionSpec::Extract {
-            destination,
-            conflict_policy,
+        ActionSpec::Ignore { .. } | ActionSpec::CopyToClipboard { .. } => {
+            return Ok(Effect::Unchanged);
+        }
+        ActionSpec::ChangeProperties {
+            read_only,
+            hidden,
+            modified_unix_seconds,
             ..
-        } if verified => (destination, *conflict_policy, TemplateMode::Destination),
-        ActionSpec::Extract { .. } => return Err(problem("extraction_manifest_required")),
+        } => {
+            validate_change_properties(*read_only, *hidden, *modified_unix_seconds)
+                .map_err(|e| e.message)?;
+            return Ok(Effect::Unchanged);
+        }
+        ActionSpec::Print { .. } => {
+            if source.snapshot.is_dir {
+                return Err(problem("regular_file_required"));
+            }
+            if is_blocked_print_target(current) {
+                return Err(problem("print_target_blocked"));
+            }
+            return Ok(Effect::Unchanged);
+        }
+        ActionSpec::OpenWith {
+            executable,
+            arguments,
+            ..
+        } => {
+            validate_open_with(executable, arguments).map_err(|e| e.message)?;
+            return Ok(Effect::Unchanged);
+        }
+        ActionSpec::Extract { .. } if !verified => {
+            return Err(problem("extraction_manifest_required"));
+        }
+        ActionSpec::Unknown(_) => return Err(problem("unsupported_action")),
         ActionSpec::Encrypt { .. }
         | ActionSpec::Decrypt { .. }
         | ActionSpec::Split { .. }
         | ActionSpec::Join { .. }
-        | ActionSpec::CreateShortcut { .. }
-        | ActionSpec::CopyToClipboard { .. }
-        | ActionSpec::ChangeProperties { .. }
-        | ActionSpec::Print { .. }
-        | ActionSpec::OpenWith { .. }
-        | ActionSpec::CreateList { .. }
-        | ActionSpec::CreatePlaylist { .. }
-        | ActionSpec::CreateGallery { .. }
-        | ActionSpec::Unknown(_) => return Err(problem("unsupported_action")),
-    };
+            if source.snapshot.is_dir =>
+        {
+            return Err(problem("regular_file_required"));
+        }
+        ActionSpec::CreateShortcut {
+            arguments,
+            description,
+            ..
+        } => {
+            validate_shortcut_params(arguments, description).map_err(|e| e.message)?;
+        }
+        _ => {}
+    }
+
     let (parent_path, filename) = current
         .rsplit_once('/')
         .ok_or_else(|| problem("source_path"))?;
@@ -769,6 +941,306 @@ fn plan_action(
         id3: (!source.content.audio_tags.is_empty()).then_some(&source.content.audio_tags),
         exif: (!source.content.exif.is_empty()).then_some(&source.content.exif),
     };
+    let from_key = identity(current);
+
+    // Multi-output action: Split produces `{stem}.part0001..N` plus `{filename}.hajimi.parts.json`.
+    if let ActionSpec::Split {
+        destination_dir,
+        chunk_bytes,
+        delete_source,
+        conflict_policy,
+        ..
+    } = action
+    {
+        if *chunk_bytes < crate::split_join::MIN_CHUNK_BYTES {
+            return Err(problem("invalid_chunk_size"));
+        }
+        let expanded = Template::parse(destination_dir)
+            .and_then(|t| t.expand(&context, TemplateMode::Destination))
+            .map_err(|e| e.message)?;
+        step.warnings = expanded.warnings;
+        let dest_dir = checked_path(&expanded.value, false).map_err(|e| e.message)?;
+        let split_plan = crate::split_join::discover_split_targets(
+            std::path::Path::new(current),
+            source.snapshot.size,
+            std::path::Path::new(&dest_dir),
+            *chunk_bytes,
+        )
+        .map_err(|err| {
+            if err.message.key == "split_join.too_many_parts" {
+                err.message
+            } else if err.message.key == "split_join.invalid_chunk_size" {
+                problem("invalid_chunk_size")
+            } else {
+                problem("target_path")
+            }
+        })?;
+        let mut all_paths = Vec::with_capacity(split_plan.part_paths.len() + 1);
+        for p in &split_plan.part_paths {
+            let raw = p.to_str().ok_or_else(|| problem("target_path"))?;
+            all_paths.push(checked_path(raw, false).map_err(|e| e.message)?);
+        }
+        let manifest_raw = split_plan
+            .manifest_path
+            .to_str()
+            .ok_or_else(|| problem("target_path"))?;
+        let manifest_path = checked_path(manifest_raw, false).map_err(|e| e.message)?;
+        all_paths.push(manifest_path.clone());
+        step.to = Some(manifest_path);
+        step.output = PlanOutput::LocalMulti(all_paths.clone());
+
+        let mut collisions: Vec<Occupant> = Vec::new();
+        for target_path in &all_paths {
+            let key = identity(target_path);
+            if related(&from_key, &key) {
+                return Err(problem("source_target_overlap"));
+            }
+            if protected.iter().any(|p| related(p, &key)) {
+                return Err(problem("protected_source"));
+            }
+            check_namespace_ancestors(namespace, &key)?;
+            if let Some(occupied) = namespace.get(&key) {
+                collisions.push(occupied.clone());
+            }
+        }
+        if !collisions.is_empty() {
+            step.conflict = Some(Conflict {
+                policy: *conflict_policy,
+                within_plan: collisions.iter().any(|o| o.planned),
+            });
+            match conflict_policy {
+                ConflictPolicy::Skip => {
+                    step.status = StepStatus::Skipped;
+                    return Ok(Effect::Unchanged);
+                }
+                ConflictPolicy::RenameNew => {
+                    return Err(problem("split_rename_unsupported"));
+                }
+                ConflictPolicy::Overwrite | ConflictPolicy::TrashExisting => {
+                    if collisions.iter().any(|o| o.planned || o.source) {
+                        return Err(problem("planned_target_protected"));
+                    }
+                    if collisions.iter().any(|o| o.is_dir) {
+                        return Err(problem("target_is_directory"));
+                    }
+                }
+            }
+        }
+        for target_path in &all_paths {
+            namespace.insert(
+                identity(target_path),
+                Occupant {
+                    is_dir: false,
+                    planned: true,
+                    source: false,
+                    aggregate: None,
+                    disk_conflict: None,
+                },
+            );
+        }
+        if *delete_source {
+            namespace.remove(&from_key);
+            return Ok(Effect::Gone);
+        }
+        return Ok(Effect::Unchanged);
+    }
+
+    // Batch-aggregate actions (`CreateList`, `CreatePlaylist`, `CreateGallery`):
+    // multiple chains with the same target and aggregate signature share one output file.
+    if let Some(agg_key) = aggregate_key(action) {
+        let (template, policy) = match action {
+            ActionSpec::CreateList {
+                destination,
+                conflict_policy,
+                ..
+            }
+            | ActionSpec::CreatePlaylist {
+                destination,
+                conflict_policy,
+                ..
+            }
+            | ActionSpec::CreateGallery {
+                destination,
+                conflict_policy,
+                ..
+            } => (destination, *conflict_policy),
+            _ => return Err(problem("unsupported_action")),
+        };
+        let expanded = Template::parse(template)
+            .and_then(|t| t.expand(&context, TemplateMode::Destination))
+            .map_err(|e| e.message)?;
+        step.warnings = expanded.warnings;
+        let raw_target = checked_path(&expanded.value, false).map_err(|e| e.message)?;
+        let raw_key = identity(&raw_target);
+        if related(&from_key, &raw_key) {
+            return Err(problem("source_target_overlap"));
+        }
+        if protected.iter().any(|p| related(p, &raw_key)) {
+            return Err(problem("protected_source"));
+        }
+        let res_key = (
+            raw_key.clone(),
+            agg_key.clone(),
+            conflict_policy_tag(policy),
+        );
+        if let Some(existing_res) = batch_resolutions.get(&res_key).cloned() {
+            let resolved_key = identity(&existing_res.resolved_target);
+            if related(&from_key, &resolved_key) {
+                return Err(problem("source_target_overlap"));
+            }
+            if protected.iter().any(|p| related(p, &resolved_key)) {
+                return Err(problem("protected_source"));
+            }
+            check_namespace_ancestors(namespace, &resolved_key)?;
+            if let Some(occ) = namespace.get(&resolved_key) {
+                if occ.planned && occ.aggregate.as_ref() != Some(&agg_key) {
+                    return Err(problem("planned_target_protected"));
+                }
+            }
+            step.to = Some(existing_res.resolved_target.clone());
+            step.output = PlanOutput::BatchAggregate(existing_res.resolved_target.clone());
+            step.conflict = existing_res.conflict;
+            if existing_res.skipped {
+                step.status = StepStatus::Skipped;
+                return Ok(Effect::Unchanged);
+            }
+            namespace.insert(
+                resolved_key,
+                Occupant {
+                    is_dir: false,
+                    planned: true,
+                    source: false,
+                    aggregate: Some(agg_key),
+                    disk_conflict: step
+                        .conflict
+                        .as_ref()
+                        .filter(|c| !c.within_plan)
+                        .map(|c| c.policy),
+                },
+            );
+            return Ok(Effect::Unchanged);
+        }
+
+        let mut target = raw_target;
+        step.to = Some(target.clone());
+        step.output = PlanOutput::BatchAggregate(target.clone());
+        check_namespace_ancestors(namespace, &raw_key)?;
+        if let Some(occupied) = namespace.get(&raw_key).cloned() {
+            let compatible_planned = occupied.planned
+                && occupied.aggregate.as_ref() == Some(&agg_key)
+                && occupied.disk_conflict.is_none();
+            if !compatible_planned {
+                step.conflict = Some(Conflict {
+                    policy,
+                    within_plan: occupied.planned,
+                });
+                match policy {
+                    ConflictPolicy::Skip => {
+                        step.status = StepStatus::Skipped;
+                        if !occupied.planned {
+                            batch_resolutions.insert(
+                                res_key,
+                                BatchResolution {
+                                    resolved_target: target,
+                                    conflict: step.conflict.clone(),
+                                    skipped: true,
+                                },
+                            );
+                        }
+                        return Ok(Effect::Unchanged);
+                    }
+                    ConflictPolicy::RenameNew => {
+                        target = find_rename_target(&target, false, namespace, protected)?;
+                        step.to = Some(target.clone());
+                        step.output = PlanOutput::BatchAggregate(target.clone());
+                    }
+                    ConflictPolicy::Overwrite | ConflictPolicy::TrashExisting => {
+                        if occupied.planned || occupied.source {
+                            return Err(problem("planned_target_protected"));
+                        }
+                        if occupied.is_dir {
+                            return Err(problem("target_is_directory"));
+                        }
+                    }
+                }
+            }
+        }
+        let final_key = identity(&target);
+        namespace.insert(
+            final_key,
+            Occupant {
+                is_dir: false,
+                planned: true,
+                source: false,
+                aggregate: Some(agg_key),
+                disk_conflict: step
+                    .conflict
+                    .as_ref()
+                    .filter(|c| !c.within_plan)
+                    .map(|c| c.policy),
+            },
+        );
+        if !step.conflict.as_ref().is_some_and(|c| c.within_plan) {
+            batch_resolutions.insert(
+                res_key,
+                BatchResolution {
+                    resolved_target: target,
+                    conflict: step.conflict.clone(),
+                    skipped: false,
+                },
+            );
+        }
+        return Ok(Effect::Unchanged);
+    }
+
+    let (template, policy, mode) = match action {
+        ActionSpec::Move {
+            destination,
+            conflict_policy,
+            ..
+        }
+        | ActionSpec::Copy {
+            destination,
+            conflict_policy,
+            ..
+        }
+        | ActionSpec::Compress {
+            destination,
+            conflict_policy,
+            ..
+        }
+        | ActionSpec::Extract {
+            destination,
+            conflict_policy,
+            ..
+        }
+        | ActionSpec::Encrypt {
+            destination,
+            conflict_policy,
+            ..
+        }
+        | ActionSpec::Decrypt {
+            destination,
+            conflict_policy,
+            ..
+        }
+        | ActionSpec::Join {
+            destination,
+            conflict_policy,
+            ..
+        }
+        | ActionSpec::CreateShortcut {
+            destination,
+            conflict_policy,
+            ..
+        } => (destination, *conflict_policy, TemplateMode::Destination),
+        ActionSpec::Rename {
+            template,
+            conflict_policy,
+            ..
+        } => (template, *conflict_policy, TemplateMode::Rename),
+        _ => return Err(problem("unsupported_action")),
+    };
     let expanded = Template::parse(template)
         .and_then(|t| t.expand(&context, mode))
         .map_err(|e| e.message)?;
@@ -779,9 +1251,11 @@ fn plan_action(
         expanded.value
     };
     let mut target = checked_path(&path, false).map_err(|e| e.message)?;
+    if matches!(action, ActionSpec::CreateShortcut { .. }) && !has_lnk_extension(&target) {
+        return Err(problem("invalid_shortcut_extension"));
+    }
     step.to = Some(target.clone());
     step.output = PlanOutput::LocalFile(target.clone());
-    let from_key = identity(current);
     let key = identity(&target);
     if related(&from_key, &key) {
         return Err(problem("source_target_overlap"));
@@ -792,17 +1266,14 @@ fn plan_action(
     }
     let produces_dir = match action {
         ActionSpec::Extract { .. } => true,
-        ActionSpec::Compress { .. } => false,
+        ActionSpec::Compress { .. }
+        | ActionSpec::Encrypt { .. }
+        | ActionSpec::Decrypt { .. }
+        | ActionSpec::Join { .. }
+        | ActionSpec::CreateShortcut { .. } => false,
         _ => source.snapshot.is_dir,
     };
-    for (path, occupied) in namespace.iter() {
-        if path != &key
-            && related(path, &key)
-            && !(key.starts_with(&format!("{path}/")) && occupied.is_dir && !occupied.planned)
-        {
-            return Err(problem("namespace_ancestor_conflict"));
-        }
-    }
+    check_namespace_ancestors(namespace, &key)?;
     if let Some(occupied) = namespace.get(&key) {
         step.conflict = Some(Conflict {
             policy,
@@ -814,34 +1285,7 @@ fn plan_action(
                 return Ok(Effect::Unchanged);
             }
             ConflictPolicy::RenameNew => {
-                let (parent, name) = target
-                    .rsplit_once('/')
-                    .ok_or_else(|| problem("target_path"))?;
-                let (stem, extension) = if produces_dir {
-                    (name, String::new())
-                } else {
-                    let split = name.rsplit_once('.').filter(|(stem, _)| !stem.is_empty());
-                    split.map_or((name, String::new()), |(stem, ext)| {
-                        (stem, format!(".{ext}"))
-                    })
-                };
-                let mut replacement = None;
-                for number in 1..=16384 {
-                    let candidate = format!("{parent}/{stem} ({number}){extension}");
-                    let candidate_key = identity(&candidate);
-                    if !namespace.keys().any(|p| {
-                        related(p, &candidate_key)
-                            && !(candidate_key.starts_with(&format!("{p}/"))
-                                && namespace[p].is_dir
-                                && !namespace[p].planned)
-                    }) && !protected.iter().any(|p| related(p, &candidate_key))
-                    {
-                        replacement = Some(candidate);
-                        break;
-                    }
-                }
-                target = replacement.ok_or_else(|| problem("rename_limit"))?;
-                target = checked_path(&target, false).map_err(|e| e.message)?;
+                target = find_rename_target(&target, produces_dir, namespace, protected)?;
                 step.to = Some(target.clone());
                 step.output = PlanOutput::LocalFile(target.clone());
             }
@@ -855,8 +1299,24 @@ fn plan_action(
             }
         }
     }
-    let moves = matches!(action, ActionSpec::Move { .. } | ActionSpec::Rename { .. });
-    if moves {
+    let removes_source = matches!(
+        action,
+        ActionSpec::Move { .. }
+            | ActionSpec::Rename { .. }
+            | ActionSpec::Encrypt {
+                delete_source: true,
+                ..
+            }
+            | ActionSpec::Decrypt {
+                delete_source: true,
+                ..
+            }
+            | ActionSpec::Join {
+                delete_parts: true,
+                ..
+            }
+    );
+    if removes_source {
         namespace.remove(&from_key);
     }
     namespace.insert(
@@ -865,8 +1325,11 @@ fn plan_action(
             is_dir: produces_dir,
             planned: true,
             source: false,
+            aggregate: None,
+            disk_conflict: None,
         },
     );
+    let moves = matches!(action, ActionSpec::Move { .. } | ActionSpec::Rename { .. });
     if moves
         || matches!(
             action,
@@ -877,9 +1340,59 @@ fn plan_action(
         )
     {
         Ok(Effect::Current(target))
+    } else if removes_source {
+        Ok(Effect::Gone)
     } else {
         Ok(Effect::Unchanged)
     }
+}
+
+fn check_namespace_ancestors(namespace: &Namespace, key: &str) -> Result<(), LocalizedMessage> {
+    for (path, occupied) in namespace.iter() {
+        if path != key
+            && related(path, key)
+            && !(key.starts_with(&format!("{path}/")) && occupied.is_dir && !occupied.planned)
+        {
+            return Err(problem("namespace_ancestor_conflict"));
+        }
+    }
+    Ok(())
+}
+
+fn find_rename_target(
+    target: &str,
+    produces_dir: bool,
+    namespace: &Namespace,
+    protected: &std::collections::BTreeSet<String>,
+) -> Result<String, LocalizedMessage> {
+    let (parent, name) = target
+        .rsplit_once('/')
+        .ok_or_else(|| problem("target_path"))?;
+    let (stem, extension) = if produces_dir {
+        (name, String::new())
+    } else {
+        let split = name.rsplit_once('.').filter(|(stem, _)| !stem.is_empty());
+        split.map_or((name, String::new()), |(stem, ext)| {
+            (stem, format!(".{ext}"))
+        })
+    };
+    let mut replacement = None;
+    for number in 1..=16384 {
+        let candidate = format!("{parent}/{stem} ({number}){extension}");
+        let candidate_key = identity(&candidate);
+        if !namespace.keys().any(|p| {
+            related(p, &candidate_key)
+                && !(candidate_key.starts_with(&format!("{p}/"))
+                    && namespace[p].is_dir
+                    && !namespace[p].planned)
+        }) && !protected.iter().any(|p| related(p, &candidate_key))
+        {
+            replacement = Some(candidate);
+            break;
+        }
+    }
+    let chosen = replacement.ok_or_else(|| problem("rename_limit"))?;
+    checked_path(&chosen, false).map_err(|e| e.message)
 }
 
 /// Iteratively discover occupied destination leaves (including `RenameNew` suffixes
@@ -908,7 +1421,7 @@ pub fn discover_targets_fixed_point(
             .chains
             .iter()
             .flat_map(|chain| &chain.steps)
-            .filter_map(|step| step.to.as_deref())
+            .flat_map(PlanStep::target_paths)
         {
             let key = identity(target);
             if !probed.insert(key.clone()) {
@@ -1069,4 +1582,98 @@ fn deceptive(path: &str) -> bool {
                 | "chm"
                 | "inf"
         )
+}
+
+const BLOCKED_PRINT_EXTENSIONS: &[&str] = &[
+    "ade", "adp", "appx", "bat", "chm", "cmd", "com", "cpl", "dll", "drv", "exe", "hta", "img",
+    "inf", "ins", "iso", "isp", "jar", "jnlp", "js", "jse", "lnk", "msc", "msi", "msix", "msp",
+    "mst", "ocx", "pif", "pl", "ps1", "psd1", "psm1", "py", "rb", "reg", "scf", "scr", "sct", "sh",
+    "shb", "shs", "sys", "url", "vb", "vbe", "vbs", "vhd", "vhdx", "wsc", "wsf", "wsh",
+];
+
+const BLOCKED_OPEN_WITH_EXECUTABLES: &[&str] = &[
+    "bash.exe",
+    "cmd.exe",
+    "conhost.exe",
+    "cscript.exe",
+    "mshta.exe",
+    "powershell.exe",
+    "pwsh.exe",
+    "regsvr32.exe",
+    "rundll32.exe",
+    "sh.exe",
+    "wscript.exe",
+    "wsl.exe",
+];
+
+fn validate_change_properties(
+    read_only: Option<bool>,
+    hidden: Option<bool>,
+    modified_unix_seconds: Option<i64>,
+) -> Result<(), CoreError> {
+    if read_only.is_none() && hidden.is_none() && modified_unix_seconds.is_none() {
+        return Err(problem("empty_properties_update").into());
+    }
+    Ok(())
+}
+
+fn validate_open_with(executable: &str, arguments: &[String]) -> Result<(), CoreError> {
+    if executable.is_empty()
+        || executable
+            .chars()
+            .any(|c| c.is_control() || crate::template::is_bidi_control(c))
+    {
+        return Err(problem("invalid_executable").into());
+    }
+    let normalized = checked_path(executable, false).map_err(|_| problem("invalid_executable"))?;
+    let leaf = normalized
+        .rsplit('/')
+        .next()
+        .filter(|s| !s.is_empty())
+        .ok_or_else(|| CoreError::from(problem("invalid_executable")))?;
+    let has_exe = leaf
+        .rsplit_once('.')
+        .is_some_and(|(stem, ext)| !stem.is_empty() && ext.eq_ignore_ascii_case("exe"));
+    if !has_exe
+        || BLOCKED_OPEN_WITH_EXECUTABLES
+            .iter()
+            .any(|blocked| leaf.eq_ignore_ascii_case(blocked))
+    {
+        return Err(problem("invalid_executable").into());
+    }
+    if arguments.iter().any(|arg| {
+        arg.chars()
+            .any(|c| matches!(c, '\0' | '\r' | '\n') || crate::template::is_bidi_control(c))
+    }) {
+        return Err(problem("invalid_arguments").into());
+    }
+    Ok(())
+}
+
+fn validate_shortcut_params(arguments: &str, description: &str) -> Result<(), CoreError> {
+    let invalid = |s: &str| {
+        s.chars()
+            .any(|c| matches!(c, '\0' | '\r' | '\n') || crate::template::is_bidi_control(c))
+    };
+    if invalid(arguments) || invalid(description) {
+        return Err(problem("invalid_arguments").into());
+    }
+    Ok(())
+}
+
+fn has_lnk_extension(path: &str) -> bool {
+    let leaf = path.rsplit(['/', '\\']).next().unwrap_or_default();
+    leaf.rsplit_once('.')
+        .is_some_and(|(stem, ext)| !stem.is_empty() && ext.eq_ignore_ascii_case("lnk"))
+}
+
+fn is_blocked_print_target(path: &str) -> bool {
+    let leaf = path.rsplit(['/', '\\']).next().unwrap_or_default();
+    let Some((_, ext)) = leaf.rsplit_once('.') else {
+        return true;
+    };
+    ext.is_empty()
+        || BLOCKED_PRINT_EXTENSIONS
+            .iter()
+            .any(|blocked| ext.eq_ignore_ascii_case(blocked))
 }

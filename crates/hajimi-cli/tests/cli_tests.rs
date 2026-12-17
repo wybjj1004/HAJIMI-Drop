@@ -636,3 +636,212 @@ fn cli_rename_new_multi_hop_collision_discovers_fixed_point_target() {
     );
     assert!(!c.root.join("sorted (2).txt").exists());
 }
+
+#[test]
+fn cli_m2_check_dry_run_output_and_apply_summary_split_join_shortcut_properties() {
+    let c = Case::new();
+    // 1. `check` rejects invalid M2 configs (empty change_properties, blocked open_with, non-.lnk).
+    c.profile(json!({ "type": "change_properties" }));
+    contains(
+        &c.invoke(&["check", "--config", "p.json"], 2),
+        &["empty_properties_update"],
+    );
+
+    c.profile(json!({
+        "type": "open_with",
+        "executable": "C:\\Windows\\System32\\cmd.exe",
+        "arguments": []
+    }));
+    contains(
+        &c.invoke(&["check", "--config", "p.json"], 2),
+        &["invalid_executable"],
+    );
+
+    c.profile(json!({
+        "type": "create_shortcut",
+        "destination": c.root.join("bad.txt")
+    }));
+    contains(
+        &c.invoke(&["check", "--config", "p.json"], 2),
+        &["invalid_shortcut_extension"],
+    );
+
+    // 2. Multi-file CreateList (CSV with formula neutralization) + CreateGallery offline HTML5.
+    c.write("=calc.txt", "formula-name");
+    let list_dest = c
+        .root
+        .join("files.csv")
+        .to_string_lossy()
+        .replace('\\', "/");
+    let gal_dest = c.root.join("gal.html").to_string_lossy().replace('\\', "/");
+    c.write(
+        "p.json",
+        &json!({
+            "schema_version": 1,
+            "id": "m2",
+            "name": "M2",
+            "rules": [{
+                "id": "r-sum",
+                "name": "Summarize",
+                "actions": [
+                    { "type": "create_list", "destination": list_dest, "format": "csv" },
+                    { "type": "create_gallery", "destination": gal_dest, "title": "Drop <Gallery>" }
+                ]
+            }]
+        })
+        .to_string(),
+    );
+    contains(
+        &c.invoke(&["check", "--config", "p.json"], 0),
+        &["cli.valid"],
+    );
+    let dry = c.invoke(
+        &[
+            "run",
+            "--config",
+            "p.json",
+            "--dry-run",
+            "=calc.txt",
+            "in.txt",
+        ],
+        0,
+    );
+    contains(
+        &dry,
+        &[
+            "batch_aggregate",
+            "action.create_list",
+            "action.create_gallery",
+        ],
+    );
+    assert!(!c.root.join("files.csv").exists());
+
+    let apply = c.invoke(
+        &[
+            "run",
+            "--config",
+            "p.json",
+            "--apply",
+            "=calc.txt",
+            "in.txt",
+        ],
+        0,
+    );
+    contains(&apply, &["status.success"]);
+    let csv = fs::read_to_string(c.root.join("files.csv")).unwrap();
+    assert!(csv.contains("'=calc.txt,"));
+    assert!(csv.contains("in.txt,"));
+    let html = fs::read_to_string(c.root.join("gal.html")).unwrap();
+    assert!(html.contains("Drop &lt;Gallery&gt;"));
+    assert!(!html.to_ascii_lowercase().contains("<script"));
+
+    // 3. Split (LocalMulti) -> Join roundtrip + CreateShortcut + ChangeProperties.
+    let big_data = vec![b'Z'; 9000];
+    fs::write(c.root.join("big.bin"), &big_data).unwrap();
+    let parts_dir = c.root.join("parts");
+    fs::create_dir(&parts_dir).unwrap();
+    c.profile(json!({
+        "type": "split",
+        "destination_dir": parts_dir.to_string_lossy().replace('\\', "/"),
+        "chunk_bytes": 4096,
+        "delete_source": false
+    }));
+    let split_dry = c.invoke(&["run", "--config", "p.json", "big.bin"], 0);
+    contains(
+        &split_dry,
+        &["local_multi", "big.part0001", "big.bin.hajimi.parts.json"],
+    );
+    c.invoke(&["run", "--config", "p.json", "--apply", "big.bin"], 0);
+    assert!(parts_dir.join("big.part0001").exists());
+    assert!(parts_dir.join("big.part0003").exists());
+
+    c.profile(json!({
+        "type": "join",
+        "destination": c.root.join("rejoined.bin").to_string_lossy().replace('\\', "/"),
+        "delete_parts": false
+    }));
+    c.invoke(
+        &[
+            "run",
+            "--config",
+            "p.json",
+            "--apply",
+            "parts/big.bin.hajimi.parts.json",
+        ],
+        0,
+    );
+    assert_eq!(fs::read(c.root.join("rejoined.bin")).unwrap(), big_data);
+
+    c.write(
+        "p.json",
+        &json!({
+            "schema_version": 1,
+            "id": "m2-sys",
+            "name": "M2 Sys",
+            "rules": [{
+                "id": "r-sys",
+                "name": "LinkAndProps",
+                "actions": [
+                    {
+                        "type": "create_shortcut",
+                        "destination": c.root.join("in.lnk").to_string_lossy().replace('\\', "/"),
+                        "arguments": "",
+                        "description": "CLI shortcut"
+                    },
+                    {
+                        "type": "change_properties",
+                        "modified_unix_seconds": 1700000000
+                    }
+                ]
+            }]
+        })
+        .to_string(),
+    );
+    c.invoke(&["run", "--config", "p.json", "--apply", "in.txt"], 0);
+    assert!(c.root.join("in.lnk").exists());
+}
+
+#[test]
+fn cli_m2_blocks_high_risk_actions_on_apply() {
+    let c = Case::new();
+    let existing = c.root.join("occupied.csv");
+    fs::write(&existing, b"keep-me").unwrap();
+    let parts_dir = c.root.join("parts");
+    fs::create_dir(&parts_dir).unwrap();
+
+    for (action, expected_risk) in [
+        (
+            json!({
+                "type": "open_with",
+                "executable": "C:\\Program Files\\Viewer\\view.exe",
+                "arguments": ["--open"]
+            }),
+            "risk.external_script",
+        ),
+        (json!({ "type": "print" }), "risk.print_action"),
+        (
+            json!({
+                "type": "split",
+                "destination_dir": parts_dir.to_string_lossy().replace('\\', "/"),
+                "chunk_bytes": 4096,
+                "delete_source": true
+            }),
+            "risk.delete_source",
+        ),
+        (
+            json!({
+                "type": "create_list",
+                "destination": existing.to_string_lossy().replace('\\', "/"),
+                "format": "csv",
+                "conflict_policy": "overwrite"
+            }),
+            "risk.replace_existing",
+        ),
+    ] {
+        c.profile(action);
+        let out = c.apply(1);
+        contains(&out, &[expected_risk, "planner.review_required"]);
+    }
+    assert_eq!(fs::read(&existing).unwrap(), b"keep-me");
+    c.untouched();
+}

@@ -1,16 +1,61 @@
 //! Frozen chain execution. SQLite intents precede OS work; uncertain intents are never replayed.
 use crate::{
     archive,
+    crypto::{self, DecryptOptions, EncryptOptions, PublishMode},
     fs_ops::*,
     ledger::*,
     planner::{ExecutionPlan, PlanStep, SourceSnapshot, StepStatus},
-    ActionSpec, ContinueWith, LocalizedMessage, OnError,
+    split_join::{self, JoinOptions, SplitOptions},
+    summary_out::{self, SummaryItem},
+    ActionSpec, AudioTagField, ClipboardMode, ConflictPolicy, ContinueWith, ListFormat,
+    LocalizedMessage, OnError, PlaylistFormat,
 };
 use std::{
     collections::{BTreeMap, BTreeSet},
-    path::Path,
+    path::{Path, PathBuf},
     time::{SystemTime, UNIX_EPOCH},
 };
+
+/// Injectable platform services for M2 actions (credential store and 5 OS system actions).
+/// Implementations must never leak secret references or credential bytes in errors or diagnostics.
+pub trait M2Services: Send + Sync {
+    fn get_secret(
+        &self,
+        secret_ref: &str,
+    ) -> Result<Option<zeroize::Zeroizing<Vec<u8>>>, LocalizedMessage>;
+
+    fn create_shortcut(
+        &self,
+        target: &Path,
+        link_path: &Path,
+        arguments: &str,
+        description: &str,
+        working_dir: Option<&Path>,
+        overwrite: bool,
+    ) -> Result<(), LocalizedMessage>;
+
+    fn write_clipboard_text(&self, text: &str) -> Result<(), LocalizedMessage>;
+
+    fn write_clipboard_files(&self, paths: &[PathBuf]) -> Result<(), LocalizedMessage>;
+
+    fn change_properties(
+        &self,
+        path: &Path,
+        read_only: Option<bool>,
+        hidden: Option<bool>,
+        modified_unix_seconds: Option<i64>,
+    ) -> Result<(), LocalizedMessage>;
+
+    fn print_file(&self, path: &Path) -> Result<(), LocalizedMessage>;
+
+    fn open_with(
+        &self,
+        executable: &Path,
+        arguments: &[String],
+        target: &Path,
+    ) -> Result<(), LocalizedMessage>;
+}
+
 #[derive(Debug, Default)]
 pub struct Selection {
     pub selected_ids: Vec<usize>,
@@ -41,6 +86,35 @@ fn msg(reason: &str) -> LocalizedMessage {
 fn fail(reason: &str) -> ExecutionError {
     ExecutionError {
         message: msg(reason),
+    }
+}
+fn fs_from_localized(message: LocalizedMessage, committed: bool) -> FsError {
+    FsError {
+        kind: FsErrorKind::Io,
+        committed,
+        message,
+        cleanup_failures: Vec::new(),
+    }
+}
+fn service_unavailable() -> FsError {
+    fs_from_localized(LocalizedMessage::new("executor.service_unavailable"), false)
+}
+fn secret_missing() -> FsError {
+    fs_from_localized(LocalizedMessage::new("crypto.secret_missing"), false)
+}
+fn map_fs_error_status(kind: FsErrorKind) -> ActionStatus {
+    match kind {
+        FsErrorKind::SourceChanged | FsErrorKind::Verification => ActionStatus::Stale,
+        FsErrorKind::Conflict => ActionStatus::Conflict,
+        FsErrorKind::Cancelled => ActionStatus::Cancelled,
+        _ => ActionStatus::Failed,
+    }
+}
+fn map_fs_error_message(err: &FsError) -> LocalizedMessage {
+    if err.message.key == "fs.operation_failed" {
+        msg("operation_failed")
+    } else {
+        err.message.clone()
     }
 }
 fn now() -> i64 {
@@ -88,9 +162,92 @@ impl ExecutionLedger for Ledger {
         self.finish_run(r, t, s, m)
     }
 }
+#[derive(Clone, Copy)]
 enum ExecutionMode {
     Manual,
     Auto,
+}
+
+#[derive(Clone, PartialEq, Eq, PartialOrd, Ord)]
+enum BatchKey {
+    Clipboard(u8),
+    Aggregate(String, u8, String),
+}
+
+fn batch_key(step: &PlanStep) -> Option<BatchKey> {
+    match &step.action {
+        ActionSpec::CopyToClipboard { mode, .. } => Some(BatchKey::Clipboard(match mode {
+            ClipboardMode::Paths => 0,
+            ClipboardMode::Names => 1,
+            ClipboardMode::Files => 2,
+        })),
+        ActionSpec::CreateList { format, .. } => Some(BatchKey::Aggregate(
+            step.to.as_deref()?.replace('\\', "/").to_lowercase(),
+            0,
+            match format {
+                ListFormat::Txt => "txt",
+                ListFormat::Csv => "csv",
+                ListFormat::Json => "json",
+                ListFormat::Markdown => "markdown",
+                ListFormat::Html => "html",
+            }
+            .to_owned(),
+        )),
+        ActionSpec::CreatePlaylist { format, .. } => Some(BatchKey::Aggregate(
+            step.to.as_deref()?.replace('\\', "/").to_lowercase(),
+            1,
+            match format {
+                PlaylistFormat::M3u8 => "m3u8",
+                PlaylistFormat::Pls => "pls",
+            }
+            .to_owned(),
+        )),
+        ActionSpec::CreateGallery { title, .. } => Some(BatchKey::Aggregate(
+            step.to.as_deref()?.replace('\\', "/").to_lowercase(),
+            2,
+            title.clone(),
+        )),
+        _ => None,
+    }
+}
+
+fn is_high_risk_step(step: &PlanStep) -> bool {
+    matches!(
+        step.action,
+        ActionSpec::Delete {
+            permanent: true,
+            ..
+        } | ActionSpec::OpenWith { .. }
+            | ActionSpec::Print { .. }
+            | ActionSpec::Encrypt {
+                delete_source: true,
+                ..
+            }
+            | ActionSpec::Decrypt {
+                delete_source: true,
+                ..
+            }
+            | ActionSpec::Split {
+                delete_source: true,
+                ..
+            }
+            | ActionSpec::Join {
+                delete_parts: true,
+                ..
+            }
+    ) || step.conflict.as_ref().is_some_and(|c| {
+        matches!(
+            c.policy,
+            ConflictPolicy::Overwrite | ConflictPolicy::TrashExisting
+        )
+    })
+}
+
+struct ChainState {
+    id: usize,
+    cursor: usize,
+    known: BTreeMap<String, Manifest>,
+    stopped: bool,
 }
 
 pub struct Executor;
@@ -104,6 +261,26 @@ impl Executor {
     ) -> Result<ExecutionReport, ExecutionError> {
         Self::run(
             platform,
+            None,
+            ledger,
+            plan,
+            selection,
+            control,
+            ExecutionMode::Manual,
+        )
+    }
+
+    pub fn execute_with_services(
+        platform: &dyn FsPlatform,
+        services: Option<&dyn M2Services>,
+        ledger: &mut dyn ExecutionLedger,
+        plan: &ExecutionPlan,
+        selection: &Selection,
+        control: &mut dyn OperationControl,
+    ) -> Result<ExecutionReport, ExecutionError> {
+        Self::run(
+            platform,
+            services,
             ledger,
             plan,
             selection,
@@ -120,12 +297,25 @@ impl Executor {
         selected_ids: Vec<usize>,
         control: &mut dyn OperationControl,
     ) -> Result<ExecutionReport, ExecutionError> {
+        Self::execute_auto_with_services(platform, None, ledger, plan, selected_ids, control)
+    }
+
+    /// Unattended selection with optional injected M2 platform services.
+    pub fn execute_auto_with_services(
+        platform: &dyn FsPlatform,
+        services: Option<&dyn M2Services>,
+        ledger: &mut dyn ExecutionLedger,
+        plan: &ExecutionPlan,
+        selected_ids: Vec<usize>,
+        control: &mut dyn OperationControl,
+    ) -> Result<ExecutionReport, ExecutionError> {
         let selection = Selection {
             selected_ids,
             ..Selection::default()
         };
         Self::run(
             platform,
+            services,
             ledger,
             plan,
             &selection,
@@ -136,6 +326,7 @@ impl Executor {
 
     fn run(
         platform: &dyn FsPlatform,
+        services: Option<&dyn M2Services>,
         ledger: &mut dyn ExecutionLedger,
         plan: &ExecutionPlan,
         selection: &Selection,
@@ -160,16 +351,7 @@ impl Executor {
         }
         for id in &selected {
             let chain = &frozen.chains[*id];
-            if (!chain.risks.is_empty()
-                || chain.steps.iter().any(|s| {
-                    matches!(
-                        s.action,
-                        ActionSpec::Delete {
-                            permanent: true,
-                            ..
-                        }
-                    )
-                }))
+            if (!chain.risks.is_empty() || chain.steps.iter().any(is_high_risk_step))
                 && !approved.contains(id)
             {
                 return Err(fail("approval_required"));
@@ -191,197 +373,95 @@ impl Executor {
             cleanup_failures: Vec::new(),
         };
         let mut failed = false;
-        'chains: for id in selected {
-            let chain = &frozen.chains[id];
-            let mut known =
-                BTreeMap::from([(chain.source.path.clone(), frozen.sources[id].clone())]);
-            let mut stopped = false;
-            for (index, step) in chain.steps.iter().enumerate() {
-                let rule_id = frozen.rule_ids[step.rule_index].clone();
-                let expected_source = known.get(&step.from).cloned();
-                let expected = expected_source.as_ref();
-                let source = expected
-                    .and_then(|m| m.entries.get(Path::new("")))
-                    .map(|e| snapshot(&step.from, &e.metadata))
-                    .unwrap_or_else(|| SourceSnapshot {
-                        path: step.from.clone(),
-                        ..Default::default()
-                    });
-                let mut event = ActionRecordDraft {
-                    run_id,
-                    chain_index: id as u32,
-                    step_index: index as u32,
-                    rule_id,
-                    action: step.action.clone(),
-                    source,
-                    target: step.to.clone(),
-                    verification: None,
-                    status: ActionStatus::Started,
-                    phase: RecordPhase::Execution,
-                    committed: false,
-                    message: msg("started"),
-                    recorded_at_ms: now().max(started_at),
-                    related_record_id: None,
-                };
-                let binding = platform.bind_ancestors(&frozen.ancestors[id]);
-                let intent = match ledger.append(&ExecutionEvent {
-                    record: event.clone(),
-                    source: expected.cloned(),
-                }) {
-                    Ok(id) => id,
-                    Err(_) => {
-                        report.uncertain = true;
-                        break 'chains;
-                    }
-                };
-                let mut reason = "succeeded";
-                let result = if stopped
-                    || matches!(step.status, StepStatus::Skipped | StepStatus::NotReached(_))
-                {
-                    event.status = ActionStatus::Skipped;
-                    reason = "skipped";
-                    Ok(())
-                } else if !matches!(step.status, StepStatus::Planned) {
-                    event.status = ActionStatus::Failed;
-                    reason = "preview_rejected";
-                    Ok(())
-                } else if binding.is_err() {
-                    event.status = ActionStatus::Stale;
-                    reason = "ancestor_changed";
-                    Ok(())
-                } else if let Some(expected) = expected {
-                    match manifest_with_control(platform, Path::new(&step.from), control) {
-                        Err(FsErrorKind::Cancelled) => {
-                            event.status = ActionStatus::Cancelled;
-                            reason = "operation_failed";
-                            Ok(())
-                        }
-                        Ok(actual) if actual == *expected => {
-                            match target_matches(
-                                platform,
-                                step,
-                                &frozen.targets[id][index],
-                                control,
-                            ) {
-                                Err(FsErrorKind::Cancelled) => {
-                                    event.status = ActionStatus::Cancelled;
-                                    reason = "operation_failed";
-                                    Ok(())
-                                }
-                                Ok(false) | Err(_) => {
-                                    event.status = ActionStatus::Conflict;
-                                    reason = "target_changed";
-                                    Ok(())
-                                }
-                                Ok(true) => {
-                                    event.status = ActionStatus::Succeeded;
-                                    if let Some(old) =
-                                        frozen.targets[id][index].as_ref().filter(|_| {
-                                            step.conflict.as_ref().is_some_and(|c| {
-                                                matches!(
-                                                    c.policy,
-                                                    crate::ConflictPolicy::Overwrite
-                                                        | crate::ConflictPolicy::TrashExisting
-                                                )
-                                            })
-                                        })
-                                    {
-                                        replace(platform, step, expected, old, control)
-                                    } else {
-                                        perform(platform, step, expected, control)
-                                    }
-                                }
-                            }
-                        }
-                        _ => {
-                            event.status = ActionStatus::Stale;
-                            reason = "source_changed";
-                            Ok(())
-                        }
-                    }
-                } else {
-                    event.status = ActionStatus::Stale;
-                    reason = "unavailable_step_input";
-                    Ok(())
-                };
-                if let Err(e) = result {
-                    event.status = match e.kind {
-                        FsErrorKind::SourceChanged | FsErrorKind::Verification => {
-                            ActionStatus::Stale
-                        }
-                        FsErrorKind::Conflict => ActionStatus::Conflict,
-                        FsErrorKind::Cancelled => ActionStatus::Cancelled,
-                        _ => ActionStatus::Failed,
-                    };
-                    event.committed = e.committed;
-                    report.cleanup_failures.extend(e.cleanup_failures);
-                    reason = "operation_failed";
-                } else if event.status == ActionStatus::Succeeded {
-                    if matches!(step.action, ActionSpec::Delete { .. }) {
-                        event.committed = true;
-                    } else if let Some(to) = &step.to {
-                        match platform.take_publish_receipt(Path::new(to)) {
-                            Some(m) => {
-                                known.insert(to.clone(), m.clone());
-                                event.verification = Some(m);
-                                event.committed = true;
-                            }
-                            None => {
-                                event.committed = true;
-                                report.uncertain = true;
-                                reason = "committed_evidence_unavailable";
-                            }
-                        }
-                    }
-                }
-                if event.committed && event.verification.is_none() {
-                    if let Some(to) = &step.to {
-                        event.verification = platform.take_publish_receipt(Path::new(to));
-                    }
-                }
-                if !matches!(
-                    event.status,
-                    ActionStatus::Succeeded | ActionStatus::Skipped
-                ) {
-                    failed = true;
-                    // Auto must return a changed chain to review even on Skip.
-                    if on_error(&step.action) == OnError::Stop
-                        || (matches!(mode, ExecutionMode::Auto)
-                            && matches!(event.status, ActionStatus::Stale | ActionStatus::Conflict))
+
+        let mut states: Vec<ChainState> = selected
+            .into_iter()
+            .map(|id| ChainState {
+                id,
+                cursor: 0,
+                known: BTreeMap::from([(
+                    frozen.chains[id].source.path.clone(),
+                    frozen.sources[id].clone(),
+                )]),
+                stopped: false,
+            })
+            .collect();
+
+        'waves: loop {
+            // Phase 1: advance every active chain through non-batch steps until it finishes
+            // or pauses at a Planned batch barrier (`CopyToClipboard` / `BatchAggregate`).
+            for state in &mut states {
+                let id = state.id;
+                let chain = &frozen.chains[id];
+                while state.cursor < chain.steps.len() {
+                    let index = state.cursor;
+                    let step = &chain.steps[index];
+                    if !state.stopped
+                        && matches!(step.status, StepStatus::Planned)
+                        && batch_key(step).is_some()
                     {
-                        stopped = true;
+                        break;
+                    }
+                    let step_failed = execute_single_step(
+                        platform,
+                        services,
+                        ledger,
+                        frozen,
+                        state,
+                        index,
+                        run_id,
+                        started_at,
+                        mode,
+                        control,
+                        &mut report,
+                    );
+                    failed |= step_failed;
+                    state.cursor += 1;
+                    if report.uncertain {
+                        break 'waves;
                     }
                 }
-                // A failed Copy-continue-with never silently substitutes the original for the planned copy.
-                if matches!(event.status, ActionStatus::Succeeded)
-                    && matches!(
-                        step.action,
-                        ActionSpec::Move { .. }
-                            | ActionSpec::Rename { .. }
-                            | ActionSpec::Delete { .. }
-                    )
-                {
-                    known.remove(&step.from);
+            }
+
+            // Phase 2: flush ready batch groups paused at the barrier (preserving chain order).
+            let mut groups: Vec<(BatchKey, Vec<usize>)> = Vec::new();
+            for (pos, state) in states.iter().enumerate() {
+                let chain = &frozen.chains[state.id];
+                if state.cursor < chain.steps.len() {
+                    let step = &chain.steps[state.cursor];
+                    if let Some(key) = batch_key(step) {
+                        if let Some((_, members)) = groups.iter_mut().find(|(k, _)| *k == key) {
+                            members.push(pos);
+                        } else {
+                            groups.push((key, vec![pos]));
+                        }
+                    }
                 }
-                event.message = msg(reason);
-                event.related_record_id = Some(intent);
-                event.recorded_at_ms = now().max(started_at);
-                report.results.push(event.clone());
-                if ledger
-                    .append(&ExecutionEvent {
-                        record: event.clone(),
-                        source: expected.cloned(),
-                    })
-                    .is_err()
-                {
-                    report.uncertain = true;
-                    break 'chains;
-                }
+            }
+            if groups.is_empty() {
+                break 'waves;
+            }
+            for (_, members) in groups {
+                let group_failed = execute_batch_group(
+                    platform,
+                    services,
+                    ledger,
+                    frozen,
+                    &mut states,
+                    &members,
+                    run_id,
+                    started_at,
+                    mode,
+                    control,
+                    &mut report,
+                );
+                failed |= group_failed;
                 if report.uncertain {
-                    break 'chains;
+                    break 'waves;
                 }
             }
         }
+
         let terminal_failed = failed || report.uncertain;
         if ledger
             .finish(
@@ -405,25 +485,639 @@ impl Executor {
         Ok(report)
     }
 }
-fn target_matches(
+
+#[allow(clippy::too_many_arguments)]
+fn execute_single_step(
     platform: &dyn FsPlatform,
-    step: &PlanStep,
-    expected: &Option<Manifest>,
+    services: Option<&dyn M2Services>,
+    ledger: &mut dyn ExecutionLedger,
+    frozen: &crate::planner::VerifiedPlan,
+    state: &mut ChainState,
+    index: usize,
+    run_id: i64,
+    started_at: i64,
+    mode: ExecutionMode,
     control: &mut dyn OperationControl,
-) -> Result<bool, FsErrorKind> {
-    let Some(to) = &step.to else {
-        return Ok(true);
+    report: &mut ExecutionReport,
+) -> bool {
+    let id = state.id;
+    let step = &frozen.chains[id].steps[index];
+    let rule_id = frozen.rule_ids[step.rule_index].clone();
+    let expected_source = state.known.get(&step.from).cloned();
+    let expected = expected_source.as_ref();
+    let source = expected
+        .and_then(|m| m.entries.get(Path::new("")))
+        .map(|e| snapshot(&step.from, &e.metadata))
+        .unwrap_or_else(|| SourceSnapshot {
+            path: step.from.clone(),
+            ..Default::default()
+        });
+    let mut event = ActionRecordDraft {
+        run_id,
+        chain_index: id as u32,
+        step_index: index as u32,
+        rule_id,
+        action: step.action.clone(),
+        source,
+        target: step.to.clone(),
+        verification: None,
+        status: ActionStatus::Started,
+        phase: RecordPhase::Execution,
+        committed: false,
+        message: msg("started"),
+        recorded_at_ms: now().max(started_at),
+        related_record_id: None,
     };
-    match (platform.inspect(Path::new(to)), expected) {
-        (Err(e), None) => Ok(e.kind() == std::io::ErrorKind::NotFound),
-        (Ok(_), Some(m)) => match manifest_with_control(platform, Path::new(to), control) {
-            Ok(actual) => Ok(actual == *m),
-            Err(FsErrorKind::Cancelled) => Err(FsErrorKind::Cancelled),
-            Err(_) => Ok(false),
-        },
-        _ => Ok(false),
+    let binding = platform.bind_ancestors(&frozen.ancestors[id]);
+    let intent = match ledger.append(&ExecutionEvent {
+        record: event.clone(),
+        source: expected.cloned(),
+    }) {
+        Ok(record_id) => record_id,
+        Err(_) => {
+            report.uncertain = true;
+            return true;
+        }
+    };
+
+    let mut message = msg("succeeded");
+    let step_targets = &frozen.targets[id][index];
+    let result = if state.stopped
+        || matches!(step.status, StepStatus::Skipped | StepStatus::NotReached(_))
+    {
+        event.status = ActionStatus::Skipped;
+        message = msg("skipped");
+        Ok(())
+    } else if !matches!(step.status, StepStatus::Planned) {
+        event.status = ActionStatus::Failed;
+        message = msg("preview_rejected");
+        Ok(())
+    } else if binding.is_err() {
+        event.status = ActionStatus::Stale;
+        message = msg("ancestor_changed");
+        Ok(())
+    } else if let Some(expected) = expected {
+        match manifest_with_control(platform, Path::new(&step.from), control) {
+            Err(FsErrorKind::Cancelled) => {
+                event.status = ActionStatus::Cancelled;
+                message = msg("operation_failed");
+                Ok(())
+            }
+            Ok(actual) if actual == *expected => {
+                match target_matches(platform, step_targets, control) {
+                    Err(FsErrorKind::Cancelled) => {
+                        event.status = ActionStatus::Cancelled;
+                        message = msg("operation_failed");
+                        Ok(())
+                    }
+                    Ok(false) | Err(_) => {
+                        event.status = ActionStatus::Conflict;
+                        message = msg("target_changed");
+                        Ok(())
+                    }
+                    Ok(true) => {
+                        event.status = ActionStatus::Succeeded;
+                        execute_action(platform, services, step, expected, step_targets, control)
+                    }
+                }
+            }
+            _ => {
+                event.status = ActionStatus::Stale;
+                message = msg("source_changed");
+                Ok(())
+            }
+        }
+    } else {
+        event.status = ActionStatus::Stale;
+        message = msg("unavailable_step_input");
+        Ok(())
+    };
+
+    if let Err(e) = result {
+        event.status = map_fs_error_status(e.kind);
+        event.committed = e.committed;
+        message = map_fs_error_message(&e);
+        report.cleanup_failures.extend(e.cleanup_failures);
+    } else if event.status == ActionStatus::Succeeded {
+        match &step.action {
+            ActionSpec::Delete { .. }
+            | ActionSpec::CreateShortcut { .. }
+            | ActionSpec::ChangeProperties { .. }
+            | ActionSpec::Print { .. }
+            | ActionSpec::OpenWith { .. } => {
+                event.committed = true;
+            }
+            ActionSpec::Ignore { .. } => {}
+            _ => {
+                // Drain part receipts for multi-output Split so no stale entries remain.
+                if let Some(to) = &step.to {
+                    for extra in step.output.paths() {
+                        if extra != to.as_str() {
+                            let _ = platform.take_publish_receipt(Path::new(extra));
+                        }
+                    }
+                    match platform.take_publish_receipt(Path::new(to)) {
+                        Some(m) => {
+                            state.known.insert(to.clone(), m.clone());
+                            event.verification = Some(m);
+                            event.committed = true;
+                        }
+                        None => {
+                            event.committed = true;
+                            report.uncertain = true;
+                            message = msg("committed_evidence_unavailable");
+                        }
+                    }
+                }
+            }
+        }
+    }
+    if event.committed
+        && event.verification.is_none()
+        && !matches!(step.action, ActionSpec::CreateShortcut { .. })
+    {
+        if let Some(to) = &step.to {
+            event.verification = platform.take_publish_receipt(Path::new(to));
+        }
+    }
+
+    let mut failed = false;
+    if !matches!(
+        event.status,
+        ActionStatus::Succeeded | ActionStatus::Skipped
+    ) {
+        failed = true;
+        // Auto must return a changed chain to review even on Skip.
+        if on_error(&step.action) == OnError::Stop
+            || (matches!(mode, ExecutionMode::Auto)
+                && matches!(event.status, ActionStatus::Stale | ActionStatus::Conflict))
+        {
+            state.stopped = true;
+        }
+    }
+    if matches!(event.status, ActionStatus::Succeeded) {
+        if removes_step_source(&step.action) {
+            state.known.remove(&step.from);
+        } else if matches!(step.action, ActionSpec::ChangeProperties { .. }) {
+            // Refresh known metadata if identity, content hash, and any child entries remained identical.
+            if let Some(expected) = expected {
+                if let Ok(updated) = manifest_with_control(platform, Path::new(&step.from), control)
+                {
+                    let same_root = expected
+                        .entries
+                        .get(Path::new(""))
+                        .zip(updated.entries.get(Path::new("")))
+                        .is_some_and(|(old_e, new_e)| {
+                            old_e.metadata.identity == new_e.metadata.identity
+                                && old_e.sha256 == new_e.sha256
+                        });
+                    let same_children = expected.entries.len() == updated.entries.len()
+                        && expected
+                            .entries
+                            .iter()
+                            .filter(|(k, _)| !k.as_os_str().is_empty())
+                            .all(|(k, v)| updated.entries.get(k) == Some(v));
+                    if same_root && same_children {
+                        state.known.insert(step.from.clone(), updated);
+                    }
+                }
+            }
+        }
+    }
+
+    event.message = message;
+    event.related_record_id = Some(intent);
+    event.recorded_at_ms = now().max(started_at);
+    report.results.push(event.clone());
+    if ledger
+        .append(&ExecutionEvent {
+            record: event,
+            source: expected.cloned(),
+        })
+        .is_err()
+    {
+        report.uncertain = true;
+        failed = true;
+    }
+    failed
+}
+
+struct PendingBatchMember {
+    pos: usize,
+    chain_id: usize,
+    step_index: usize,
+    intent_id: i64,
+    expected_source: Option<Manifest>,
+    event: ActionRecordDraft,
+    message: LocalizedMessage,
+    ready: bool,
+    _binding: Option<Box<dyn std::any::Any>>,
+}
+
+#[allow(clippy::too_many_arguments)]
+fn execute_batch_group(
+    platform: &dyn FsPlatform,
+    services: Option<&dyn M2Services>,
+    ledger: &mut dyn ExecutionLedger,
+    frozen: &crate::planner::VerifiedPlan,
+    states: &mut [ChainState],
+    members: &[usize],
+    run_id: i64,
+    started_at: i64,
+    mode: ExecutionMode,
+    control: &mut dyn OperationControl,
+    report: &mut ExecutionReport,
+) -> bool {
+    let mut pending = Vec::with_capacity(members.len());
+    for &pos in members {
+        let chain_id = states[pos].id;
+        let step_index = states[pos].cursor;
+        let step = &frozen.chains[chain_id].steps[step_index];
+        let rule_id = frozen.rule_ids[step.rule_index].clone();
+        let expected_source = states[pos].known.get(&step.from).cloned();
+        let source = expected_source
+            .as_ref()
+            .and_then(|m| m.entries.get(Path::new("")))
+            .map(|e| snapshot(&step.from, &e.metadata))
+            .unwrap_or_else(|| SourceSnapshot {
+                path: step.from.clone(),
+                ..Default::default()
+            });
+        let event = ActionRecordDraft {
+            run_id,
+            chain_index: chain_id as u32,
+            step_index: step_index as u32,
+            rule_id,
+            action: step.action.clone(),
+            source,
+            target: step.to.clone(),
+            verification: None,
+            status: ActionStatus::Started,
+            phase: RecordPhase::Execution,
+            committed: false,
+            message: msg("started"),
+            recorded_at_ms: now().max(started_at),
+            related_record_id: None,
+        };
+        let binding = platform.bind_ancestors(&frozen.ancestors[chain_id]).ok();
+        let intent_id = match ledger.append(&ExecutionEvent {
+            record: event.clone(),
+            source: expected_source.clone(),
+        }) {
+            Ok(record_id) => record_id,
+            Err(_) => {
+                report.uncertain = true;
+                return true;
+            }
+        };
+        pending.push(PendingBatchMember {
+            pos,
+            chain_id,
+            step_index,
+            intent_id,
+            expected_source,
+            event,
+            message: msg("succeeded"),
+            ready: false,
+            _binding: binding,
+        });
+    }
+
+    // Validate every member before performing the single batch OS write.
+    for item in &mut pending {
+        let step = &frozen.chains[item.chain_id].steps[item.step_index];
+        let step_targets = &frozen.targets[item.chain_id][item.step_index];
+        if item._binding.is_none() {
+            item.event.status = ActionStatus::Stale;
+            item.message = msg("ancestor_changed");
+            continue;
+        }
+        let Some(expected) = item.expected_source.as_ref() else {
+            item.event.status = ActionStatus::Stale;
+            item.message = msg("unavailable_step_input");
+            continue;
+        };
+        match manifest_with_control(platform, Path::new(&step.from), control) {
+            Err(FsErrorKind::Cancelled) => {
+                item.event.status = ActionStatus::Cancelled;
+                item.message = msg("operation_failed");
+            }
+            Ok(actual) if actual == *expected => {
+                match target_matches(platform, step_targets, control) {
+                    Err(FsErrorKind::Cancelled) => {
+                        item.event.status = ActionStatus::Cancelled;
+                        item.message = msg("operation_failed");
+                    }
+                    Ok(false) | Err(_) => {
+                        item.event.status = ActionStatus::Conflict;
+                        item.message = msg("target_changed");
+                    }
+                    Ok(true) => {
+                        item.event.status = ActionStatus::Succeeded;
+                        item.ready = true;
+                    }
+                }
+            }
+            _ => {
+                item.event.status = ActionStatus::Stale;
+                item.message = msg("source_changed");
+            }
+        }
+    }
+
+    let first_ready = pending.iter().find(|m| m.ready);
+    if let Some(leader) = first_ready {
+        let leader_step = &frozen.chains[leader.chain_id].steps[leader.step_index];
+        let leader_targets = &frozen.targets[leader.chain_id][leader.step_index];
+        match &leader_step.action {
+            ActionSpec::CopyToClipboard {
+                mode: clip_mode, ..
+            } => {
+                let op_result = match services {
+                    None => Err(service_unavailable()),
+                    Some(svc) => match clip_mode {
+                        ClipboardMode::Paths => {
+                            let joined = pending
+                                .iter()
+                                .filter(|m| m.ready)
+                                .map(|m| {
+                                    frozen.chains[m.chain_id].steps[m.step_index].from.as_str()
+                                })
+                                .collect::<Vec<_>>()
+                                .join("\n");
+                            svc.write_clipboard_text(&joined)
+                                .map_err(|e| fs_from_localized(e, false))
+                        }
+                        ClipboardMode::Names => {
+                            let joined = pending
+                                .iter()
+                                .filter(|m| m.ready)
+                                .map(|m| {
+                                    let p = &frozen.chains[m.chain_id].steps[m.step_index].from;
+                                    p.rsplit(['/', '\\']).next().unwrap_or(p.as_str())
+                                })
+                                .collect::<Vec<_>>()
+                                .join("\n");
+                            svc.write_clipboard_text(&joined)
+                                .map_err(|e| fs_from_localized(e, false))
+                        }
+                        ClipboardMode::Files => {
+                            let paths: Vec<PathBuf> = pending
+                                .iter()
+                                .filter(|m| m.ready)
+                                .map(|m| {
+                                    PathBuf::from(
+                                        &frozen.chains[m.chain_id].steps[m.step_index].from,
+                                    )
+                                })
+                                .collect();
+                            svc.write_clipboard_files(&paths)
+                                .map_err(|e| fs_from_localized(e, false))
+                        }
+                    },
+                };
+                match op_result {
+                    Ok(()) => {
+                        for m in pending.iter_mut().filter(|m| m.ready) {
+                            m.event.committed = true;
+                        }
+                    }
+                    Err(e) => {
+                        let status = map_fs_error_status(e.kind);
+                        let err_msg = map_fs_error_message(&e);
+                        for m in pending.iter_mut().filter(|m| m.ready) {
+                            m.event.status = status;
+                            m.event.committed = e.committed;
+                            m.message = err_msg.clone();
+                        }
+                    }
+                }
+            }
+            ActionSpec::CreateList { .. }
+            | ActionSpec::CreatePlaylist { .. }
+            | ActionSpec::CreateGallery { .. } => {
+                let target_str = leader_step.to.as_deref();
+                let publish_mode = single_target_publish_mode(leader_step, leader_targets);
+                let items: Vec<SummaryItem> = pending
+                    .iter()
+                    .filter(|m| m.ready)
+                    .map(|m| {
+                        let step = &frozen.chains[m.chain_id].steps[m.step_index];
+                        let root_meta = m
+                            .expected_source
+                            .as_ref()
+                            .and_then(|mf| mf.entries.get(Path::new("")))
+                            .map(|e| &e.metadata);
+                        let tags = &frozen.source_audio_tags[m.chain_id];
+                        let name = step
+                            .from
+                            .rsplit(['/', '\\'])
+                            .next()
+                            .unwrap_or(&step.from)
+                            .to_owned();
+                        let modified_unix_seconds = root_meta.and_then(|meta| {
+                            meta.modified
+                                .duration_since(UNIX_EPOCH)
+                                .ok()
+                                .and_then(|d| i64::try_from(d.as_secs()).ok())
+                        });
+                        SummaryItem {
+                            path: step.from.clone(),
+                            name,
+                            size: root_meta.map_or(0, |meta| meta.size),
+                            modified_unix_seconds,
+                            is_dir: root_meta.is_some_and(|meta| meta.kind == NodeKind::Directory),
+                            title: tags.get(&AudioTagField::Title).cloned(),
+                            artist: tags.get(&AudioTagField::Artist).cloned(),
+                            album: tags.get(&AudioTagField::Album).cloned(),
+                        }
+                    })
+                    .collect();
+
+                let write_res = match target_str {
+                    None => Err(error(FsErrorKind::InvalidPath, false)),
+                    Some(target) => match &leader_step.action {
+                        ActionSpec::CreateList { format, .. } => summary_out::write_list(
+                            platform,
+                            Path::new(target),
+                            &items,
+                            *format,
+                            &publish_mode,
+                            control,
+                        )
+                        .map(|_| ()),
+                        ActionSpec::CreatePlaylist { format, .. } => summary_out::write_playlist(
+                            platform,
+                            Path::new(target),
+                            &items,
+                            *format,
+                            &publish_mode,
+                            control,
+                        )
+                        .map(|_| ()),
+                        ActionSpec::CreateGallery { title, .. } => summary_out::write_gallery(
+                            platform,
+                            Path::new(target),
+                            title,
+                            &items,
+                            &publish_mode,
+                            control,
+                        )
+                        .map(|_| ()),
+                        _ => Err(error(FsErrorKind::Unsupported, false)),
+                    },
+                };
+                match write_res {
+                    Ok(()) => {
+                        let receipt =
+                            target_str.and_then(|t| platform.take_publish_receipt(Path::new(t)));
+                        for m in pending.iter_mut().filter(|m| m.ready) {
+                            m.event.committed = true;
+                            if let (Some(to), Some(mf)) = (target_str, &receipt) {
+                                states[m.pos].known.insert(to.to_owned(), mf.clone());
+                                m.event.verification = Some(mf.clone());
+                            } else {
+                                report.uncertain = true;
+                                m.message = msg("committed_evidence_unavailable");
+                            }
+                        }
+                    }
+                    Err(e) => {
+                        let status = map_fs_error_status(e.kind);
+                        let err_msg = map_fs_error_message(&e);
+                        let receipt = if e.committed {
+                            target_str.and_then(|t| platform.take_publish_receipt(Path::new(t)))
+                        } else {
+                            None
+                        };
+                        report.cleanup_failures.extend(e.cleanup_failures);
+                        for m in pending.iter_mut().filter(|m| m.ready) {
+                            m.event.status = status;
+                            m.event.committed = e.committed;
+                            m.event.verification = receipt.clone();
+                            m.message = err_msg.clone();
+                        }
+                    }
+                }
+            }
+            _ => {}
+        }
+    }
+
+    let mut any_failed = false;
+    for mut item in pending {
+        let step = &frozen.chains[item.chain_id].steps[item.step_index];
+        if !matches!(
+            item.event.status,
+            ActionStatus::Succeeded | ActionStatus::Skipped
+        ) {
+            any_failed = true;
+            if on_error(&step.action) == OnError::Stop
+                || (matches!(mode, ExecutionMode::Auto)
+                    && matches!(
+                        item.event.status,
+                        ActionStatus::Stale | ActionStatus::Conflict
+                    ))
+            {
+                states[item.pos].stopped = true;
+            }
+        }
+        states[item.pos].cursor += 1;
+        item.event.message = item.message;
+        item.event.related_record_id = Some(item.intent_id);
+        item.event.recorded_at_ms = now().max(started_at);
+        report.results.push(item.event.clone());
+        if ledger
+            .append(&ExecutionEvent {
+                record: item.event,
+                source: item.expected_source,
+            })
+            .is_err()
+        {
+            report.uncertain = true;
+            any_failed = true;
+            break;
+        }
+    }
+    any_failed
+}
+
+fn removes_step_source(action: &ActionSpec) -> bool {
+    matches!(
+        action,
+        ActionSpec::Move { .. }
+            | ActionSpec::Rename { .. }
+            | ActionSpec::Delete { .. }
+            | ActionSpec::Encrypt {
+                delete_source: true,
+                ..
+            }
+            | ActionSpec::Decrypt {
+                delete_source: true,
+                ..
+            }
+            | ActionSpec::Split {
+                delete_source: true,
+                ..
+            }
+            | ActionSpec::Join {
+                delete_parts: true,
+                ..
+            }
+    )
+}
+
+fn single_target_publish_mode(
+    step: &PlanStep,
+    step_targets: &BTreeMap<String, Option<Manifest>>,
+) -> PublishMode {
+    let policy = step.conflict.as_ref().map(|c| c.policy);
+    if !matches!(
+        policy,
+        Some(ConflictPolicy::Overwrite | ConflictPolicy::TrashExisting)
+    ) {
+        return PublishMode::NoReplace;
+    }
+    let Some(to) = step.to.as_deref() else {
+        return PublishMode::NoReplace;
+    };
+    let Some(Some(existing)) = step_targets.get(to) else {
+        return PublishMode::NoReplace;
+    };
+    PublishMode::ReplaceVerified {
+        existing: existing.clone(),
+        trash_existing: policy == Some(ConflictPolicy::TrashExisting),
     }
 }
+
+fn target_matches(
+    platform: &dyn FsPlatform,
+    expected_targets: &BTreeMap<String, Option<Manifest>>,
+    control: &mut dyn OperationControl,
+) -> Result<bool, FsErrorKind> {
+    for (target_path, expected) in expected_targets {
+        let path = Path::new(target_path);
+        match (platform.inspect(path), expected) {
+            (Err(e), None) => {
+                if e.kind() != std::io::ErrorKind::NotFound {
+                    return Ok(false);
+                }
+            }
+            (Ok(_), Some(m)) => match manifest_with_control(platform, path, control) {
+                Ok(actual) => {
+                    if actual != *m {
+                        return Ok(false);
+                    }
+                }
+                Err(FsErrorKind::Cancelled) => return Err(FsErrorKind::Cancelled),
+                Err(_) => return Ok(false),
+            },
+            _ => return Ok(false),
+        }
+    }
+    Ok(true)
+}
+
 fn snapshot(path: &str, m: &NodeMetadata) -> SourceSnapshot {
     SourceSnapshot {
         path: path.into(),
@@ -436,6 +1130,7 @@ fn snapshot(path: &str, m: &NodeMetadata) -> SourceSnapshot {
         is_dir: m.kind == NodeKind::Directory,
     }
 }
+
 fn on_error(action: &ActionSpec) -> OnError {
     match action {
         ActionSpec::Move { on_error, .. }
@@ -460,6 +1155,182 @@ fn on_error(action: &ActionSpec) -> OnError {
         ActionSpec::Unknown(_) => OnError::Stop,
     }
 }
+
+fn execute_action(
+    platform: &dyn FsPlatform,
+    services: Option<&dyn M2Services>,
+    step: &PlanStep,
+    expected: &Manifest,
+    step_targets: &BTreeMap<String, Option<Manifest>>,
+    control: &mut dyn OperationControl,
+) -> Result<(), FsError> {
+    let from = Path::new(&step.from);
+    let to = step.to.as_deref().map(Path::new);
+    match &step.action {
+        ActionSpec::Encrypt {
+            secret_ref,
+            delete_source,
+            ..
+        } => {
+            let target = to.ok_or_else(|| error(FsErrorKind::InvalidPath, false))?;
+            let svc = services.ok_or_else(service_unavailable)?;
+            let secret = svc
+                .get_secret(secret_ref)
+                .map_err(|e| fs_from_localized(e, false))?
+                .ok_or_else(secret_missing)?;
+            let opts = EncryptOptions {
+                delete_source: *delete_source,
+                publish_mode: single_target_publish_mode(step, step_targets),
+                ..EncryptOptions::default()
+            };
+            crypto::encrypt_file(platform, from, target, secret.as_slice(), &opts, control)
+                .map(|_| ())
+        }
+        ActionSpec::Decrypt {
+            secret_ref,
+            delete_source,
+            ..
+        } => {
+            let target = to.ok_or_else(|| error(FsErrorKind::InvalidPath, false))?;
+            let svc = services.ok_or_else(service_unavailable)?;
+            let secret = svc
+                .get_secret(secret_ref)
+                .map_err(|e| fs_from_localized(e, false))?
+                .ok_or_else(secret_missing)?;
+            let opts = DecryptOptions {
+                delete_source: *delete_source,
+                publish_mode: single_target_publish_mode(step, step_targets),
+            };
+            crypto::decrypt_file(platform, from, target, secret.as_slice(), &opts, control)
+                .map(|_| ())
+        }
+        ActionSpec::Split {
+            chunk_bytes,
+            delete_source,
+            ..
+        } => {
+            let manifest_target = to.ok_or_else(|| error(FsErrorKind::InvalidPath, false))?;
+            let dest_dir = manifest_target
+                .parent()
+                .ok_or_else(|| error(FsErrorKind::InvalidPath, false))?;
+            let policy = step.conflict.as_ref().map(|c| c.policy);
+            let replacing = matches!(
+                policy,
+                Some(ConflictPolicy::Overwrite | ConflictPolicy::TrashExisting)
+            );
+            let mut existing_targets = BTreeMap::new();
+            if replacing {
+                for (path, opt_manifest) in step_targets {
+                    if let Some(m) = opt_manifest {
+                        existing_targets.insert(PathBuf::from(path), m.clone());
+                    }
+                }
+            }
+            let trash_existing = policy == Some(ConflictPolicy::TrashExisting);
+            let opts = SplitOptions {
+                chunk_bytes: *chunk_bytes,
+                delete_source: *delete_source,
+            };
+            split_join::split_file_with_existing(
+                platform,
+                from,
+                dest_dir,
+                &opts,
+                &existing_targets,
+                trash_existing,
+                control,
+            )
+            .map(|_| ())
+        }
+        ActionSpec::Join { delete_parts, .. } => {
+            let target = to.ok_or_else(|| error(FsErrorKind::InvalidPath, false))?;
+            let opts = JoinOptions {
+                delete_parts: *delete_parts,
+                publish_mode: single_target_publish_mode(step, step_targets),
+            };
+            split_join::join_files(platform, from, target, &opts, control).map(|_| ())
+        }
+        ActionSpec::CreateShortcut {
+            arguments,
+            description,
+            ..
+        } => {
+            let target = to.ok_or_else(|| error(FsErrorKind::InvalidPath, false))?;
+            let svc = services.ok_or_else(service_unavailable)?;
+            let source_is_dir = expected
+                .entries
+                .get(Path::new(""))
+                .is_some_and(|e| e.metadata.kind == NodeKind::Directory);
+            let working_dir = (!source_is_dir).then(|| from.parent()).flatten();
+            let publish = single_target_publish_mode(step, step_targets);
+            match publish {
+                PublishMode::NoReplace => svc
+                    .create_shortcut(from, target, arguments, description, working_dir, false)
+                    .map_err(|e| fs_from_localized(e, false)),
+                PublishMode::ReplaceVerified {
+                    existing,
+                    trash_existing: true,
+                } => {
+                    let isolation = temp_path(target).map_err(|k| error(k, false))?;
+                    platform.trash_verified(target, &isolation, &existing)?;
+                    svc.create_shortcut(from, target, arguments, description, working_dir, false)
+                        .map_err(|e| fs_from_localized(e, true))
+                }
+                PublishMode::ReplaceVerified {
+                    trash_existing: false,
+                    ..
+                } => svc
+                    .create_shortcut(from, target, arguments, description, working_dir, true)
+                    .map_err(|e| fs_from_localized(e, false)),
+            }
+        }
+        ActionSpec::ChangeProperties {
+            read_only,
+            hidden,
+            modified_unix_seconds,
+            ..
+        } => {
+            let svc = services.ok_or_else(service_unavailable)?;
+            svc.change_properties(from, *read_only, *hidden, *modified_unix_seconds)
+                .map_err(|e| fs_from_localized(e, false))
+        }
+        ActionSpec::Print { .. } => {
+            let svc = services.ok_or_else(service_unavailable)?;
+            svc.print_file(from)
+                .map_err(|e| fs_from_localized(e, false))
+        }
+        ActionSpec::OpenWith {
+            executable,
+            arguments,
+            ..
+        } => {
+            let svc = services.ok_or_else(service_unavailable)?;
+            svc.open_with(Path::new(executable), arguments, from)
+                .map_err(|e| fs_from_localized(e, false))
+        }
+        _ => {
+            if let Some(old) = step
+                .to
+                .as_deref()
+                .and_then(|t| step_targets.get(t))
+                .and_then(Option::as_ref)
+                .filter(|_| {
+                    step.conflict.as_ref().is_some_and(|c| {
+                        matches!(
+                            c.policy,
+                            ConflictPolicy::Overwrite | ConflictPolicy::TrashExisting
+                        )
+                    })
+                })
+            {
+                replace(platform, step, expected, old, control)
+            } else {
+                perform(platform, step, expected, control)
+            }
+        }
+    }
+}
+
 fn perform(
     platform: &dyn FsPlatform,
     step: &PlanStep,
@@ -566,7 +1437,7 @@ fn replace(
     if moving {
         staged.action = ActionSpec::Copy {
             destination: stage.to_string_lossy().into_owned(),
-            conflict_policy: crate::ConflictPolicy::RenameNew,
+            conflict_policy: ConflictPolicy::RenameNew,
             continue_with: ContinueWith::Original,
             on_error: OnError::Stop,
         };
@@ -592,7 +1463,7 @@ fn replace(
             old,
             step.conflict
                 .as_ref()
-                .is_some_and(|c| c.policy == crate::ConflictPolicy::TrashExisting),
+                .is_some_and(|c| c.policy == ConflictPolicy::TrashExisting),
         )?;
         if moving {
             control

@@ -10,12 +10,12 @@ use crate::{
     },
     fs_ops::{
         error as fs_error, io_kind, Checkpoint, CleanupFailure, Entry, FsError, FsErrorKind,
-        FsPlatform, NodeKind, NodeMetadata, OperationControl,
+        FsPlatform, Manifest, NodeKind, NodeMetadata, OperationControl,
     },
 };
 use sha2::{Digest, Sha256};
 use std::{
-    collections::BTreeSet,
+    collections::{BTreeMap, BTreeSet},
     io::{self, Read, Write},
     path::{Component, Path, PathBuf},
     sync::atomic::{AtomicU64, Ordering},
@@ -736,9 +736,37 @@ pub fn split_file(
     options: &SplitOptions,
     control: &mut dyn OperationControl,
 ) -> Result<SplitOutcome, FsError> {
+    split_file_with_existing(
+        platform,
+        source,
+        dest_dir,
+        options,
+        &BTreeMap::new(),
+        false,
+        control,
+    )
+}
+
+/// Splits a regular file like [`split_file`], additionally allowing explicitly verified existing
+/// target paths in `existing_targets` to be atomically replaced (or trashed before replacement).
+pub fn split_file_with_existing(
+    platform: &dyn FsPlatform,
+    source: &Path,
+    dest_dir: &Path,
+    options: &SplitOptions,
+    existing_targets: &BTreeMap<PathBuf, Manifest>,
+    trash_existing: bool,
+    control: &mut dyn OperationControl,
+) -> Result<SplitOutcome, FsError> {
     let mut owned = OwnedTemps::new(platform);
     let mut published: Vec<(PathBuf, Entry)> = Vec::new();
     let mut committed = false;
+
+    let norm_key = |p: &Path| p.to_string_lossy().replace('\\', "/").to_lowercase();
+    let existing_lookup: BTreeMap<String, &Manifest> = existing_targets
+        .iter()
+        .map(|(p, m)| (norm_key(p), m))
+        .collect();
 
     let result = (|| -> Result<SplitOutcome, Failure> {
         if options.chunk_bytes < MIN_CHUNK_BYTES {
@@ -754,17 +782,26 @@ pub fn split_file(
         let plan =
             discover_split_targets_inner(source, source_meta.size, dest_dir, options.chunk_bytes)?;
 
-        // Fail fast on destination collisions before staging any files.
+        // Fail fast on destination collisions or stale replacements before staging any files.
         for path in plan
             .part_paths
             .iter()
             .chain(std::iter::once(&plan.manifest_path))
         {
-            match platform.inspect(path) {
-                Ok(_) => return Err(FsErrorKind::Conflict.into()),
-                Err(e) if e.kind() == io::ErrorKind::NotFound => {}
-                Err(e) => return Err(io_kind(e).into()),
-            }
+            let mode = match existing_lookup.get(&norm_key(path)) {
+                Some(&existing) => PublishMode::ReplaceVerified {
+                    existing: existing.clone(),
+                    trash_existing,
+                },
+                None => PublishMode::NoReplace,
+            };
+            validate_target_availability(
+                platform,
+                path,
+                &mode,
+                &[source_meta.identity.as_slice()],
+                control,
+            )?;
         }
 
         let mut input = platform.open_read(source, &source_meta).map_err(io_kind)?;
@@ -892,15 +929,37 @@ pub fn split_file(
 
         for (temp_path, final_path, entry) in verified_parts {
             let manifest_arg = single_file_manifest(entry.clone());
-            owned
-                .publish_noreplace(&temp_path, &final_path, &manifest_arg)
-                .map_err(io_kind)?;
+            if let Some(&existing) = existing_lookup.get(&norm_key(&final_path)) {
+                owned.publish_replace(
+                    &temp_path,
+                    &final_path,
+                    &manifest_arg,
+                    existing,
+                    trash_existing,
+                )?;
+                // Once an existing target is overwritten/trashed, disk state has committed.
+                committed = true;
+            } else {
+                owned
+                    .publish_noreplace(&temp_path, &final_path, &manifest_arg)
+                    .map_err(io_kind)?;
+            }
             published.push((final_path, entry));
         }
         let manifest_publish_arg = single_file_manifest(verified_manifest_entry.clone());
-        owned
-            .publish_noreplace(&temp_manifest, &plan.manifest_path, &manifest_publish_arg)
-            .map_err(io_kind)?;
+        if let Some(&existing) = existing_lookup.get(&norm_key(&plan.manifest_path)) {
+            owned.publish_replace(
+                &temp_manifest,
+                &plan.manifest_path,
+                &manifest_publish_arg,
+                existing,
+                trash_existing,
+            )?;
+        } else {
+            owned
+                .publish_noreplace(&temp_manifest, &plan.manifest_path, &manifest_publish_arg)
+                .map_err(io_kind)?;
+        }
         published.push((plan.manifest_path.clone(), verified_manifest_entry));
         committed = true;
 

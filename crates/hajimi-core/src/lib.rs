@@ -13,11 +13,13 @@ pub mod matcher;
 pub mod model;
 pub mod planner;
 pub mod split_join;
+pub mod summary_out;
 pub mod template;
 pub mod undo;
 pub mod watcher;
 
 pub use error::CoreError;
+pub use executor::M2Services;
 pub use i18n::LocalizedMessage;
 pub use legacy_import::{import_legacy_dropit_ini, ImportWarning, LegacyImport};
 pub use legacy_template::{convert_legacy_template, LegacyTemplateConversion};
@@ -31,3 +33,4 @@ pub use planner::{discover_targets_fixed_point, PlanOutput};
 pub use template::{
     is_windows_reserved_name, Template, TemplateContext, TemplateExpansion, TemplateMode,
 };
+pub use zeroize::Zeroizing;

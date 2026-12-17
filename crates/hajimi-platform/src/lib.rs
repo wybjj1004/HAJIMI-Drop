@@ -118,6 +118,16 @@ impl fmt::Display for PlatformError {
 
 impl std::error::Error for PlatformError {}
 
+/// Maps a [`PlatformError`] into a structured [`hajimi_core::LocalizedMessage`]
+/// without leaking any raw OS strings, paths, or credential material.
+pub fn platform_error_to_localized(err: PlatformError) -> hajimi_core::LocalizedMessage {
+    let mut message = hajimi_core::LocalizedMessage::new(err.key());
+    for (k, v) in err.params() {
+        message.params.insert(k.to_owned(), v.into());
+    }
+    message
+}
+
 /// A failed trash operation must never fall back to permanent deletion.
 pub trait TrashProvider: Send + Sync {
     /// Move one file or directory to the OS trash; success means the OS accepted it.

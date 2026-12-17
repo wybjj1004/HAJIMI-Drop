@@ -375,7 +375,15 @@
       "target_is_directory": "Destination path is an existing directory",
       "absolute_path_required": "Absolute path is required",
       "normalized_leaf_path_required": "Normalized leaf path is required",
-      "invalid_chunk_size": "Chunk size is invalid (minimum 4096 bytes)"
+      "invalid_chunk_size": "Chunk size is invalid (minimum 4096 bytes)",
+      "regular_file_required": "This action only supports regular files",
+      "empty_properties_update": "At least one file property or timestamp must be specified",
+      "invalid_executable": "Invalid or blocked executable path (must be a local .exe outside shell interpreters)",
+      "invalid_arguments": "Arguments contain disallowed control characters or exceed limits",
+      "invalid_shortcut_extension": "Shortcut destination must end with .lnk",
+      "print_target_blocked": "Executable and script files cannot be sent to Print",
+      "split_rename_unsupported": "Split cannot automatically rename colliding part files; choose Skip, Overwrite, or TrashExisting",
+      "join_parts_invalid": "Split parts or manifest could not be verified for joining"
     }
   },
   "legacy_import": {
@@ -476,6 +484,7 @@
   },
   "executor": {
     "result": "Execution result: {reason}",
+    "service_unavailable": "Required platform action or credential service is unavailable",
     "reasons": {
       "started": "Started",
       "succeeded": "Succeeded",
@@ -778,7 +787,8 @@
     "chunk_limit_exceeded": "Encrypted chunk count exceeded the supported limit.",
     "regular_file_required": "Encryption and decryption only support regular files.",
     "rng_failed": "Could not obtain cryptographically secure random bytes from the operating system.",
-    "kdf_failed": "Key derivation failed."
+    "kdf_failed": "Key derivation failed.",
+    "secret_missing": "Referenced credential was not found in the system vault."
   },
   "split_join": {
     "invalid_chunk_size": "Chunk size is invalid (minimum 4096 bytes).",
@@ -794,6 +804,10 @@
     "part_hash_mismatch": "Split part SHA-256 verification failed; the part may be corrupted or tampered.",
     "total_size_mismatch": "Joined total size does not match the manifest.",
     "total_hash_mismatch": "Joined whole-file SHA-256 verification failed."
+  },
+  "summary_out": {
+    "render_failed": "Could not render the summary output payload.",
+    "size_limit_exceeded": "Rendered summary output exceeds the 64 MiB safety limit."
   },
   "common": {
     "yes": "Yes",

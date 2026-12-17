@@ -826,4 +826,304 @@ mod windows_tests {
         let _ = fs::remove_dir(&junction);
         Ok(())
     }
+
+    #[test]
+    fn mock_platform_m2_services_bridge_executes_and_maps_faults_cleanly(
+    ) -> Result<(), Box<dyn std::error::Error>> {
+        use hajimi_core::{
+            discover_targets_fixed_point,
+            executor::{Executor, M2Services, Selection},
+            fs_ops::{FsPlatform, NoCancellation, NodeKind},
+            ledger::{ActionStatus, Ledger},
+            model::{
+                ActionSpec, ClipboardMode, ConflictPolicy, FilterMode, OnError, Profile, Rule,
+                TargetKind,
+            },
+            planner::{PlanInput, Planner, SourceSnapshot},
+            watcher::scheduler::observe_source_with_platform,
+        };
+        use hajimi_platform::{windows_fs::WindowsFs, SecretStore};
+        use std::time::UNIX_EPOCH;
+
+        let dir = TempDir::new("m2-mock-bridge")?;
+        let src = dir.0.join("secret.txt");
+        fs::write(&src, b"classified-text")?;
+        let fs_plat = WindowsFs::new();
+        let mut ledger = Ledger::open(dir.0.join("history.sqlite"))?;
+
+        let mut mock = MockPlatform::default();
+        mock.set_secret("bridge.key", b"Bridge-Passphrase-2026!")?;
+
+        let make_source =
+            |p: &Path,
+             profile: &Profile|
+             -> Result<hajimi_core::planner::PlanSource, Box<dyn std::error::Error>> {
+                let info = fs_plat.inspect(p)?;
+                let meta = fs::symlink_metadata(p)?;
+                let snap = SourceSnapshot {
+                    path: p.to_string_lossy().replace('\\', "/"),
+                    size: info.size,
+                    mtime_nanos: info.modified.duration_since(UNIX_EPOCH)?.as_nanos() as i128,
+                    is_dir: info.kind == NodeKind::Directory,
+                };
+                observe_source_with_platform(
+                    snap,
+                    &meta,
+                    profile,
+                    1_700_000_000_000,
+                    Some(false),
+                    &fs_plat,
+                    None,
+                )
+                .map_err(|m| m.key.into())
+            };
+
+        let mut profile = Profile::new("p-bridge", "Bridge");
+        profile.rules.push(Rule {
+            id: "r1".into(),
+            name: "Enc+Clip".into(),
+            enabled: true,
+            target_kind: TargetKind::File,
+            filter_mode: FilterMode::All,
+            conditions: vec![],
+            actions: vec![
+                ActionSpec::Encrypt {
+                    destination: dir
+                        .0
+                        .join("secret.hjenc")
+                        .to_string_lossy()
+                        .replace('\\', "/"),
+                    secret_ref: "bridge.key".into(),
+                    delete_source: false,
+                    conflict_policy: ConflictPolicy::Skip,
+                    on_error: OnError::Stop,
+                },
+                ActionSpec::CopyToClipboard {
+                    mode: ClipboardMode::Names,
+                    on_error: OnError::Stop,
+                },
+            ],
+            continue_matching: false,
+        });
+        let mut input = PlanInput {
+            sources: vec![make_source(&src, &profile)?],
+            profile,
+            existing: vec![],
+        };
+        discover_targets_fixed_point(&mut input, &fs_plat)?;
+        let plan = Planner::build_verified(&input, &fs_plat)?;
+        let services: &dyn M2Services = &mock;
+        let rep = Executor::execute_with_services(
+            &fs_plat,
+            Some(services),
+            &mut ledger,
+            &plan,
+            &Selection {
+                selected_ids: vec![0],
+                approved_high_risk_ids: vec![],
+            },
+            &mut NoCancellation,
+        )?;
+        assert_eq!(rep.results.len(), 2);
+        assert!(rep
+            .results
+            .iter()
+            .all(|r| r.status == ActionStatus::Succeeded));
+        assert!(dir.0.join("secret.hjenc").exists());
+        assert_eq!(
+            mock.recorded_clipboard(),
+            vec![ClipboardContent::Text("secret.txt".into())]
+        );
+
+        // Fault injection maps to platform.operation_failed without leaking secret_ref.
+        mock.set_failure(
+            PlatformOperation::SecretRead,
+            Some(PlatformErrorKind::PermissionDenied),
+        );
+        let mut dec_profile = Profile::new("p-dec", "Dec");
+        dec_profile.rules.push(Rule {
+            id: "r1".into(),
+            name: "Dec".into(),
+            enabled: true,
+            target_kind: TargetKind::File,
+            filter_mode: FilterMode::All,
+            conditions: vec![],
+            actions: vec![ActionSpec::Decrypt {
+                destination: dir.0.join("plain.txt").to_string_lossy().replace('\\', "/"),
+                secret_ref: "bridge.key".into(),
+                delete_source: false,
+                conflict_policy: ConflictPolicy::Skip,
+                on_error: OnError::Stop,
+            }],
+            continue_matching: false,
+        });
+        let mut dec_input = PlanInput {
+            sources: vec![make_source(&dir.0.join("secret.hjenc"), &dec_profile)?],
+            profile: dec_profile,
+            existing: vec![],
+        };
+        discover_targets_fixed_point(&mut dec_input, &fs_plat)?;
+        let dec_plan = Planner::build_verified(&dec_input, &fs_plat)?;
+        let fault_rep = Executor::execute_with_services(
+            &fs_plat,
+            Some(&mock as &dyn M2Services),
+            &mut ledger,
+            &dec_plan,
+            &Selection {
+                selected_ids: vec![0],
+                approved_high_risk_ids: vec![],
+            },
+            &mut NoCancellation,
+        )?;
+        assert_eq!(fault_rep.results[0].status, ActionStatus::Failed);
+        assert_eq!(
+            fault_rep.results[0].message.key,
+            "platform.operation_failed"
+        );
+        let serialized_msg = serde_json::to_string(&fault_rep.results[0].message)?;
+        assert!(!serialized_msg.contains("bridge.key"));
+        assert!(!serialized_msg.contains("Bridge-Passphrase-2026!"));
+        Ok(())
+    }
+
+    #[test]
+    fn windows_platform_m2_services_end_to_end_with_executor(
+    ) -> Result<(), Box<dyn std::error::Error>> {
+        use hajimi_core::{
+            discover_targets_fixed_point,
+            executor::{Executor, M2Services, Selection},
+            fs_ops::{FsPlatform, NoCancellation, NodeKind},
+            ledger::{ActionStatus, Ledger},
+            model::{
+                ActionSpec, ConflictPolicy, FilterMode, ListFormat, OnError, Profile, Rule,
+                TargetKind,
+            },
+            planner::{PlanInput, Planner, SourceSnapshot},
+            watcher::scheduler::observe_source_with_platform,
+        };
+        use hajimi_platform::windows_fs::WindowsFs;
+        use std::time::UNIX_EPOCH;
+
+        let dir = TempDir::new("m2-win-e2e")?;
+        let src = dir.0.join("report.txt");
+        fs::write(&src, vec![b'R'; 5000])?;
+        let parts_dir = dir.0.join("parts");
+        fs::create_dir(&parts_dir)?;
+
+        let fs_plat = WindowsFs::new();
+        let win_plat =
+            WindowsPlatform::new("HAJIMI-Drop", Path::new(r"C:\HAJIMI-Drop\app.exe"), &[])?;
+        let mut ledger = Ledger::open(dir.0.join("history.sqlite"))?;
+
+        let mut profile = Profile::new("p-win", "Win M2");
+        profile.rules.push(Rule {
+            id: "r1".into(),
+            name: "Shortcut+Props+Split+List".into(),
+            enabled: true,
+            target_kind: TargetKind::File,
+            filter_mode: FilterMode::All,
+            conditions: vec![],
+            actions: vec![
+                ActionSpec::CreateShortcut {
+                    destination: dir
+                        .0
+                        .join("report.lnk")
+                        .to_string_lossy()
+                        .replace('\\', "/"),
+                    arguments: "--view".into(),
+                    description: "E2E shortcut".into(),
+                    conflict_policy: ConflictPolicy::Skip,
+                    on_error: OnError::Stop,
+                },
+                ActionSpec::ChangeProperties {
+                    read_only: Some(true),
+                    hidden: Some(true),
+                    modified_unix_seconds: Some(1_700_000_000),
+                    on_error: OnError::Stop,
+                },
+                ActionSpec::Split {
+                    destination_dir: parts_dir.to_string_lossy().replace('\\', "/"),
+                    chunk_bytes: 4096,
+                    delete_source: false,
+                    conflict_policy: ConflictPolicy::Skip,
+                    on_error: OnError::Stop,
+                },
+                ActionSpec::CreateList {
+                    destination: dir.0.join("list.csv").to_string_lossy().replace('\\', "/"),
+                    format: ListFormat::Csv,
+                    conflict_policy: ConflictPolicy::Skip,
+                    on_error: OnError::Stop,
+                },
+            ],
+            continue_matching: false,
+        });
+
+        let info = fs_plat.inspect(&src)?;
+        let meta = fs::symlink_metadata(&src)?;
+        let snap = SourceSnapshot {
+            path: src.to_string_lossy().replace('\\', "/"),
+            size: info.size,
+            mtime_nanos: info.modified.duration_since(UNIX_EPOCH)?.as_nanos() as i128,
+            is_dir: info.kind == NodeKind::Directory,
+        };
+        let observed = observe_source_with_platform(
+            snap,
+            &meta,
+            &profile,
+            1_700_000_000_000,
+            Some(false),
+            &fs_plat,
+            None,
+        )
+        .map_err(|m| m.key)?;
+        let mut input = PlanInput {
+            profile,
+            sources: vec![observed],
+            existing: vec![],
+        };
+        discover_targets_fixed_point(&mut input, &fs_plat)?;
+        let plan = Planner::build_verified(&input, &fs_plat)?;
+        let rep = Executor::execute_with_services(
+            &fs_plat,
+            Some(&win_plat as &dyn M2Services),
+            &mut ledger,
+            &plan,
+            &Selection {
+                selected_ids: vec![0],
+                approved_high_risk_ids: vec![],
+            },
+            &mut NoCancellation,
+        )?;
+        assert_eq!(rep.results.len(), 4);
+        assert!(rep
+            .results
+            .iter()
+            .all(|r| r.status == ActionStatus::Succeeded));
+
+        // Verify .lnk target, NTFS read-only+hidden attributes, split parts, and CSV list.
+        let (lnk_target, lnk_args, lnk_desc) = read_shortcut_target(&dir.0.join("report.lnk"))?;
+        assert_eq!(
+            lnk_target.to_string_lossy().to_ascii_lowercase(),
+            src.to_string_lossy().to_ascii_lowercase()
+        );
+        assert_eq!(lnk_args, "--view");
+        assert_eq!(lnk_desc, "E2E shortcut");
+        assert!(fs::metadata(&src)?.permissions().readonly());
+        assert!(parts_dir.join("report.part0001").exists());
+        assert!(parts_dir.join("report.part0002").exists());
+        assert!(parts_dir.join("report.txt.hajimi.parts.json").exists());
+        assert!(fs::read_to_string(dir.0.join("list.csv"))?.contains("report.txt"));
+
+        // Clear read-only before TempDir cleanup.
+        FilePropertiesProvider::change_properties(
+            &win_plat,
+            &src,
+            &FilePropertiesUpdate {
+                read_only: Some(false),
+                hidden: Some(false),
+                modified_unix_seconds: None,
+            },
+        )?;
+        Ok(())
+    }
 }

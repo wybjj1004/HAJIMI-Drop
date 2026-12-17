@@ -866,6 +866,9 @@ fn rule_observation_needs(
 fn rule_action_template_needs(rule: &Rule) -> ActionTemplateNeeds {
     let mut needs = ActionTemplateNeeds::default();
     for action in &rule.actions {
+        if matches!(action, ActionSpec::CreatePlaylist { .. }) {
+            needs.uses_id3 = true;
+        }
         let template = match action {
             ActionSpec::Move { destination, .. }
             | ActionSpec::Copy { destination, .. }
@@ -933,7 +936,7 @@ impl WatchScheduler {
             .chains
             .iter()
             .flat_map(|c| &c.steps)
-            .filter_map(|s| s.to.as_deref())
+            .flat_map(|s| s.target_paths())
             .any(|t| self.is_protected(Path::new(t)))
         {
             return Err(LocalizedMessage::new("watch.reserved_path"));
@@ -951,7 +954,7 @@ impl WatchScheduler {
             .chains
             .iter()
             .flat_map(|chain| &chain.steps)
-            .filter_map(|step| step.to.as_deref())
+            .flat_map(|step| step.target_paths())
         {
             match platform.inspect(Path::new(target)) {
                 Ok(_) => return Err(LocalizedMessage::new("planner.review_required")),
@@ -994,6 +997,13 @@ fn auto_action_allowed(action: &ActionSpec) -> bool {
             }
             | ActionSpec::Ignore { .. }
             | ActionSpec::Compress { .. }
+            | ActionSpec::Join {
+                delete_parts: false,
+                ..
+            }
+            | ActionSpec::CreateList { .. }
+            | ActionSpec::CreatePlaylist { .. }
+            | ActionSpec::CreateGallery { .. }
     )
 }
 

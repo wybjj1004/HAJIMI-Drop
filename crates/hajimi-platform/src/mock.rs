@@ -314,3 +314,83 @@ impl OpenWithProvider for MockPlatform {
         Ok(())
     }
 }
+
+impl hajimi_core::M2Services for MockPlatform {
+    fn get_secret(
+        &self,
+        secret_ref: &str,
+    ) -> Result<Option<hajimi_core::Zeroizing<Vec<u8>>>, hajimi_core::LocalizedMessage> {
+        SecretStore::get_secret(self, secret_ref)
+            .map(|opt| opt.map(hajimi_core::Zeroizing::new))
+            .map_err(crate::platform_error_to_localized)
+    }
+
+    fn create_shortcut(
+        &self,
+        target: &Path,
+        link_path: &Path,
+        arguments: &str,
+        description: &str,
+        working_dir: Option<&Path>,
+        overwrite: bool,
+    ) -> Result<(), hajimi_core::LocalizedMessage> {
+        ShortcutProvider::create_shortcut(
+            self,
+            &ShortcutRequest {
+                target,
+                link_path,
+                arguments,
+                description,
+                working_dir,
+                overwrite,
+            },
+        )
+        .map_err(crate::platform_error_to_localized)
+    }
+
+    fn write_clipboard_text(&self, text: &str) -> Result<(), hajimi_core::LocalizedMessage> {
+        ClipboardProvider::write_clipboard(self, &ClipboardContent::Text(text.to_owned()))
+            .map_err(crate::platform_error_to_localized)
+    }
+
+    fn write_clipboard_files(
+        &self,
+        paths: &[PathBuf],
+    ) -> Result<(), hajimi_core::LocalizedMessage> {
+        ClipboardProvider::write_clipboard(self, &ClipboardContent::Files(paths.to_vec()))
+            .map_err(crate::platform_error_to_localized)
+    }
+
+    fn change_properties(
+        &self,
+        path: &Path,
+        read_only: Option<bool>,
+        hidden: Option<bool>,
+        modified_unix_seconds: Option<i64>,
+    ) -> Result<(), hajimi_core::LocalizedMessage> {
+        FilePropertiesProvider::change_properties(
+            self,
+            path,
+            &FilePropertiesUpdate {
+                read_only,
+                hidden,
+                modified_unix_seconds,
+            },
+        )
+        .map_err(crate::platform_error_to_localized)
+    }
+
+    fn print_file(&self, path: &Path) -> Result<(), hajimi_core::LocalizedMessage> {
+        PrintProvider::print_file(self, path).map_err(crate::platform_error_to_localized)
+    }
+
+    fn open_with(
+        &self,
+        executable: &Path,
+        arguments: &[String],
+        target: &Path,
+    ) -> Result<(), hajimi_core::LocalizedMessage> {
+        OpenWithProvider::open_with(self, executable, arguments, target)
+            .map_err(crate::platform_error_to_localized)
+    }
+}

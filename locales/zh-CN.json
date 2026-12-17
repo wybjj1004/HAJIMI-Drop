@@ -375,7 +375,15 @@
       "target_is_directory": "目标位置已存在同名文件夹",
       "absolute_path_required": "需要绝对路径",
       "normalized_leaf_path_required": "需要规范化的完整文件或目录路径",
-      "invalid_chunk_size": "分卷大小无效（至少 4096 字节）"
+      "invalid_chunk_size": "分卷大小无效（至少 4096 字节）",
+      "regular_file_required": "此动作仅支持普通文件，不支持文件夹",
+      "empty_properties_update": "请至少指定一项需要修改的文件属性或修改时间",
+      "invalid_executable": "外部程序路径无效或已被安全策略拦截（须为本地非解释器 .exe）",
+      "invalid_arguments": "启动参数包含禁止的控制字符或超出长度限制",
+      "invalid_shortcut_extension": "快捷方式目标路径必须以 .lnk 结尾",
+      "print_target_blocked": "出于安全保护，禁止将可执行文件或脚本发送到打印",
+      "split_rename_unsupported": "分卷输出不支持自动重命名冲突分卷，请改用跳过、覆盖或移入回收站",
+      "join_parts_invalid": "无法校验用于合并的分卷清单或分卷文件"
     }
   },
   "legacy_import": {
@@ -476,6 +484,7 @@
   },
   "executor": {
     "result": "执行结果：{reason}",
+    "service_unavailable": "所需的系统动作或凭据服务不可用",
     "reasons": {
       "started": "已开始",
       "succeeded": "已成功",
@@ -778,7 +787,8 @@
     "chunk_limit_exceeded": "文件分块数量超出支持上限。",
     "regular_file_required": "加解密仅支持普通文件，不支持目录或特殊对象。",
     "rng_failed": "无法从操作系统获取安全随机数。",
-    "kdf_failed": "密钥派生失败。"
+    "kdf_failed": "密钥派生失败。",
+    "secret_missing": "系统凭据库中未找到指定的密钥引用。"
   },
   "split_join": {
     "invalid_chunk_size": "分卷大小无效，最小为 4096 字节。",
@@ -794,6 +804,10 @@
     "part_hash_mismatch": "分卷文件 SHA-256 校验失败，内容可能已损坏或被篡改。",
     "total_size_mismatch": "合并后的总字节数与清单不一致。",
     "total_hash_mismatch": "合并后的整文件 SHA-256 校验失败。"
+  },
+  "summary_out": {
+    "render_failed": "无法生成汇总输出内容。",
+    "size_limit_exceeded": "汇总输出内容超出 64 MiB 安全上限。"
   },
   "common": {
     "yes": "是",

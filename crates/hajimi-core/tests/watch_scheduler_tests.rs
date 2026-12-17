@@ -1878,3 +1878,207 @@ fn watch_scheduler_auto_executes_docx_and_pdf_text_contains_rules(
     assert!(out_dir.join("receipt.pdf").exists());
     Ok(())
 }
+
+#[test]
+fn auto_watch_forces_review_for_high_risk_m2_actions() -> Result<(), Box<dyn std::error::Error>> {
+    use hajimi_core::model::ListFormat;
+    use hajimi_core::watcher::SchedulerEvent;
+
+    let dir = TempDir::new("s505-auto-risk")?;
+    let src = dir.path().join("doc.txt");
+    fs::write(&src, b"sample-content")?;
+    let existing_list = dir.path().join("existing.csv");
+    fs::write(&existing_list, b"old-list")?;
+
+    let high_risk_actions: Vec<(&str, ActionSpec, &str)> = vec![
+        (
+            "open_with",
+            ActionSpec::OpenWith {
+                executable: r"C:\Program Files\Viewer\view.exe".into(),
+                arguments: vec![],
+                on_error: OnError::Stop,
+            },
+            "risk.external_script",
+        ),
+        (
+            "print",
+            ActionSpec::Print {
+                on_error: OnError::Stop,
+            },
+            "risk.print_action",
+        ),
+        (
+            "encrypt_delete_source",
+            ActionSpec::Encrypt {
+                destination: format!(
+                    "{}/doc.hjenc",
+                    dir.path().to_string_lossy().replace('\\', "/")
+                ),
+                secret_ref: "vault.key".into(),
+                delete_source: true,
+                conflict_policy: ConflictPolicy::Skip,
+                on_error: OnError::Stop,
+            },
+            "risk.delete_source",
+        ),
+        (
+            "split_delete_source",
+            ActionSpec::Split {
+                destination_dir: dir.path().to_string_lossy().replace('\\', "/"),
+                chunk_bytes: 4096,
+                delete_source: true,
+                conflict_policy: ConflictPolicy::Skip,
+                on_error: OnError::Stop,
+            },
+            "risk.delete_source",
+        ),
+        (
+            "join_delete_parts",
+            ActionSpec::Join {
+                destination: format!(
+                    "{}/out.bin",
+                    dir.path().to_string_lossy().replace('\\', "/")
+                ),
+                delete_parts: true,
+                conflict_policy: ConflictPolicy::Skip,
+                on_error: OnError::Stop,
+            },
+            "risk.delete_source",
+        ),
+        (
+            "create_list_occupied_overwrite",
+            ActionSpec::CreateList {
+                destination: existing_list.to_string_lossy().replace('\\', "/"),
+                format: ListFormat::Csv,
+                conflict_policy: ConflictPolicy::Overwrite,
+                on_error: OnError::Stop,
+            },
+            "planner.review_required",
+        ),
+    ];
+
+    for (label, action, expected_key) in high_risk_actions {
+        let mut p = Profile::new("profile-inbox", label);
+        p.rules.push(Rule {
+            id: format!("r-{label}"),
+            name: label.into(),
+            enabled: true,
+            target_kind: TargetKind::File,
+            filter_mode: FilterMode::All,
+            conditions: vec![],
+            actions: vec![action],
+            continue_matching: false,
+        });
+        let profiles = HashMap::from([(p.id.clone(), p)]);
+        let platform = TestFs::default();
+        let mut ledger = open_ledger(&dir)?;
+        let events = scheduler(&dir, MonitorMode::Auto).schedule(
+            200,
+            &[ready(&src, MonitorMode::Auto)?],
+            ScheduleContext {
+                profiles: &profiles,
+                platform: &platform,
+                ledger: &mut ledger,
+                control: &mut NoCancellation,
+            },
+        )?;
+        assert_eq!(events.len(), 1, "case {label}");
+        match &events[0] {
+            SchedulerEvent::ReviewQueued { reason, .. } => {
+                assert_eq!(reason.key, expected_key, "case {label}");
+            }
+            other => panic!("expected ReviewQueued for {label}, got {other:?}"),
+        }
+    }
+    assert_eq!(fs::read(&src)?, b"sample-content");
+    assert_eq!(fs::read(&existing_list)?, b"old-list");
+    Ok(())
+}
+
+#[test]
+fn auto_watch_executes_safe_create_list_and_extracts_id3_for_playlist(
+) -> Result<(), Box<dyn std::error::Error>> {
+    use hajimi_core::model::{ListFormat, PlaylistFormat};
+    use hajimi_core::watcher::SchedulerEvent;
+
+    let dir = TempDir::new("s505-auto-summary")?;
+    let out_dir = dir.path().join("out");
+    fs::create_dir_all(&out_dir)?;
+
+    let mut mp3_bytes = vec![0xFF, 0xFB, 0x90, 0x00];
+    mp3_bytes.extend_from_slice(&[0u8; 64]);
+    let mut id3 = [0u8; 128];
+    id3[0..3].copy_from_slice(b"TAG");
+    id3[3..11].copy_from_slice(b"Aruarian");
+    id3[33..40].copy_from_slice(b"Nujabes");
+    mp3_bytes.extend_from_slice(&id3);
+    let song = dir.path().join("track.mp3");
+    fs::write(&song, &mp3_bytes)?;
+
+    let list_dest = out_dir.join("list.txt");
+    let playlist_dest = out_dir.join("mix.m3u8");
+    let mut p = Profile::new("profile-inbox", "Summary Auto");
+    p.rules.push(Rule {
+        id: "r-sum".into(),
+        name: "Summary".into(),
+        enabled: true,
+        target_kind: TargetKind::File,
+        filter_mode: FilterMode::All,
+        conditions: vec![],
+        actions: vec![
+            ActionSpec::CreateList {
+                destination: list_dest.to_string_lossy().replace('\\', "/"),
+                format: ListFormat::Txt,
+                conflict_policy: ConflictPolicy::Skip,
+                on_error: OnError::Stop,
+            },
+            ActionSpec::CreatePlaylist {
+                destination: playlist_dest.to_string_lossy().replace('\\', "/"),
+                format: PlaylistFormat::M3u8,
+                conflict_policy: ConflictPolicy::Skip,
+                on_error: OnError::Stop,
+            },
+        ],
+        continue_matching: false,
+    });
+
+    let profiles = HashMap::from([(p.id.clone(), p)]);
+    let platform = TestFs::default();
+    let mut ledger = open_ledger(&dir)?;
+    let events = scheduler(&dir, MonitorMode::Auto).schedule(
+        300,
+        &[ready(&song, MonitorMode::Auto)?],
+        ScheduleContext {
+            profiles: &profiles,
+            platform: &platform,
+            ledger: &mut ledger,
+            control: &mut NoCancellation,
+        },
+    )?;
+    assert_eq!(events.len(), 1);
+    assert!(matches!(
+        events[0],
+        SchedulerEvent::AutoExecuted {
+            failed_count: 0,
+            ..
+        }
+    ));
+    assert!(fs::read_to_string(&list_dest)?.contains("track.mp3"));
+    let m3u = fs::read_to_string(&playlist_dest)?;
+    assert!(m3u.contains("#EXTINF:-1,Nujabes - Aruarian\n"));
+
+    // Second Auto arrival sees occupied targets and must route to Review rather than overwrite.
+    let events2 = scheduler(&dir, MonitorMode::Auto).schedule(
+        301,
+        &[ready(&song, MonitorMode::Auto)?],
+        ScheduleContext {
+            profiles: &profiles,
+            platform: &platform,
+            ledger: &mut ledger,
+            control: &mut NoCancellation,
+        },
+    )?;
+    assert_eq!(events2.len(), 1);
+    assert!(matches!(events2[0], SchedulerEvent::ReviewQueued { .. }));
+    Ok(())
+}

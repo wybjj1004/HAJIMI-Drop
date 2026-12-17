@@ -66,8 +66,8 @@ impl Catalog {
                     json!({
                         "rule_id":profile.rules[s.rule_index].id, "action_index":s.action_index,
                         "action":s.action, "label":self.label(key), "from":s.from, "to":s.to,
-                        "status":self.label(status), "reason":reason, "conflict":conflict,
-                        "warnings":messages(&s.warnings)
+                        "output":s.output, "status":self.label(status), "reason":reason,
+                        "conflict":conflict, "warnings":messages(&s.warnings)
                     })
                 })
                 .collect::<Vec<_>>();
