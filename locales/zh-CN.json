@@ -417,7 +417,12 @@
       "file_dialog": "系统文件对话框",
       "image_decode": "图像解码",
       "sendto_read": "读取「发送到」菜单",
-      "sendto_write": "更新「发送到」菜单"
+      "sendto_write": "更新「发送到」菜单",
+      "shortcut_create": "创建快捷方式",
+      "clipboard_write": "写入剪贴板",
+      "file_properties": "修改文件属性",
+      "print": "系统打印",
+      "open_with": "外部程序打开"
     },
     "reasons": {
       "unavailable": "系统功能不可用",

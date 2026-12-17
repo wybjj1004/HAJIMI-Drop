@@ -1,11 +1,48 @@
 //! Deterministic, instance-local test double. Never calls filesystem or OS services.
 
 use crate::{
-    AutostartProvider, FileLockProbe, PlatformError, PlatformErrorKind, PlatformOperation,
-    SecretStore, SendToProvider, TrashProvider,
+    AutostartProvider, ClipboardContent, ClipboardProvider, FileLockProbe, FilePropertiesProvider,
+    FilePropertiesUpdate, OpenWithProvider, PlatformError, PlatformErrorKind, PlatformOperation,
+    PrintProvider, SecretStore, SendToProvider, ShortcutProvider, ShortcutRequest, TrashProvider,
 };
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
+use std::sync::Mutex;
+
+/// Recorded successful `ShortcutProvider::create_shortcut` invocation in `MockPlatform`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct RecordedShortcut {
+    pub target: PathBuf,
+    pub link_path: PathBuf,
+    pub arguments: String,
+    pub description: String,
+    pub working_dir: Option<PathBuf>,
+    pub overwrite: bool,
+}
+
+/// Recorded successful `FilePropertiesProvider::change_properties` invocation in `MockPlatform`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct RecordedPropertyChange {
+    pub path: PathBuf,
+    pub update: FilePropertiesUpdate,
+}
+
+/// Recorded successful `OpenWithProvider::open_with` invocation in `MockPlatform`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct RecordedOpenWith {
+    pub executable: PathBuf,
+    pub arguments: Vec<String>,
+    pub target: PathBuf,
+}
+
+#[derive(Default)]
+struct MockActionState {
+    shortcuts: Vec<RecordedShortcut>,
+    clipboard: Vec<ClipboardContent>,
+    property_changes: Vec<RecordedPropertyChange>,
+    prints: Vec<PathBuf>,
+    open_with: Vec<RecordedOpenWith>,
+}
 
 /// In-memory test support, not a production credential vault. Deliberately has no
 /// Debug implementation, so assertion diagnostics cannot dump stored credentials.
@@ -18,6 +55,7 @@ pub struct MockPlatform {
     trashed: Vec<PathBuf>,
     locked: BTreeSet<PathBuf>,
     failures: BTreeMap<PlatformOperation, PlatformErrorKind>,
+    actions: Mutex<MockActionState>,
 }
 
 impl MockPlatform {
@@ -45,6 +83,46 @@ impl MockPlatform {
         &self.trashed
     }
 
+    pub fn recorded_shortcuts(&self) -> Vec<RecordedShortcut> {
+        self.actions
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .shortcuts
+            .clone()
+    }
+
+    pub fn recorded_clipboard(&self) -> Vec<ClipboardContent> {
+        self.actions
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .clipboard
+            .clone()
+    }
+
+    pub fn recorded_property_changes(&self) -> Vec<RecordedPropertyChange> {
+        self.actions
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .property_changes
+            .clone()
+    }
+
+    pub fn recorded_prints(&self) -> Vec<PathBuf> {
+        self.actions
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .prints
+            .clone()
+    }
+
+    pub fn recorded_open_with(&self) -> Vec<RecordedOpenWith> {
+        self.actions
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .open_with
+            .clone()
+    }
+
     fn check(&self, operation: PlatformOperation, valid: bool) -> Result<(), PlatformError> {
         if !valid {
             return Err(PlatformError::new(
@@ -61,6 +139,22 @@ impl MockPlatform {
 
 fn valid_id(id: &str) -> bool {
     !id.is_empty() && !id.contains('\0')
+}
+
+fn valid_mock_path(path: &Path) -> bool {
+    let raw = path.as_os_str();
+    if raw.is_empty() {
+        return false;
+    }
+    #[cfg(windows)]
+    {
+        use std::os::windows::ffi::OsStrExt;
+        !raw.encode_wide().any(|unit| unit == 0)
+    }
+    #[cfg(not(windows))]
+    {
+        !raw.to_string_lossy().contains('\0')
+    }
 }
 
 impl TrashProvider for MockPlatform {
@@ -120,5 +214,103 @@ impl FileLockProbe for MockPlatform {
     fn is_available(&self, path: &Path) -> Result<bool, PlatformError> {
         self.check(PlatformOperation::LockProbe, !path.as_os_str().is_empty())?;
         Ok(!self.locked.contains(path))
+    }
+}
+
+impl ShortcutProvider for MockPlatform {
+    fn create_shortcut(&self, request: &ShortcutRequest<'_>) -> Result<(), PlatformError> {
+        let valid = valid_mock_path(request.target)
+            && valid_mock_path(request.link_path)
+            && !request.arguments.contains('\0')
+            && !request.description.contains('\0')
+            && !request.working_dir.is_some_and(|dir| !valid_mock_path(dir));
+        self.check(PlatformOperation::ShortcutCreate, valid)?;
+        self.actions
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .shortcuts
+            .push(RecordedShortcut {
+                target: request.target.to_path_buf(),
+                link_path: request.link_path.to_path_buf(),
+                arguments: request.arguments.to_owned(),
+                description: request.description.to_owned(),
+                working_dir: request.working_dir.map(Path::to_path_buf),
+                overwrite: request.overwrite,
+            });
+        Ok(())
+    }
+}
+
+impl ClipboardProvider for MockPlatform {
+    fn write_clipboard(&self, content: &ClipboardContent) -> Result<(), PlatformError> {
+        let valid = match content {
+            ClipboardContent::Text(text) => !text.contains('\0'),
+            ClipboardContent::Files(paths) => {
+                !paths.is_empty() && paths.iter().all(|path| valid_mock_path(path))
+            }
+        };
+        self.check(PlatformOperation::ClipboardWrite, valid)?;
+        self.actions
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .clipboard
+            .push(content.clone());
+        Ok(())
+    }
+}
+
+impl FilePropertiesProvider for MockPlatform {
+    fn change_properties(
+        &self,
+        path: &Path,
+        update: &FilePropertiesUpdate,
+    ) -> Result<(), PlatformError> {
+        let valid = valid_mock_path(path) && !update.is_empty();
+        self.check(PlatformOperation::FileProperties, valid)?;
+        self.actions
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .property_changes
+            .push(RecordedPropertyChange {
+                path: path.to_path_buf(),
+                update: *update,
+            });
+        Ok(())
+    }
+}
+
+impl PrintProvider for MockPlatform {
+    fn print_file(&self, path: &Path) -> Result<(), PlatformError> {
+        self.check(PlatformOperation::Print, valid_mock_path(path))?;
+        self.actions
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .prints
+            .push(path.to_path_buf());
+        Ok(())
+    }
+}
+
+impl OpenWithProvider for MockPlatform {
+    fn open_with(
+        &self,
+        executable: &Path,
+        arguments: &[String],
+        target: &Path,
+    ) -> Result<(), PlatformError> {
+        let valid = valid_mock_path(executable)
+            && valid_mock_path(target)
+            && arguments.iter().all(|arg| !arg.contains('\0'));
+        self.check(PlatformOperation::OpenWith, valid)?;
+        self.actions
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .open_with
+            .push(RecordedOpenWith {
+                executable: executable.to_path_buf(),
+                arguments: arguments.to_vec(),
+                target: target.to_path_buf(),
+            });
+        Ok(())
     }
 }

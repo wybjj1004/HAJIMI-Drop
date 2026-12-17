@@ -2,8 +2,10 @@
 #![allow(unsafe_code)] // FFI is confined to this OS module; each block documents pointer/handle ownership.
 
 use crate::{
-    AutostartProvider, FileLockProbe, PlatformError, PlatformErrorKind as Kind,
-    PlatformOperation as Op, SecretStore, TrashProvider,
+    windows_actions::WindowsActions, AutostartProvider, ClipboardContent, ClipboardProvider,
+    FileLockProbe, FilePropertiesProvider, FilePropertiesUpdate, OpenWithProvider, PlatformError,
+    PlatformErrorKind as Kind, PlatformOperation as Op, PrintProvider, SecretStore,
+    ShortcutProvider, ShortcutRequest, TrashProvider,
 };
 use std::{
     ffi::{c_void, OsStr},
@@ -810,6 +812,45 @@ impl TrashProvider for WindowsPlatform {
             .map_err(|_| error(op, Kind::Unavailable))?
             .join()
             .map_err(|_| error(op, Kind::Unavailable))?
+    }
+}
+
+impl ShortcutProvider for WindowsPlatform {
+    fn create_shortcut(&self, request: &ShortcutRequest<'_>) -> Result<(), PlatformError> {
+        WindowsActions.create_shortcut(request)
+    }
+}
+
+impl ClipboardProvider for WindowsPlatform {
+    fn write_clipboard(&self, content: &ClipboardContent) -> Result<(), PlatformError> {
+        WindowsActions.write_clipboard(content)
+    }
+}
+
+impl FilePropertiesProvider for WindowsPlatform {
+    fn change_properties(
+        &self,
+        path: &Path,
+        update: &FilePropertiesUpdate,
+    ) -> Result<(), PlatformError> {
+        WindowsActions.change_properties(path, update)
+    }
+}
+
+impl PrintProvider for WindowsPlatform {
+    fn print_file(&self, path: &Path) -> Result<(), PlatformError> {
+        WindowsActions.print_file(path)
+    }
+}
+
+impl OpenWithProvider for WindowsPlatform {
+    fn open_with(
+        &self,
+        executable: &Path,
+        arguments: &[String],
+        target: &Path,
+    ) -> Result<(), PlatformError> {
+        WindowsActions.open_with(executable, arguments, target)
     }
 }
 

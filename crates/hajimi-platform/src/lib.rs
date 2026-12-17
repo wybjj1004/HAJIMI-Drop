@@ -5,11 +5,13 @@
 
 use std::collections::BTreeMap;
 use std::fmt;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 pub mod mock;
 #[cfg(windows)]
 pub mod windows;
+#[cfg(windows)]
+pub mod windows_actions;
 #[cfg(windows)]
 pub mod windows_dialogs;
 #[cfg(windows)]
@@ -33,6 +35,11 @@ pub enum PlatformOperation {
     ImageDecode,
     SendToRead,
     SendToWrite,
+    ShortcutCreate,
+    ClipboardWrite,
+    FileProperties,
+    Print,
+    OpenWith,
 }
 
 impl PlatformOperation {
@@ -49,6 +56,11 @@ impl PlatformOperation {
             Self::ImageDecode => "image_decode",
             Self::SendToRead => "sendto_read",
             Self::SendToWrite => "sendto_write",
+            Self::ShortcutCreate => "shortcut_create",
+            Self::ClipboardWrite => "clipboard_write",
+            Self::FileProperties => "file_properties",
+            Self::Print => "print",
+            Self::OpenWith => "open_with",
         }
     }
 }
@@ -152,6 +164,91 @@ pub trait PlatformServices:
 
 impl<T: TrashProvider + SecretStore + AutostartProvider + FileLockProbe + ?Sized> PlatformServices
     for T
+{
+}
+
+/// Parameters for creating a local Windows shortcut (`.lnk`).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ShortcutRequest<'a> {
+    pub target: &'a Path,
+    pub link_path: &'a Path,
+    pub arguments: &'a str,
+    pub description: &'a str,
+    pub working_dir: Option<&'a Path>,
+    pub overwrite: bool,
+}
+
+/// Creates local filesystem shortcuts while defending against reparse points and unapproved overwrites.
+pub trait ShortcutProvider: Send + Sync {
+    fn create_shortcut(&self, request: &ShortcutRequest<'_>) -> Result<(), PlatformError>;
+}
+
+/// Payload written to the OS clipboard.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum ClipboardContent {
+    /// Unicode text (`CF_UNICODETEXT`).
+    Text(String),
+    /// Local file drop list (`CF_HDROP`).
+    Files(Vec<PathBuf>),
+}
+
+/// Writes text or local file references to the OS clipboard.
+pub trait ClipboardProvider: Send + Sync {
+    fn write_clipboard(&self, content: &ClipboardContent) -> Result<(), PlatformError>;
+}
+
+/// Partial file attribute/timestamp update; at least one field must be `Some`.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct FilePropertiesUpdate {
+    pub read_only: Option<bool>,
+    pub hidden: Option<bool>,
+    pub modified_unix_seconds: Option<i64>,
+}
+
+impl FilePropertiesUpdate {
+    pub fn is_empty(&self) -> bool {
+        self.read_only.is_none() && self.hidden.is_none() && self.modified_unix_seconds.is_none()
+    }
+}
+
+/// Updates OS file attributes and/or modification timestamp without following reparse points.
+pub trait FilePropertiesProvider: Send + Sync {
+    fn change_properties(
+        &self,
+        path: &Path,
+        update: &FilePropertiesUpdate,
+    ) -> Result<(), PlatformError>;
+}
+
+/// Dispatches a non-executable local file to the OS default print handler.
+pub trait PrintProvider: Send + Sync {
+    fn print_file(&self, path: &Path) -> Result<(), PlatformError>;
+}
+
+/// Launches a controlled local `.exe` directly with explicit arguments and target path (no shell).
+pub trait OpenWithProvider: Send + Sync {
+    fn open_with(
+        &self,
+        executable: &Path,
+        arguments: &[String],
+        target: &Path,
+    ) -> Result<(), PlatformError>;
+}
+
+/// Object-safe bundle for M2 system action providers; individual providers remain usable separately.
+pub trait ActionPlatformServices:
+    ShortcutProvider + ClipboardProvider + FilePropertiesProvider + PrintProvider + OpenWithProvider
+{
+}
+
+impl<
+        T: ShortcutProvider
+            + ClipboardProvider
+            + FilePropertiesProvider
+            + PrintProvider
+            + OpenWithProvider
+            + ?Sized,
+    > ActionPlatformServices for T
 {
 }
 

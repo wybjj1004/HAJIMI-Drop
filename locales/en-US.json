@@ -417,7 +417,12 @@
       "file_dialog": "System file dialog",
       "image_decode": "Image decode",
       "sendto_read": "Read Send To shortcut",
-      "sendto_write": "Update Send To shortcut"
+      "sendto_write": "Update Send To shortcut",
+      "shortcut_create": "Create shortcut",
+      "clipboard_write": "Write clipboard",
+      "file_properties": "Change file properties",
+      "print": "Print file",
+      "open_with": "Open with application"
     },
     "reasons": {
       "unavailable": "System feature unavailable",

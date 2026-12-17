@@ -1,0 +1,829 @@
+//! Integration tests for S5-04 M2 action providers (`MockPlatform` and native Windows adapters).
+
+use hajimi_platform::{
+    mock::{MockPlatform, RecordedOpenWith, RecordedPropertyChange, RecordedShortcut},
+    ActionPlatformServices, ClipboardContent, ClipboardProvider, FilePropertiesProvider,
+    FilePropertiesUpdate, OpenWithProvider, PlatformError, PlatformErrorKind, PlatformOperation,
+    PrintProvider, ShortcutProvider, ShortcutRequest,
+};
+use std::{
+    error::Error,
+    path::{Path, PathBuf},
+};
+
+type TestResult = Result<(), Box<dyn Error>>;
+
+#[test]
+fn action_services_are_object_safe_and_mock_records_all_five_providers() -> TestResult {
+    fn assert_send_sync<T: Send + Sync>() {}
+    assert_send_sync::<MockPlatform>();
+
+    let mock = MockPlatform::default();
+    let svc: &dyn ActionPlatformServices = &mock;
+
+    svc.create_shortcut(&ShortcutRequest {
+        target: Path::new(r"C:\work\report.pdf"),
+        link_path: Path::new(r"C:\links\report.lnk"),
+        arguments: "--view",
+        description: "Quarterly report",
+        working_dir: Some(Path::new(r"C:\work")),
+        overwrite: false,
+    })?;
+    svc.write_clipboard(&ClipboardContent::Text("hello 世界".to_owned()))?;
+    svc.write_clipboard(&ClipboardContent::Files(vec![
+        PathBuf::from(r"C:\work\a.txt"),
+        PathBuf::from(r"C:\work\b.txt"),
+    ]))?;
+    let update = FilePropertiesUpdate {
+        read_only: Some(true),
+        hidden: Some(false),
+        modified_unix_seconds: Some(1_735_689_600),
+    };
+    svc.change_properties(Path::new(r"C:\work\report.pdf"), &update)?;
+    svc.print_file(Path::new(r"C:\work\report.pdf"))?;
+    svc.open_with(
+        Path::new(r"C:\Tools\viewer.exe"),
+        &["--page".to_owned(), "2".to_owned()],
+        Path::new(r"C:\work\report.pdf"),
+    )?;
+
+    assert_eq!(
+        mock.recorded_shortcuts(),
+        vec![RecordedShortcut {
+            target: PathBuf::from(r"C:\work\report.pdf"),
+            link_path: PathBuf::from(r"C:\links\report.lnk"),
+            arguments: "--view".to_owned(),
+            description: "Quarterly report".to_owned(),
+            working_dir: Some(PathBuf::from(r"C:\work")),
+            overwrite: false,
+        }]
+    );
+    assert_eq!(
+        mock.recorded_clipboard(),
+        vec![
+            ClipboardContent::Text("hello 世界".to_owned()),
+            ClipboardContent::Files(vec![
+                PathBuf::from(r"C:\work\a.txt"),
+                PathBuf::from(r"C:\work\b.txt"),
+            ]),
+        ]
+    );
+    assert_eq!(
+        mock.recorded_property_changes(),
+        vec![RecordedPropertyChange {
+            path: PathBuf::from(r"C:\work\report.pdf"),
+            update,
+        }]
+    );
+    assert_eq!(
+        mock.recorded_prints(),
+        vec![PathBuf::from(r"C:\work\report.pdf")]
+    );
+    assert_eq!(
+        mock.recorded_open_with(),
+        vec![RecordedOpenWith {
+            executable: PathBuf::from(r"C:\Tools\viewer.exe"),
+            arguments: vec!["--page".to_owned(), "2".to_owned()],
+            target: PathBuf::from(r"C:\work\report.pdf"),
+        }]
+    );
+    Ok(())
+}
+
+#[test]
+fn mock_action_fault_injection_and_input_validation_never_record_failed_calls() -> TestResult {
+    let mut mock = MockPlatform::default();
+
+    // Input validation fails cleanly with InvalidInput and records nothing.
+    assert_eq!(
+        mock.create_shortcut(&ShortcutRequest {
+            target: Path::new(""),
+            link_path: Path::new(r"C:\a.lnk"),
+            arguments: "",
+            description: "",
+            working_dir: None,
+            overwrite: false,
+        }),
+        Err(PlatformError::new(
+            PlatformOperation::ShortcutCreate,
+            PlatformErrorKind::InvalidInput
+        ))
+    );
+    assert_eq!(
+        mock.write_clipboard(&ClipboardContent::Text("bad\0text".to_owned())),
+        Err(PlatformError::new(
+            PlatformOperation::ClipboardWrite,
+            PlatformErrorKind::InvalidInput
+        ))
+    );
+    assert_eq!(
+        mock.write_clipboard(&ClipboardContent::Files(vec![])),
+        Err(PlatformError::new(
+            PlatformOperation::ClipboardWrite,
+            PlatformErrorKind::InvalidInput
+        ))
+    );
+    assert_eq!(
+        mock.change_properties(Path::new(r"C:\a.txt"), &FilePropertiesUpdate::default()),
+        Err(PlatformError::new(
+            PlatformOperation::FileProperties,
+            PlatformErrorKind::InvalidInput
+        ))
+    );
+    assert_eq!(
+        mock.print_file(Path::new("")),
+        Err(PlatformError::new(
+            PlatformOperation::Print,
+            PlatformErrorKind::InvalidInput
+        ))
+    );
+    assert_eq!(
+        mock.open_with(
+            Path::new(r"C:\app.exe"),
+            &["bad\0arg".to_owned()],
+            Path::new(r"C:\a.txt")
+        ),
+        Err(PlatformError::new(
+            PlatformOperation::OpenWith,
+            PlatformErrorKind::InvalidInput
+        ))
+    );
+
+    // Fault injection across all 5 M2 PlatformOperation codes.
+    let ops = [
+        PlatformOperation::ShortcutCreate,
+        PlatformOperation::ClipboardWrite,
+        PlatformOperation::FileProperties,
+        PlatformOperation::Print,
+        PlatformOperation::OpenWith,
+    ];
+    for op in ops {
+        mock.set_failure(op, Some(PlatformErrorKind::PermissionDenied));
+        let err = match op {
+            PlatformOperation::ShortcutCreate => mock
+                .create_shortcut(&ShortcutRequest {
+                    target: Path::new(r"C:\src.txt"),
+                    link_path: Path::new(r"C:\dst.lnk"),
+                    arguments: "",
+                    description: "",
+                    working_dir: None,
+                    overwrite: false,
+                })
+                .err(),
+            PlatformOperation::ClipboardWrite => mock
+                .write_clipboard(&ClipboardContent::Text("ok".to_owned()))
+                .err(),
+            PlatformOperation::FileProperties => mock
+                .change_properties(
+                    Path::new(r"C:\src.txt"),
+                    &FilePropertiesUpdate {
+                        read_only: Some(true),
+                        hidden: None,
+                        modified_unix_seconds: None,
+                    },
+                )
+                .err(),
+            PlatformOperation::Print => mock.print_file(Path::new(r"C:\doc.pdf")).err(),
+            PlatformOperation::OpenWith => mock
+                .open_with(Path::new(r"C:\app.exe"), &[], Path::new(r"C:\doc.pdf"))
+                .err(),
+            _ => None,
+        }
+        .ok_or("expected injected failure")?;
+        assert_eq!(
+            err,
+            PlatformError::new(op, PlatformErrorKind::PermissionDenied)
+        );
+        mock.set_failure(op, None);
+    }
+
+    assert!(mock.recorded_shortcuts().is_empty());
+    assert!(mock.recorded_clipboard().is_empty());
+    assert!(mock.recorded_property_changes().is_empty());
+    assert!(mock.recorded_prints().is_empty());
+    assert!(mock.recorded_open_with().is_empty());
+    Ok(())
+}
+
+#[cfg(windows)]
+mod windows_tests {
+    use super::*;
+    use hajimi_platform::{
+        windows::WindowsPlatform,
+        windows_actions::{
+            format_windows_command_line, read_clipboard_files, read_clipboard_text,
+            read_shortcut_target, validate_open_with_executable, validate_print_target,
+            WindowsActions,
+        },
+    };
+    use std::{
+        ffi::OsString,
+        fs,
+        os::windows::{ffi::OsStringExt, fs::MetadataExt},
+        process::Command,
+        sync::{
+            atomic::{AtomicU64, Ordering},
+            Mutex,
+        },
+        time::{Duration, SystemTime, UNIX_EPOCH},
+    };
+    use windows::Win32::Storage::FileSystem::{FILE_ATTRIBUTE_HIDDEN, FILE_ATTRIBUTE_READONLY};
+
+    static FIXTURE_SEQ: AtomicU64 = AtomicU64::new(1);
+    static CLIPBOARD_TEST_LOCK: Mutex<()> = Mutex::new(());
+
+    struct TempDir(PathBuf);
+
+    impl TempDir {
+        fn new(label: &str) -> Result<Self, Box<dyn Error>> {
+            let stamp = SystemTime::now()
+                .duration_since(UNIX_EPOCH)
+                .unwrap_or_default()
+                .as_nanos();
+            let seq = FIXTURE_SEQ.fetch_add(1, Ordering::Relaxed);
+            let root = std::env::temp_dir().join(format!(
+                "HAJIMI-Drop-S5-04-{label}-{}-{stamp}-{seq}",
+                std::process::id()
+            ));
+            fs::create_dir(&root)?;
+            Ok(Self(root))
+        }
+    }
+
+    impl Drop for TempDir {
+        fn drop(&mut self) {
+            if self.0.exists() {
+                clear_readonly_recursive(&self.0);
+                let _ = fs::remove_dir_all(&self.0);
+            }
+        }
+    }
+
+    fn clear_readonly_recursive(path: &Path) {
+        if let Ok(meta) = fs::symlink_metadata(path) {
+            if meta.is_dir() && (meta.file_attributes() & 0x0400 == 0) {
+                if let Ok(entries) = fs::read_dir(path) {
+                    for entry in entries.flatten() {
+                        clear_readonly_recursive(&entry.path());
+                    }
+                }
+            }
+            if meta.is_file() {
+                let mut perms = meta.permissions();
+                #[allow(clippy::permissions_set_readonly_false)]
+                perms.set_readonly(false);
+                let _ = fs::set_permissions(path, perms);
+            }
+        }
+    }
+
+    fn create_junction(link: &Path, target: &Path) -> Result<(), Box<dyn Error>> {
+        let status = Command::new("cmd")
+            .args(["/C", "mklink", "/J"])
+            .arg(link)
+            .arg(target)
+            .status()?;
+        if !status.success() {
+            return Err("mklink /J failed".into());
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn windows_platform_implements_action_services_bundle() -> TestResult {
+        fn assert_action_bundle<T: ActionPlatformServices + Send + Sync>() {}
+        assert_action_bundle::<WindowsActions>();
+        assert_action_bundle::<WindowsPlatform>();
+        Ok(())
+    }
+
+    #[test]
+    fn shortcut_create_roundtrip_conflict_and_reparse_protection() -> TestResult {
+        let dir = TempDir::new("shortcut")?;
+        let target = dir.0.join("目标文档.txt");
+        fs::write(&target, b"shortcut target")?;
+        let work_dir = dir.0.join("workdir");
+        fs::create_dir(&work_dir)?;
+
+        let link_path = dir.0.join("report-快捷方式.lnk");
+        let actions = WindowsActions;
+        actions.create_shortcut(&ShortcutRequest {
+            target: &target,
+            link_path: &link_path,
+            arguments: "--open \"alpha beta\"",
+            description: "S5-04 test shortcut",
+            working_dir: Some(&work_dir),
+            overwrite: false,
+        })?;
+
+        let (read_target, read_args, read_desc) = read_shortcut_target(&link_path)?;
+        assert_eq!(
+            read_target.to_string_lossy().to_ascii_lowercase(),
+            target.to_string_lossy().to_ascii_lowercase()
+        );
+        assert_eq!(read_args, "--open \"alpha beta\"");
+        assert_eq!(read_desc, "S5-04 test shortcut");
+
+        // overwrite = false must refuse to overwrite an existing file and leave it intact.
+        let other = dir.0.join("other.txt");
+        fs::write(&other, b"other")?;
+        let conflict = actions
+            .create_shortcut(&ShortcutRequest {
+                target: &other,
+                link_path: &link_path,
+                arguments: "--clobber",
+                description: "should fail",
+                working_dir: None,
+                overwrite: false,
+            })
+            .err()
+            .ok_or("expected conflict rejection when overwrite = false")?;
+        assert_eq!(conflict.operation, PlatformOperation::ShortcutCreate);
+        let (still_target, still_args, _) = read_shortcut_target(&link_path)?;
+        assert_eq!(
+            still_target.to_string_lossy().to_ascii_lowercase(),
+            target.to_string_lossy().to_ascii_lowercase()
+        );
+        assert_eq!(still_args, "--open \"alpha beta\"");
+
+        // overwrite = true atomically updates an existing regular .lnk.
+        actions.create_shortcut(&ShortcutRequest {
+            target: &other,
+            link_path: &link_path,
+            arguments: "--updated",
+            description: "updated desc",
+            working_dir: None,
+            overwrite: true,
+        })?;
+        let (updated_target, updated_args, updated_desc) = read_shortcut_target(&link_path)?;
+        assert_eq!(
+            updated_target.to_string_lossy().to_ascii_lowercase(),
+            other.to_string_lossy().to_ascii_lowercase()
+        );
+        assert_eq!(updated_args, "--updated");
+        assert_eq!(updated_desc, "updated desc");
+
+        // Even with overwrite = true, refuse to overwrite a foreign non-shortcut file named *.lnk.
+        let foreign_lnk = dir.0.join("foreign.lnk");
+        fs::write(&foreign_lnk, b"not-a-shell-link-file")?;
+        assert_eq!(
+            actions.create_shortcut(&ShortcutRequest {
+                target: &other,
+                link_path: &foreign_lnk,
+                arguments: "",
+                description: "",
+                working_dir: None,
+                overwrite: true,
+            }),
+            Err(PlatformError::new(
+                PlatformOperation::ShortcutCreate,
+                PlatformErrorKind::InvalidInput
+            ))
+        );
+        assert_eq!(fs::read(&foreign_lnk)?, b"not-a-shell-link-file");
+
+        // Reject non-.lnk extension and UNC paths.
+        assert_eq!(
+            actions.create_shortcut(&ShortcutRequest {
+                target: &target,
+                link_path: &dir.0.join("not-a-shortcut.txt"),
+                arguments: "",
+                description: "",
+                working_dir: None,
+                overwrite: false,
+            }),
+            Err(PlatformError::new(
+                PlatformOperation::ShortcutCreate,
+                PlatformErrorKind::InvalidInput
+            ))
+        );
+        assert_eq!(
+            actions.create_shortcut(&ShortcutRequest {
+                target: Path::new(r"\\server\share\evil.exe"),
+                link_path: &dir.0.join("unc.lnk"),
+                arguments: "",
+                description: "",
+                working_dir: None,
+                overwrite: false,
+            }),
+            Err(PlatformError::new(
+                PlatformOperation::ShortcutCreate,
+                PlatformErrorKind::InvalidInput
+            ))
+        );
+
+        // Reject junction parent and junction target without creating any shortcut inside real dir.
+        let real_dir = dir.0.join("real");
+        fs::create_dir(&real_dir)?;
+        let inside_real = real_dir.join("inside.txt");
+        fs::write(&inside_real, b"inside")?;
+        let junction = dir.0.join("junc");
+        create_junction(&junction, &real_dir)?;
+
+        assert_eq!(
+            actions.create_shortcut(&ShortcutRequest {
+                target: &target,
+                link_path: &junction.join("via-junc.lnk"),
+                arguments: "",
+                description: "",
+                working_dir: None,
+                overwrite: false,
+            }),
+            Err(PlatformError::new(
+                PlatformOperation::ShortcutCreate,
+                PlatformErrorKind::InvalidInput
+            ))
+        );
+        assert!(!real_dir.join("via-junc.lnk").exists());
+
+        assert_eq!(
+            actions.create_shortcut(&ShortcutRequest {
+                target: &junction.join("inside.txt"),
+                link_path: &dir.0.join("to-junc.lnk"),
+                arguments: "",
+                description: "",
+                working_dir: None,
+                overwrite: false,
+            }),
+            Err(PlatformError::new(
+                PlatformOperation::ShortcutCreate,
+                PlatformErrorKind::InvalidInput
+            ))
+        );
+        let _ = fs::remove_dir(&junction);
+        Ok(())
+    }
+
+    #[test]
+    fn file_properties_updates_readonly_hidden_timestamp_and_rejects_reparse() -> TestResult {
+        let dir = TempDir::new("props")?;
+        let file = dir.0.join("属性测试.txt");
+        fs::write(&file, b"hello properties")?;
+        let actions = WindowsActions;
+
+        // 2024-06-15T12:34:56Z
+        let ts_a: i64 = 1_718_454_896;
+        actions.change_properties(
+            &file,
+            &FilePropertiesUpdate {
+                read_only: Some(true),
+                hidden: Some(true),
+                modified_unix_seconds: Some(ts_a),
+            },
+        )?;
+        let meta = fs::symlink_metadata(&file)?;
+        assert_ne!(meta.file_attributes() & FILE_ATTRIBUTE_READONLY.0, 0);
+        assert_ne!(meta.file_attributes() & FILE_ATTRIBUTE_HIDDEN.0, 0);
+        assert_eq!(
+            meta.modified()?.duration_since(UNIX_EPOCH)?,
+            Duration::from_secs(ts_a as u64)
+        );
+
+        // Update timestamp while file is already read-only and toggle flags back off.
+        let ts_b: i64 = 1_735_689_600;
+        actions.change_properties(
+            &file,
+            &FilePropertiesUpdate {
+                read_only: Some(false),
+                hidden: Some(false),
+                modified_unix_seconds: Some(ts_b),
+            },
+        )?;
+        let meta = fs::symlink_metadata(&file)?;
+        assert_eq!(meta.file_attributes() & FILE_ATTRIBUTE_READONLY.0, 0);
+        assert_eq!(meta.file_attributes() & FILE_ATTRIBUTE_HIDDEN.0, 0);
+        assert_eq!(
+            meta.modified()?.duration_since(UNIX_EPOCH)?,
+            Duration::from_secs(ts_b as u64)
+        );
+
+        // Empty update and pre-1601 timestamp fail closed.
+        assert_eq!(
+            actions.change_properties(&file, &FilePropertiesUpdate::default()),
+            Err(PlatformError::new(
+                PlatformOperation::FileProperties,
+                PlatformErrorKind::InvalidInput
+            ))
+        );
+        assert_eq!(
+            actions.change_properties(
+                &file,
+                &FilePropertiesUpdate {
+                    read_only: None,
+                    hidden: None,
+                    modified_unix_seconds: Some(-20_000_000_000),
+                }
+            ),
+            Err(PlatformError::new(
+                PlatformOperation::FileProperties,
+                PlatformErrorKind::InvalidInput
+            ))
+        );
+
+        // Junction and path through junction are rejected.
+        let real_dir = dir.0.join("real");
+        fs::create_dir(&real_dir)?;
+        let inside = real_dir.join("target.txt");
+        fs::write(&inside, b"untouched")?;
+        let junction = dir.0.join("junc");
+        create_junction(&junction, &real_dir)?;
+
+        let ro_update = FilePropertiesUpdate {
+            read_only: Some(true),
+            hidden: None,
+            modified_unix_seconds: None,
+        };
+        assert_eq!(
+            actions.change_properties(&junction, &ro_update),
+            Err(PlatformError::new(
+                PlatformOperation::FileProperties,
+                PlatformErrorKind::InvalidInput
+            ))
+        );
+        assert_eq!(
+            actions.change_properties(&junction.join("target.txt"), &ro_update),
+            Err(PlatformError::new(
+                PlatformOperation::FileProperties,
+                PlatformErrorKind::InvalidInput
+            ))
+        );
+        assert_eq!(
+            fs::symlink_metadata(&inside)?.file_attributes() & FILE_ATTRIBUTE_READONLY.0,
+            0
+        );
+        let _ = fs::remove_dir(&junction);
+        Ok(())
+    }
+
+    #[test]
+    fn clipboard_roundtrips_unicode_text_and_file_drop_list_and_rejects_unsafe_paths() -> TestResult
+    {
+        let _serial = CLIPBOARD_TEST_LOCK
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        let previous_text = read_clipboard_text().ok().flatten();
+        let actions = WindowsActions;
+
+        struct RestoreClipboard(Option<String>);
+        impl Drop for RestoreClipboard {
+            fn drop(&mut self) {
+                if let Some(prev) = &self.0 {
+                    let _ = WindowsActions.write_clipboard(&ClipboardContent::Text(prev.clone()));
+                }
+            }
+        }
+        let _restore = RestoreClipboard(previous_text);
+
+        let sample = "HAJIMI-Drop 剪贴板测试 🚀\r\nLine 2";
+        actions.write_clipboard(&ClipboardContent::Text(sample.to_owned()))?;
+        assert_eq!(read_clipboard_text()?, Some(sample.to_owned()));
+
+        let dir = TempDir::new("clip")?;
+        let f1 = dir.0.join("文件一.txt");
+        let f2 = dir.0.join("sub file 2.pdf");
+        fs::write(&f1, b"1")?;
+        fs::write(&f2, b"2")?;
+
+        actions.write_clipboard(&ClipboardContent::Files(vec![f1.clone(), f2.clone()]))?;
+        assert_eq!(read_clipboard_files()?, Some(vec![f1, f2]));
+
+        // Reject UNC path and junction in CF_HDROP mode.
+        assert_eq!(
+            actions.write_clipboard(&ClipboardContent::Files(vec![PathBuf::from(
+                r"\\server\share\secret.txt"
+            )])),
+            Err(PlatformError::new(
+                PlatformOperation::ClipboardWrite,
+                PlatformErrorKind::InvalidInput
+            ))
+        );
+        let real_dir = dir.0.join("real");
+        fs::create_dir(&real_dir)?;
+        let junction = dir.0.join("junc");
+        create_junction(&junction, &real_dir)?;
+        assert_eq!(
+            actions.write_clipboard(&ClipboardContent::Files(vec![junction.join("x.txt")])),
+            Err(PlatformError::new(
+                PlatformOperation::ClipboardWrite,
+                PlatformErrorKind::InvalidInput
+            ))
+        );
+        let _ = fs::remove_dir(&junction);
+        Ok(())
+    }
+
+    #[test]
+    fn open_with_quotes_command_line_rejects_shells_and_launches_safe_exe() -> TestResult {
+        // Pure CommandLineToArgvW quoting verification.
+        let wide_cmd = format_windows_command_line(
+            Path::new(r"C:\Program Files\Viewer\app.exe"),
+            &[
+                "--flag".to_owned(),
+                "with space".to_owned(),
+                "quote\"here".to_owned(),
+                r"trailing\slash\".to_owned(),
+                r#"combo\"end\"#.to_owned(),
+                "中文参数".to_owned(),
+            ],
+            Path::new(r"C:\Data\My Docs\报告 1.txt"),
+        )?;
+        assert_eq!(wide_cmd.last(), Some(&0));
+        let rendered = OsString::from_wide(&wide_cmd[..wide_cmd.len() - 1])
+            .to_string_lossy()
+            .into_owned();
+        assert_eq!(
+            rendered,
+            "\"C:\\Program Files\\Viewer\\app.exe\" \"--flag\" \"with space\" \"quote\\\"here\" \"trailing\\slash\\\\\" \"combo\\\\\\\"end\\\\\" \"中文参数\" \"C:\\Data\\My Docs\\报告 1.txt\""
+        );
+
+        // Reject NUL, CR/LF, and BiDi controls in arguments.
+        for bad_arg in ["a\0b", "a\nb", "a\rb", "a\u{202E}b"] {
+            assert_eq!(
+                format_windows_command_line(
+                    Path::new(r"C:\app.exe"),
+                    &[bad_arg.to_owned()],
+                    Path::new(r"C:\doc.txt")
+                ),
+                Err(PlatformError::new(
+                    PlatformOperation::OpenWith,
+                    PlatformErrorKind::InvalidInput
+                ))
+            );
+        }
+
+        // Reject shell/script interpreters, UNC paths, relative paths, non-.exe, and junctions.
+        let dir = TempDir::new("openwith")?;
+        let non_exe = dir.0.join("script.bat");
+        fs::write(&non_exe, b"@echo off")?;
+        let fake_cmd = dir.0.join("cmd.exe");
+        fs::write(&fake_cmd, b"not real")?;
+        let fake_ps = dir.0.join("PowerShell.EXE");
+        fs::write(&fake_ps, b"not real")?;
+        let fake_mshta = dir.0.join("mshta.exe");
+        fs::write(&fake_mshta, b"not real")?;
+
+        for bad_exe in [
+            Path::new("notepad.exe"),
+            Path::new(r"\\server\share\viewer.exe"),
+            Path::new(r"C:\Windows\System32\cmd.exe"),
+            Path::new(r"C:\Windows\System32\WindowsPowerShell\v1.0\powershell.exe"),
+            &non_exe,
+            &fake_cmd,
+            &fake_ps,
+            &fake_mshta,
+            &dir.0,
+        ] {
+            assert_eq!(
+                validate_open_with_executable(bad_exe),
+                Err(PlatformError::new(
+                    PlatformOperation::OpenWith,
+                    PlatformErrorKind::InvalidInput
+                )),
+                "must reject executable {bad_exe:?}"
+            );
+        }
+
+        // Reject junction target and junction executable parent.
+        let real_dir = dir.0.join("real");
+        fs::create_dir(&real_dir)?;
+        let real_exe = real_dir.join("tool.exe");
+        fs::write(&real_exe, b"stub")?;
+        let real_doc = real_dir.join("doc.txt");
+        fs::write(&real_doc, b"doc")?;
+        let junction = dir.0.join("junc");
+        create_junction(&junction, &real_dir)?;
+        assert_eq!(
+            validate_open_with_executable(&junction.join("tool.exe")),
+            Err(PlatformError::new(
+                PlatformOperation::OpenWith,
+                PlatformErrorKind::InvalidInput
+            ))
+        );
+        let actions = WindowsActions;
+        let sort_exe = Path::new(r"C:\Windows\System32\sort.exe");
+        if sort_exe.is_file() {
+            // Junction target rejected even with a valid executable.
+            assert_eq!(
+                actions.open_with(sort_exe, &[], &junction.join("doc.txt")),
+                Err(PlatformError::new(
+                    PlatformOperation::OpenWith,
+                    PlatformErrorKind::InvalidInput
+                ))
+            );
+            // Safe end-to-end CreateProcessW test with spaces in both argument and target paths:
+            // `sort.exe /O <out_file> <in_file>` writes sorted output and exits immediately.
+            let in_file = dir.0.join("in file.txt");
+            let out_file = dir.0.join("out file.txt");
+            fs::write(&in_file, b"beta\r\nalpha\r\n")?;
+            actions.open_with(
+                sort_exe,
+                &["/O".to_owned(), out_file.to_string_lossy().into_owned()],
+                &in_file,
+            )?;
+            let mut sorted = String::new();
+            for _ in 0..100 {
+                if let Ok(text) = fs::read_to_string(&out_file) {
+                    if text.contains("alpha") && text.contains("beta") {
+                        sorted = text;
+                        break;
+                    }
+                }
+                std::thread::sleep(Duration::from_millis(30));
+            }
+            assert_eq!(sorted.replace("\r\n", "\n"), "alpha\nbeta\n");
+        }
+        let _ = fs::remove_dir(&junction);
+        Ok(())
+    }
+
+    #[test]
+    fn print_validation_rejects_executables_scripts_directories_unc_and_junctions() -> TestResult {
+        let dir = TempDir::new("print")?;
+        let actions = WindowsActions;
+
+        // Create disposable files with dangerous extensions; print_file must reject BEFORE ShellExecuteExW.
+        for name in [
+            "app.exe",
+            "run.BAT",
+            "script.cmd",
+            "macro.ps1",
+            "drop.vbs",
+            "code.js",
+            "shortcut.lnk",
+            "installer.msi",
+            "no_extension",
+        ] {
+            let p = dir.0.join(name);
+            fs::write(&p, b"disposable")?;
+            assert_eq!(
+                validate_print_target(&p),
+                Err(PlatformError::new(
+                    PlatformOperation::Print,
+                    PlatformErrorKind::InvalidInput
+                )),
+                "validate_print_target must reject {name}"
+            );
+            assert_eq!(
+                actions.print_file(&p),
+                Err(PlatformError::new(
+                    PlatformOperation::Print,
+                    PlatformErrorKind::InvalidInput
+                )),
+                "print_file must reject {name}"
+            );
+        }
+
+        // Reject directory, UNC path, and BiDi name.
+        assert_eq!(
+            actions.print_file(&dir.0),
+            Err(PlatformError::new(
+                PlatformOperation::Print,
+                PlatformErrorKind::InvalidInput
+            ))
+        );
+        assert_eq!(
+            actions.print_file(Path::new(r"\\server\share\doc.txt")),
+            Err(PlatformError::new(
+                PlatformOperation::Print,
+                PlatformErrorKind::InvalidInput
+            ))
+        );
+        assert_eq!(
+            actions.print_file(&dir.0.join("report\u{202E}fdp.txt")),
+            Err(PlatformError::new(
+                PlatformOperation::Print,
+                PlatformErrorKind::InvalidInput
+            ))
+        );
+
+        // Reject junction and file reached through junction.
+        let real_dir = dir.0.join("real");
+        fs::create_dir(&real_dir)?;
+        let ok_doc = real_dir.join("invoice.txt");
+        fs::write(&ok_doc, b"invoice text")?;
+        let junction = dir.0.join("junc");
+        create_junction(&junction, &real_dir)?;
+
+        assert_eq!(
+            actions.print_file(&junction),
+            Err(PlatformError::new(
+                PlatformOperation::Print,
+                PlatformErrorKind::InvalidInput
+            ))
+        );
+        assert_eq!(
+            actions.print_file(&junction.join("invoice.txt")),
+            Err(PlatformError::new(
+                PlatformOperation::Print,
+                PlatformErrorKind::InvalidInput
+            ))
+        );
+
+        // Safe text file passes validation (do NOT call print_file on it to avoid queuing a real print job).
+        let validated = validate_print_target(&ok_doc)?;
+        assert_eq!(validated, ok_doc);
+
+        let _ = fs::remove_dir(&junction);
+        Ok(())
+    }
+}
