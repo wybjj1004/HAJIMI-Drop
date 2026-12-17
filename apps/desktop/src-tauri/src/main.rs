@@ -15,6 +15,8 @@ pub mod paths;
 mod startup;
 #[cfg(windows)]
 mod tray;
+#[cfg(windows)]
+mod updater_cmd;
 
 use paths::DataPaths;
 #[cfg(not(windows))]
@@ -23,48 +25,58 @@ use tauri::{Manager, WebviewUrl, WebviewWindowBuilder};
 fn register<R: tauri::Runtime>(builder: tauri::Builder<R>, paths: DataPaths) -> tauri::Builder<R> {
     let builder = builder.manage(i18n::Language::new(&paths)).manage(paths);
     #[cfg(windows)]
-    let builder = builder.invoke_handler(tauri::generate_handler![
-        i18n::list_locales,
-        i18n::load_locale,
-        drop_window::get_floating_settings,
-        drop_window::set_floating_settings,
-        drop_window::preview_floating_settings,
-        commands::profiles::preview_profile_import,
-        lifecycle::get_watches,
-        lifecycle::save_watches,
-        lifecycle::read_ignore,
-        lifecycle::save_ignore,
-        lifecycle::get_reviews,
-        lifecycle::inspect_review,
-        lifecycle::approve_review,
-        lifecycle::reject_review,
-        lifecycle::review_result,
-        lifecycle::get_history,
-        lifecycle::undo_history,
-        lifecycle::get_profiles,
-        lifecycle::save_profile,
-        lifecycle::select_profile,
-        lifecycle::export_profile,
-        lifecycle::copy_rule_to_profile,
-        lifecycle::get_pending_drop_previews,
-        lifecycle::refresh_drop_preview,
-        lifecycle::get_drop_execution_result,
-        lifecycle::get_recent_drop_execution_results,
-        lifecycle::dismiss_drop_execution_result,
-        lifecycle::approve_drop_preview,
-        lifecycle::reject_drop_preview,
-        lifecycle::set_window_theme,
-        startup::get_startup_settings,
-        startup::set_autostart,
-        startup::set_start_hidden,
-        startup::get_integration_settings,
-        startup::set_sendto_enabled,
-        startup::set_sendto_cleanup_on_exit,
-        startup::pick_folder,
-        startup::pick_image_file,
-        backup::export_full_backup,
-        backup::import_full_backup
-    ]);
+    let builder = builder
+        .manage(updater_cmd::UpdaterState::default())
+        .invoke_handler(tauri::generate_handler![
+            i18n::list_locales,
+            i18n::load_locale,
+            drop_window::get_floating_settings,
+            drop_window::set_floating_settings,
+            drop_window::preview_floating_settings,
+            commands::profiles::preview_profile_import,
+            lifecycle::get_watches,
+            lifecycle::save_watches,
+            lifecycle::read_ignore,
+            lifecycle::save_ignore,
+            lifecycle::get_reviews,
+            lifecycle::inspect_review,
+            lifecycle::approve_review,
+            lifecycle::reject_review,
+            lifecycle::review_result,
+            lifecycle::get_history,
+            lifecycle::undo_history,
+            lifecycle::get_profiles,
+            lifecycle::save_profile,
+            lifecycle::select_profile,
+            lifecycle::export_profile,
+            lifecycle::copy_rule_to_profile,
+            lifecycle::get_pending_drop_previews,
+            lifecycle::refresh_drop_preview,
+            lifecycle::get_drop_execution_result,
+            lifecycle::get_recent_drop_execution_results,
+            lifecycle::dismiss_drop_execution_result,
+            lifecycle::approve_drop_preview,
+            lifecycle::reject_drop_preview,
+            lifecycle::set_window_theme,
+            startup::get_startup_settings,
+            startup::set_autostart,
+            startup::set_start_hidden,
+            startup::get_integration_settings,
+            startup::set_sendto_enabled,
+            startup::set_sendto_cleanup_on_exit,
+            startup::pick_folder,
+            startup::pick_image_file,
+            startup::pick_executable_file,
+            backup::export_full_backup,
+            backup::import_full_backup,
+            updater_cmd::has_secret_ref,
+            updater_cmd::set_secret_ref,
+            updater_cmd::delete_secret_ref,
+            updater_cmd::get_updater_info,
+            updater_cmd::check_for_updates,
+            updater_cmd::download_verified_installer,
+            updater_cmd::launch_verified_installer
+        ]);
     #[cfg(not(windows))]
     let builder = builder.invoke_handler(tauri::generate_handler![
         i18n::list_locales,

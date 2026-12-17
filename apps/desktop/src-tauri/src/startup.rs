@@ -24,6 +24,7 @@ pub const STARTUP_FILE: &str = "startup.json";
 const AUTOSTART_NAME: &str = "HAJIMI-Drop";
 const IMAGE_FILTER_SPEC: &str = "*.bmp;*.png;*.jpg;*.jpeg;*.ico";
 const BMP_FILTER_SPEC: &str = "*.bmp";
+const EXE_FILTER_SPEC: &str = "*.exe";
 
 static STARTUP_LOCK: Mutex<()> = Mutex::new(());
 
@@ -212,6 +213,13 @@ pub(crate) fn image_dialog_filters(locale: &Locale) -> Vec<DialogFilter> {
     ]
 }
 
+pub(crate) fn executable_dialog_filters(locale: &Locale) -> Vec<DialogFilter> {
+    vec![DialogFilter::new(
+        locale.text("settings.dialog_exe_filter"),
+        EXE_FILTER_SPEC,
+    )]
+}
+
 pub(crate) fn dialog_path_to_string(path: Option<PathBuf>) -> Result<Option<String>, String> {
     match path {
         None => Ok(None),
@@ -306,6 +314,38 @@ pub fn pick_image_file<R: Runtime>(
     let picked = windows_dialogs::pick_file(owner, initial.as_deref(), Some(&title), &filters)
         .map_err(|_| "settings.dialog_unavailable".to_owned())?;
     dialog_path_to_string(picked)
+}
+
+pub(crate) fn validate_picked_executable(path: Option<PathBuf>) -> Result<Option<String>, String> {
+    match path {
+        None => Ok(None),
+        Some(value) => {
+            if !value.is_absolute() || is_unsafe_local_path(&value) {
+                return Err("settings.dialog_path_unrepresentable".to_owned());
+            }
+            dialog_path_to_string(Some(value))
+        }
+    }
+}
+
+#[tauri::command]
+pub async fn pick_executable_file<R: Runtime>(
+    window: WebviewWindow<R>,
+    language: State<'_, Language>,
+    initial_dir: Option<String>,
+) -> Result<Option<String>, String> {
+    let owner = window.hwnd().ok().map(|h| h.0 as isize);
+    let locale = language.current();
+    let title = locale.text("settings.dialog_pick_executable").to_owned();
+    let filters = executable_dialog_filters(&locale);
+    let initial = normalize_initial_dir(initial_dir);
+    let picked = tauri::async_runtime::spawn_blocking(move || {
+        windows_dialogs::pick_file(owner, initial.as_deref(), Some(&title), &filters)
+    })
+    .await
+    .map_err(|_| "settings.dialog_unavailable".to_owned())?
+    .map_err(|_| "settings.dialog_unavailable".to_owned())?;
+    validate_picked_executable(picked)
 }
 
 #[cfg(test)]

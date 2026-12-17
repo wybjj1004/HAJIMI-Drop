@@ -924,6 +924,35 @@ fn validate_and_prepare_staging_dir(staging_dir: &Path) -> Result<(), UpdaterErr
     }
 }
 
+/// Re-verifies a previously staged installer on disk inside `staging_dir` before launch:
+/// validates non-reparse staging directory, confirms `staged_path` is a direct child regular
+/// file inside `staging_dir`, and verifies its SHA-256 digest matches `expected_sha256_hex`
+/// in constant time within [`MAX_ARTIFACT_BYTES`].
+pub fn verify_staged_installer_file(
+    staging_dir: &Path,
+    staged_path: &Path,
+    expected_sha256_hex: &str,
+) -> Result<(), UpdaterError> {
+    if is_unsafe_staging_path(staging_dir) || is_unsafe_staging_path(staged_path) {
+        return Err(UpdaterError::invalid_staging_dir());
+    }
+    for ancestor in staging_dir.ancestors() {
+        if ancestor.parent().is_none() {
+            continue;
+        }
+        verify_existing_dir_non_reparse(ancestor)?;
+    }
+    if staged_path.parent() != Some(staging_dir) {
+        return Err(UpdaterError::invalid_staging_dir());
+    }
+    let expected_digest = parse_sha256_hex(expected_sha256_hex)?;
+    let (actual_digest, _) = hash_regular_file_bounded(staged_path, MAX_ARTIFACT_BYTES)?;
+    if !ct_eq_32(&actual_digest, &expected_digest) {
+        return Err(UpdaterError::checksum_mismatch());
+    }
+    Ok(())
+}
+
 fn hash_regular_file_bounded(path: &Path, max_bytes: u64) -> Result<([u8; 32], u64), UpdaterError> {
     let link_meta = fs::symlink_metadata(path).map_err(|_| UpdaterError::io_error())?;
     if !link_meta.is_file() || is_reparse_or_symlink(&link_meta) {

@@ -785,6 +785,8 @@ pub fn install(app: &AppHandle) -> io::Result<()> {
                                     ..Default::default()
                                 },
                             );
+                        } else {
+                            crate::lifecycle::emit_host_state_changed(&handle, "profiles");
                         }
                         // Always reconcile floating caption & per-profile icon with committed host state.
                         sync_active_profile(&handle);

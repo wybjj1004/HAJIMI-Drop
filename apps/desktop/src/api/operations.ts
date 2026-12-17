@@ -13,7 +13,7 @@ export type UndoState =
   | "already_undone"
   | "trash_recovery"
   | "not_supported";
-export type Row = {id: number; run_id: number; profile_id: string; rule: string; source: string; target: string | null; time: number; action: string; phase: string; status: string; committed: boolean; message: LocalizedMessage; uncertain: boolean; claimed: boolean; undo_state?: UndoState};
+export type Row = {id: number; run_id: number; profile_id: string; rule: string; source: string; target: string | null; time: number; action: string; phase: string; status: string; committed: boolean; message: LocalizedMessage; uncertain: boolean; claimed: boolean; undo_state: UndoState};
 export type UndoOutcome = {results: {execution_record_id: number; status: string; message: LocalizedMessage}[]; uncertain: boolean; cleanup_failures: number};
 export function newFolder(profile: string): Folder {
   return {id: crypto.randomUUID(), path: "", profile_id: profile, mode: "review", recursive: false};
@@ -24,12 +24,22 @@ export function historyFilter(filename: string, rule: string, start: string, end
   if (Number.isNaN(from) || Number.isNaN(to) || (from !== null && to !== null && to <= from)) throw {key: "journal.interval"};
   return {filename: filename || null, rule: rule || null, from, to, run, offset};
 }
-export function undoHint(row: Pick<Row,"action"|"phase"|"status"|"committed"|"uncertain"|"claimed">) {
-  if (row.uncertain) return "undo.recovery_required";
-  if (row.phase !== "execution" || row.status !== "succeeded" || !row.committed) return "";
-  if (row.claimed) return "undo.already_requested";
-  if (row.action === "action.delete_trash") return "journal.trash";
-  return ["action.copy","action.move","action.rename"].includes(row.action) ? null : "undo.not_supported";
+export function undoHint(row: Pick<Row, "undo_state">): string | null {
+  switch (row.undo_state) {
+    case "available":
+      return null;
+    case "recovery_required":
+      return "undo.recovery_required";
+    case "already_undone":
+      return "undo.already_requested";
+    case "trash_recovery":
+      return "journal.trash";
+    case "not_supported":
+      return "undo.not_supported";
+    case "undo_entry":
+    case "not_applied":
+      return "";
+  }
 }
 type Approval = {id: number; token: string; highRisk: boolean};
 export const operations = {

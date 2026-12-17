@@ -623,6 +623,7 @@ pub fn import_full_backup<R: Runtime>(
 
     drop_window::reload_saved_settings(&app);
     drop_window::sync_active_profile(&app);
+    crate::lifecycle::emit_host_state_changed(&app, "backup");
     if summary.language.is_some() {
         let title = language.current().title();
         let _ = window.set_title(&title);

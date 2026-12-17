@@ -706,6 +706,62 @@
 
               <p id="integration-status" class="section-status" role="status"></p>
             </section>
+
+            <section class="settings-group" aria-labelledby="updater-heading">
+              <h3 id="updater-heading" class="group-heading"></h3>
+
+              <div id="update-card" class="settings-card settings-card-stacked">
+                <div class="settings-card-header">
+                  <span class="card-icon icon" data-glyph="shield" aria-hidden="true"></span>
+                  <div class="card-body">
+                    <div class="card-title-row">
+                      <span id="updater-title" class="card-title"></span>
+                      <span id="updater-version-badge" class="badge mono-badge" data-tone="neutral"></span>
+                      <span id="updater-mode-badge" class="badge" data-tone="accent"></span>
+                      <span id="updater-sig-badge" class="badge" data-tone="ok" hidden></span>
+                    </div>
+                    <p id="updater-offline-note" class="field-hint"></p>
+                  </div>
+                  <div class="card-control controls">
+                    <button type="button" id="updater-check-btn" class="primary"></button>
+                  </div>
+                </div>
+
+                <p id="updater-status" class="updater-status" role="status"></p>
+
+                <div id="updater-details" class="updater-details" hidden>
+                  <div id="updater-portable-box" class="updater-detail-box" hidden>
+                    <p id="updater-portable-hint" class="field-hint"></p>
+                    <div class="updater-kv">
+                      <span id="updater-portable-url-label" class="updater-kv-label"></span>
+                      <code id="updater-portable-url" class="updater-code"></code>
+                    </div>
+                    <div class="updater-kv">
+                      <span id="updater-portable-sha-label" class="updater-kv-label"></span>
+                      <code id="updater-portable-sha" class="updater-code"></code>
+                    </div>
+                  </div>
+
+                  <div id="updater-installed-box" class="updater-detail-box" hidden>
+                    <div class="updater-kv">
+                      <span id="updater-installer-sha-label" class="updater-kv-label"></span>
+                      <code id="updater-installer-sha" class="updater-code"></code>
+                    </div>
+                    <div class="updater-actions">
+                      <button type="button" id="updater-download-btn" class="primary" hidden></button>
+                      <button type="button" id="updater-launch-btn" class="secondary" hidden></button>
+                    </div>
+                    <div id="updater-launch-confirm" class="confirm-box" hidden>
+                      <p id="updater-launch-confirm-text" class="risk"></p>
+                      <div class="updater-actions">
+                        <button type="button" id="updater-launch-confirm-btn" class="primary"></button>
+                        <button type="button" id="updater-launch-cancel-btn" class="secondary"></button>
+                      </div>
+                    </div>
+                  </div>
+                </div>
+              </div>
+            </section>
           </div>
         </div>
       </main>

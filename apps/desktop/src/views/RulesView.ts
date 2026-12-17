@@ -1,5 +1,5 @@
-import { choices, profileText } from "../api/profileText";
-import { pickFolder } from "../api/dialogs";
+import { choices, fieldChoices, profileText } from "../api/profileText";
+import { pickExecutableFile, pickFolder, secretRefApi } from "../api/dialogs";
 import { bindRuleDrag } from "./ruleDrag";
 import { type Locale, translator } from "../i18n/index";
 import type { LocalizedMessage } from "../api";
@@ -400,6 +400,184 @@ function browseFolderButton(
   });
 }
 
+function browseExecutableButton(
+  getCurrent: () => string,
+  applyValue: (next: string) => void,
+) {
+  return button(r("browse_executable"), () => {
+    void (async () => {
+      try {
+        const chosen = await pickExecutableFile(extractInitialDir(getCurrent()));
+        if (!chosen) return;
+        applyValue(chosen);
+        changed();
+      } catch (err) {
+        notice = {
+          key: typeof err === "string" && err.length ? err : "settings.dialog_unavailable",
+          params: {},
+        };
+        updateStatus();
+      }
+    })();
+  });
+}
+
+function openSecretRefDialog(secretRef: string, onStatusChange: (present: boolean) => void) {
+  const ref = secretRef.trim();
+  const dialog = el("dialog", "", "secret-dialog");
+  const title = el("h3", r("secret_dialog_title"));
+  const desc = el("p", r("secret_dialog_desc"), "field-hint");
+  const refRow = el("div", "", "secret-dialog-ref");
+  refRow.append(el("span", r("action_fields.secret_ref")), el("code", ref || "—"));
+
+  const statusLine = el("p", "", "secret-dialog-status");
+  statusLine.setAttribute("role", "status");
+
+  const passInput = el("input");
+  passInput.type = "password";
+  passInput.autocomplete = "new-password";
+  passInput.spellcheck = false;
+  passInput.placeholder = r("secret_dialog_placeholder");
+
+  const confirmInput = el("input");
+  confirmInput.type = "password";
+  confirmInput.autocomplete = "new-password";
+  confirmInput.spellcheck = false;
+  confirmInput.placeholder = r("secret_dialog_confirm_placeholder");
+
+  const closeDialog = () => {
+    passInput.value = "";
+    confirmInput.value = "";
+    if (dialog.open) dialog.close();
+    dialog.remove();
+  };
+
+  const saveBtn = button(r("secret_dialog_save"), () => {
+    void (async () => {
+      const value = passInput.value;
+      const confirm = confirmInput.value;
+      if (!value) {
+        statusLine.textContent = t("crypto.empty_passphrase");
+        return;
+      }
+      if (value !== confirm) {
+        statusLine.textContent = r("secret_dialog_mismatch");
+        return;
+      }
+      saveBtn.disabled = true;
+      deleteBtn.disabled = true;
+      try {
+        await secretRefApi.set(ref, value);
+        passInput.value = "";
+        confirmInput.value = "";
+        onStatusChange(true);
+        statusLine.textContent = r("secret_dialog_saved");
+        closeDialog();
+      } catch (err) {
+        statusLine.textContent =
+          typeof err === "object" && err && "key" in err
+            ? translate(err as LocalizedMessage)
+            : r("secret_dialog_failed");
+      } finally {
+        saveBtn.disabled = false;
+        deleteBtn.disabled = false;
+      }
+    })();
+  }, "primary");
+
+  const deleteBtn = button(r("secret_dialog_delete"), () => {
+    void (async () => {
+      saveBtn.disabled = true;
+      deleteBtn.disabled = true;
+      try {
+        await secretRefApi.delete(ref);
+        onStatusChange(false);
+        statusLine.textContent = r("secret_dialog_deleted");
+      } catch (err) {
+        statusLine.textContent =
+          typeof err === "object" && err && "key" in err
+            ? translate(err as LocalizedMessage)
+            : r("secret_dialog_failed");
+      } finally {
+        saveBtn.disabled = false;
+        deleteBtn.disabled = false;
+      }
+    })();
+  }, "secondary danger");
+
+  const cancelBtn = button(r("cancel"), closeDialog);
+  dialog.addEventListener("cancel", (event) => {
+    event.preventDefault();
+    closeDialog();
+  });
+
+  dialog.append(
+    title,
+    desc,
+    refRow,
+    field(r("secret_dialog_passphrase"), passInput),
+    field(r("secret_dialog_confirm"), confirmInput),
+    statusLine,
+    row(deleteBtn, cancelBtn, saveBtn),
+  );
+  document.body.append(dialog);
+  dialog.showModal();
+  passInput.focus();
+}
+
+function secretRefField(item: Item, hooks: SyncHooks) {
+  const box = el("div", "", "template-field");
+  const statusBadge = badge(r("secret_status_unchecked"), "neutral");
+  const refreshStatus = (ref: string) => {
+    const cleaned = ref.trim();
+    if (!cleaned) {
+      statusBadge.textContent = r("secret_status_missing");
+      statusBadge.dataset.tone = "caution";
+      return;
+    }
+    void secretRefApi
+      .has(cleaned)
+      .then((present) => {
+        statusBadge.textContent = r(present ? "secret_status_saved" : "secret_status_missing");
+        statusBadge.dataset.tone = present ? "ok" : "caution";
+      })
+      .catch(() => {
+        statusBadge.textContent = r("secret_status_invalid");
+        statusBadge.dataset.tone = "error";
+      });
+  };
+
+  const text = input(String(item.secret_ref ?? ""), (v) => {
+    item.secret_ref = v;
+    hooks.syncSummary();
+  });
+  text.classList.add("mono-input");
+  text.placeholder = "vault-key-1";
+  text.addEventListener("blur", () => refreshStatus(text.value));
+
+  const setKeyBtn = button(r("secret_set_key"), () => {
+    const currentRef = String(item.secret_ref ?? "").trim();
+    if (!currentRef) {
+      statusBadge.textContent = t("action.secret_ref_invalid");
+      statusBadge.dataset.tone = "error";
+      text.focus();
+      return;
+    }
+    openSecretRefDialog(currentRef, (present) => {
+      statusBadge.textContent = r(present ? "secret_status_saved" : "secret_status_missing");
+      statusBadge.dataset.tone = present ? "ok" : "caution";
+    });
+  });
+
+  const bar = el("div", "", "target-input-bar");
+  bar.append(text, setKeyBtn, statusBadge);
+  const wrapper = el("div", "", "rule-field");
+  wrapper.append(el("span", r("action_fields.secret_ref"), "field-label-text"), bar);
+  box.append(wrapper, el("p", r("secret_ref_hint"), "field-hint"));
+  refreshStatus(String(item.secret_ref ?? ""));
+  return box;
+}
+
 type SyncHooks = {
   syncSummary: () => void;
   syncAdvancedConditions?: () => void;
@@ -428,7 +606,7 @@ function templateField(item: Item, key: string, isPrimaryAction: boolean, hooks:
 
   const controls = el("div", "", "target-input-bar");
   controls.append(text);
-  if (key === "destination") {
+  if (key === "destination" || key === "destination_dir") {
     controls.append(
       browseFolderButton(
         () => text.value,
@@ -442,15 +620,38 @@ function templateField(item: Item, key: string, isPrimaryAction: boolean, hooks:
 
   const wrapper = el("div", "", "rule-field");
   wrapper.append(el("span", r(`action_fields.${key}`), "field-label-text"), controls);
+  const hintKey = key === "template"
+    ? "rename_hint"
+    : key === "destination_dir"
+    ? "destination_dir_hint"
+    : "destination_hint";
   box.append(
     wrapper,
-    el("p", r(key === "template" ? "rename_hint" : "destination_hint"), "field-hint"),
+    el("p", r(hintKey), "field-hint"),
   );
   return box;
 }
 
+function triStateSelect(value: unknown, update: (next: boolean | null) => void) {
+  const encoded = value === true ? "true" : value === false ? "false" : "unchanged";
+  return select(
+    encoded,
+    ["unchanged", "true", "false"],
+    (next) => {
+      update(next === "true" ? true : next === "false" ? false : null);
+      changed();
+    },
+    (v) => (v === "unchanged" ? r("enum.unchanged") : v === "true" ? r("enabled") : r("disabled")),
+  );
+}
+
 function editFields(item: Item, isPrimaryCondition: boolean, isPrimaryAction: boolean, hooks: SyncHooks) {
   const fields = el("div", "", "rule-grid");
+  if (item.type === "print") {
+    fields.append(banner("warning", t("risk.print_action"), "error"));
+  } else if (item.type === "open_with") {
+    fields.append(banner("warning", t("risk.external_script"), "error"));
+  }
   for (const [key, value] of Object.entries(item)) {
     if (key === "type") continue;
     const label = r(`action_fields.${key}`);
@@ -458,6 +659,7 @@ function editFields(item: Item, isPrimaryCondition: boolean, isPrimaryAction: bo
       item[key] = v;
       hooks.syncSummary();
     };
+    const keyChoices = fieldChoices(item, key);
     if (key === "values") {
       const values = value as string[];
       const extBox = el("div", "", "template-field");
@@ -483,30 +685,89 @@ function editFields(item: Item, isPrimaryCondition: boolean, isPrimaryAction: bo
         redraw();
       }));
       fields.append(extBox);
-    } else if (key === "destination" || key === "template") {
+    } else if (key === "destination" || key === "destination_dir" || key === "template") {
       fields.append(templateField(item, key, isPrimaryAction, hooks));
+    } else if (key === "secret_ref") {
+      fields.append(secretRefField(item, hooks));
+    } else if (key === "executable" && item.type === "open_with") {
+      const exeBox = el("div", "", "template-field");
+      const exeInput = input(String(value ?? ""), (v) => {
+        update(v);
+        if (isPrimaryAction) hooks.onAdvancedTargetInput?.(v);
+      });
+      exeInput.classList.add("mono-input");
+      if (isPrimaryAction) exeInput.dataset.syncAdvancedTarget = "true";
+      const applyExe = (next: string) => {
+        exeInput.value = next;
+        update(next);
+        if (isPrimaryAction) hooks.onAdvancedTargetInput?.(next);
+      };
+      const bar = el("div", "", "target-input-bar");
+      bar.append(exeInput, browseExecutableButton(() => exeInput.value, applyExe));
+      const wrapper = el("div", "", "rule-field");
+      wrapper.append(el("span", label, "field-label-text"), bar);
+      exeBox.append(wrapper, el("p", r("open_with_hint"), "field-hint"));
+      fields.append(exeBox);
+    } else if (key === "arguments" && item.type === "open_with") {
+      const lines = Array.isArray(value) ? value.map((v) => String(v)).join("\n") : "";
+      const area = input(lines, (v) => {
+        const parsed = v.split(/\r?\n/).map((line) => line.trim()).filter((line) => line.length > 0);
+        update(parsed);
+      }, true);
+      area.classList.add("mono-input");
+      area.placeholder = r("open_with_args_hint");
+      fields.append(field(label, area));
+    } else if ((key === "read_only" || key === "hidden") && item.type === "change_properties") {
+      fields.append(field(label, triStateSelect(value, (next) => update(next))));
+    } else if (key === "modified_unix_seconds" && item.type === "change_properties") {
+      const ctrl = input(value === null || value === undefined ? "" : String(value), (v) => {
+        update(v.trim().length === 0 ? null : v.trim());
+      });
+      ctrl.classList.add("mono-input");
+      ctrl.placeholder = r("modified_unix_hint");
+      fields.append(field(label, ctrl));
+    } else if (key === "chunk_bytes" && item.type === "split") {
+      const box = el("div", "", "template-field");
+      const ctrl = input(String(value ?? 10_485_760), (v) => {
+        update(v);
+      });
+      ctrl.classList.add("mono-input");
+      box.append(field(label, ctrl), el("p", r("chunk_bytes_hint"), "field-hint"));
+      fields.append(box);
     } else if (typeof value === "boolean") {
       fields.append(check(label, value, (v) => {
         update(v);
-        if (key === "permanent") redraw();
+        if (key === "permanent" || key === "delete_source" || key === "delete_parts") redraw();
       }));
-      if (key === "permanent" && value) fields.append(banner("warning", t("risk.permanent_delete"), "error"));
-    } else if (choices[key]) {
+      if (key === "permanent" && value) {
+        fields.append(banner("warning", t("risk.permanent_delete"), "error"));
+      }
+      if ((key === "delete_source" || key === "delete_parts") && value) {
+        fields.append(banner("warning", t("risk.delete_source"), "error"));
+      }
+    } else if (keyChoices) {
       fields.append(field(
         label,
-        select(String(value), choices[key], (v) => {
+        select(String(value), keyChoices, (v) => {
           update(v);
           if (isPrimaryAction && key === "format") redraw();
           else changed();
         }, (v) => r(`enum.${v}`)),
       ));
     } else {
-      const ctrl = input(String(value), (v) => {
+      const ctrl = input(String(value ?? ""), (v) => {
         update(v);
         if (isPrimaryCondition && key === "pattern") hooks.onAdvancedPatternInput?.(v);
       }, item.type === "text_contains");
       if (isPrimaryCondition && key === "pattern") ctrl.dataset.syncAdvancedPattern = "true";
-      fields.append(field(label, ctrl));
+      const wrapped = field(label, ctrl);
+      if (item.type === "text_contains" && key === "value") {
+        const box = el("div", "", "template-field");
+        box.append(wrapped, el("p", r("text_contains_hint"), "field-hint"));
+        fields.append(box);
+      } else {
+        fields.append(wrapped);
+      }
     }
   }
   return fields;
@@ -664,10 +925,11 @@ function ruleForm(rule: Rule, title: HTMLElement, syncSummary: () => void, ancho
     );
     actionControlRow.append(actionSelect);
 
-    if (actionState.type === "compress") {
+    if (actionState.format !== null && rule.actions[0]) {
+      const formatOpts = fieldChoices(rule.actions[0], "format") ?? choices.format;
       const formatSelect = select(
-        actionState.format ?? "zip",
-        choices.format,
+        actionState.format,
+        formatOpts,
         (v) => {
           writeQuickCompressFormat(rule, v);
           redraw(anchorId);
@@ -690,6 +952,25 @@ function ruleForm(rule: Rule, title: HTMLElement, syncSummary: () => void, ancho
       if (actionState.permanent) {
         actionWrap.append(banner("warning", t("risk.permanent_delete"), "error"));
       }
+    } else if (actionState.type === "print") {
+      actionWrap.append(banner("warning", t("risk.print_action"), "error"));
+    } else if (actionState.type === "open_with") {
+      actionWrap.append(banner("warning", t("risk.external_script"), "error"));
+    } else if (
+      (actionState.type === "encrypt" || actionState.type === "decrypt" || actionState.type === "split")
+      && rule.actions[0]?.delete_source === true
+    ) {
+      actionWrap.append(banner("warning", t("risk.delete_source"), "error"));
+    } else if (actionState.type === "join" && rule.actions[0]?.delete_parts === true) {
+      actionWrap.append(banner("warning", t("risk.delete_source"), "error"));
+    } else if (
+      actionState.type === "encrypt"
+      || actionState.type === "decrypt"
+      || actionState.type === "split"
+      || actionState.type === "copy_to_clipboard"
+      || actionState.type === "change_properties"
+    ) {
+      actionWrap.append(el("p", r("m2_quick_hint"), "field-hint"));
     }
   } else {
     actionWrap.append(banner("warning", r("opaque_quick_hint"), "caution"));
@@ -697,14 +978,21 @@ function ruleForm(rule: Rule, title: HTMLElement, syncSummary: () => void, ancho
 
   quickGrid.append(nameWrap, matchWrap, actionWrap);
 
-  // ④ Target Location (when action uses destination or template)
+  // ④ Target Location (when action uses destination, destination_dir, template, or executable)
   let quickTargetInput: HTMLInputElement | undefined;
   if (actionState.supported && actionState.targetKey) {
     const targetWrap = el("div", "", "quick-field quick-field-wide");
     const targetHead = el("div", "", "quick-field-head");
+    const targetLabelKey = actionState.targetKey === "template"
+      ? "quick_rename_label"
+      : actionState.targetKey === "executable"
+      ? "action_fields.executable"
+      : actionState.targetKey === "destination_dir"
+      ? "action_fields.destination_dir"
+      : "quick_target_label";
     targetHead.append(
       badge("4", "accent", "step-num"),
-      el("span", r(actionState.targetKey === "template" ? "quick_rename_label" : "quick_target_label"), "quick-field-label"),
+      el("span", r(targetLabelKey), "quick-field-label"),
     );
 
     const targetInput = el("input");
@@ -730,7 +1018,7 @@ function ruleForm(rule: Rule, title: HTMLElement, syncSummary: () => void, ancho
 
     const bar = el("div", "", "target-input-bar");
     bar.append(targetInput);
-    if (actionState.targetKey === "destination") {
+    if (actionState.targetKey === "destination" || actionState.targetKey === "destination_dir") {
       bar.append(
         browseFolderButton(
           () => targetInput.value,
@@ -739,13 +1027,24 @@ function ruleForm(rule: Rule, title: HTMLElement, syncSummary: () => void, ancho
           applyTargetValue,
         ),
       );
+      bar.append(placeholderMenu(targetInput, applyTargetValue));
+    } else if (actionState.targetKey === "executable") {
+      bar.append(browseExecutableButton(() => targetInput.value, applyTargetValue));
+    } else {
+      bar.append(placeholderMenu(targetInput, applyTargetValue));
     }
-    bar.append(placeholderMenu(targetInput, applyTargetValue));
 
+    const hintKey = actionState.targetKey === "template"
+      ? "rename_hint"
+      : actionState.targetKey === "executable"
+      ? "open_with_hint"
+      : actionState.targetKey === "destination_dir"
+      ? "destination_dir_hint"
+      : "destination_hint";
     targetWrap.append(
       targetHead,
       bar,
-      el("p", r(actionState.targetKey === "template" ? "rename_hint" : "destination_hint"), "field-hint"),
+      el("p", r(hintKey), "field-hint"),
     );
     quickGrid.append(targetWrap);
   }
@@ -1000,7 +1299,7 @@ function ruleList(e: ProfileEditor) {
       const actionWrap = el("span", "", "rule-action-summary");
       actionWrap.append(
         el("span", "→", "rule-arrow"),
-        badge(actSummary.label, actSummary.permanentDelete ? "error" : "accent"),
+        badge(actSummary.label, actSummary.highRisk ? "error" : "accent"),
       );
       if (actSummary.destination) {
         actionWrap.append(el("code", actSummary.destination, "rule-dest-chip"));
@@ -1227,6 +1526,10 @@ export function openQuickRuleForPattern(pattern: string) {
     ?? root.querySelector<HTMLInputElement>(".quick-name-input");
   target?.focus();
   target?.select();
+}
+
+export function isRulesDirty(): boolean {
+  return Boolean(editor?.dirty);
 }
 
 export function clearRulesDraft() {

@@ -1,14 +1,17 @@
 //! The pipe only selects an already trusted profile. All authority stays on the host.
 use crate::paths::{entry, DataPaths};
 use hajimi_core::{
-    executor::{Executor, Selection},
+    executor::{Executor, M2Services, Selection},
     fs_ops::{FsPlatform, NoCancellation, NodeKind},
     ledger::ActionStatus,
     ledger::Ledger,
-    planner::{ExecutionPlan, PlanInput, PlanSource, Planner, SourceSnapshot, StepStatus},
+    planner::{
+        ExecutionPlan, PlanInput, PlanOutput, PlanSource, Planner, SourceSnapshot, StepStatus,
+    },
     watcher::{
-        normalize_components, scheduler::observe_source, ScheduleContext, SchedulerError,
-        SchedulerEvent, WatchConfig, WatchEngine, WatchFolder, WatchRouter, WatchScheduler,
+        normalize_components, scheduler::observe_source_with_platform, ScheduleContext,
+        SchedulerError, SchedulerEvent, WatchConfig, WatchEngine, WatchFolder, WatchRouter,
+        WatchScheduler,
     },
     ActionSpec, ConflictPolicy, LocalizedMessage, Profile,
 };
@@ -269,6 +272,7 @@ pub struct DropPreviewStep {
     pub action: &'static str,
     pub from: String,
     pub to: Option<String>,
+    pub output: PlanOutput,
     pub status: String,
     pub conflict: bool,
     pub conflict_policy: Option<ConflictPolicy>,
@@ -405,7 +409,7 @@ impl Host {
         };
         let needs_preview = always_preview
             || plan.chains.iter().any(|chain| {
-                !chain.risks.is_empty()
+                requires_approval(chain)
                     || chain.steps.iter().any(|step| {
                         step.conflict.is_some() || !matches!(step.status, StepStatus::Planned)
                     })
@@ -541,8 +545,10 @@ impl Host {
             selected_ids,
             approved_high_risk_ids,
         };
-        let execution = Executor::execute(
+        let services = current_m2_services();
+        let execution = Executor::execute_with_services(
             &WindowsFs::new(),
+            services.as_ref().map(|s| s as &dyn M2Services),
             &mut self.ledger,
             &pending.plan,
             &selection,
@@ -644,7 +650,7 @@ impl Host {
         if discovered
             .chains
             .iter()
-            .flat_map(|chain| chain.steps.iter().filter_map(|step| step.to.as_deref()))
+            .flat_map(|chain| chain.steps.iter().flat_map(|step| step.target_paths()))
             .chain(input.existing.iter().map(|entry| entry.path.as_str()))
             .any(|path| self.config.scheduler.is_protected(Path::new(path)))
         {
@@ -757,6 +763,12 @@ impl Host {
     }
 }
 
+fn current_m2_services() -> Option<WindowsPlatform> {
+    env::current_exe()
+        .ok()
+        .and_then(|exe| WindowsPlatform::new("HAJIMI-Drop", &exe, &[]).ok())
+}
+
 fn requires_approval(chain: &hajimi_core::planner::PlanChain) -> bool {
     !chain.risks.is_empty()
         || chain.steps.iter().any(|step| {
@@ -765,8 +777,30 @@ fn requires_approval(chain: &hajimi_core::planner::PlanChain) -> bool {
                 ActionSpec::Delete {
                     permanent: true,
                     ..
-                }
-            )
+                } | ActionSpec::OpenWith { .. }
+                    | ActionSpec::Print { .. }
+                    | ActionSpec::Encrypt {
+                        delete_source: true,
+                        ..
+                    }
+                    | ActionSpec::Decrypt {
+                        delete_source: true,
+                        ..
+                    }
+                    | ActionSpec::Split {
+                        delete_source: true,
+                        ..
+                    }
+                    | ActionSpec::Join {
+                        delete_parts: true,
+                        ..
+                    }
+            ) || step.conflict.as_ref().is_some_and(|c| {
+                matches!(
+                    c.policy,
+                    ConflictPolicy::Overwrite | ConflictPolicy::TrashExisting
+                )
+            })
         })
 }
 
@@ -812,6 +846,7 @@ fn preview_summary(id: &str, pending: &PendingDrop) -> DropPreview {
                             action: action_key(&step.action),
                             from: step.from.clone(),
                             to: step.to.clone(),
+                            output: step.output.clone(),
                             status: match &step.status {
                                 Planned => "planned",
                                 Skipped => "skipped",
@@ -855,7 +890,16 @@ fn observe(
 ) -> Option<PlanSource> {
     let meta = fs::symlink_metadata(&snapshot.path).ok()?;
     let hidden = meta.file_attributes() & FILE_ATTRIBUTE_HIDDEN != 0;
-    let mut source = observe_source(snapshot, &meta, profile, now, Some(hidden)).ok()?;
+    let mut source = observe_source_with_platform(
+        snapshot,
+        &meta,
+        profile,
+        now,
+        Some(hidden),
+        &WindowsFs::new(),
+        None,
+    )
+    .ok()?;
     source.counter = Some(index as u64 + 1);
     Some(source)
 }

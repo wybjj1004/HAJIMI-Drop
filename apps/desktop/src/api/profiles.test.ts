@@ -211,6 +211,7 @@ test("both languages label every rule control, condition, action and migration w
         "hash_sha256",
         "text_contains",
         "exif",
+        "audio_tag",
       ]
     ) assert.ok(locale.rules.condition[key], `${code}:condition:${key}`);
     for (
@@ -221,6 +222,8 @@ test("both languages label every rule control, condition, action and migration w
         "unsupported_rules",
         "unsupported_or_missing_rules",
         "unsafe_unknown_or_incomplete_action",
+        "legacy_rc4_crypto_unsupported",
+        "high_risk_action_requires_review",
         "import_disabled_pending_review",
         "profile_metadata_not_imported",
       ]
@@ -235,6 +238,18 @@ test("both languages label every rule control, condition, action and migration w
         "ignore",
         "compress",
         "extract",
+        "encrypt",
+        "decrypt",
+        "split",
+        "join",
+        "create_shortcut",
+        "copy_to_clipboard",
+        "change_properties",
+        "print",
+        "open_with",
+        "create_list",
+        "create_playlist",
+        "create_gallery",
         "unsupported",
       ]
     ) assert.ok(locale.action[key], `${code}:action:${key}`);
@@ -454,4 +469,40 @@ test("backup restore clears profile draft and prevents stale draft conflict over
   assert.equal(loaded.editor.dirty, false);
   assert.equal(loaded.editor.draft?.name, "Freshly Restored From Backup");
   assert.equal(storage.data.has(PROFILE_DRAFT_KEY), false);
+});
+
+test("M2 action factories enforce safe defaults and preserve 64-bit integer bounds on split/change_properties", () => {
+  assert.equal(action("encrypt").delete_source, false);
+  assert.equal(action("decrypt").delete_source, false);
+  assert.equal(action("split").delete_source, false);
+  assert.equal(action("split").conflict_policy, "skip");
+  assert.equal(action("split").chunk_bytes, 10_485_760);
+  assert.equal(action("join").delete_parts, false);
+  assert.equal(action("copy_to_clipboard").mode, "paths");
+  assert.equal(action("create_list").format, "txt");
+  assert.equal(action("create_playlist").format, "m3u8");
+  assert.equal(condition("audio_tag").tag, "artist");
+
+  const profile = parse(saved.json);
+  const rule = newRule(profile, "M2");
+  rule.conditions = [condition("audio_tag")];
+  rule.actions = [
+    { ...action("split"), destination_dir: "D:\\Parts", chunk_bytes: "18446744073709551615" },
+    { ...action("change_properties"), read_only: true, hidden: null, modified_unix_seconds: "-9223372036854775808" },
+    { ...action("change_properties"), read_only: null, hidden: false, modified_unix_seconds: "   " },
+  ];
+  profile.rules.push(rule);
+
+  const encoded = encode(profile);
+  assert.match(encoded, /"chunk_bytes":18446744073709551615/);
+  assert.match(encoded, /"modified_unix_seconds":-9223372036854775808/);
+  assert.match(encoded, /"modified_unix_seconds":null/);
+
+  const reparsed = parse(encoded);
+  assert.equal(reparsed.rules[0].actions[0].chunk_bytes, 18446744073709551615n);
+  assert.equal(reparsed.rules[0].actions[1].modified_unix_seconds, -9223372036854775808n);
+  assert.equal(reparsed.rules[0].actions[2].modified_unix_seconds, null);
+
+  rule.actions = [{ ...action("split"), chunk_bytes: "-1" }];
+  assert.throws(() => encode(profile), /rules\.integer/);
 });

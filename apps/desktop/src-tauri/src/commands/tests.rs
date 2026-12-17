@@ -1390,3 +1390,176 @@ fn dismiss_execution_result_removes_entry_and_is_idempotent() -> Result {
     assert!(host.recent_drop_results().is_empty());
     Ok(())
 }
+
+#[test]
+fn m2_preview_plan_output_high_risk_execution_and_undo_state() -> Result {
+    use crate::commands::operations::UndoState;
+    use hajimi_core::planner::PlanOutput;
+
+    let f = Fixture::new()?;
+    let mut host = Host::open(f.1.clone())?;
+    let base = host.profile_state()?;
+    let out_dir = f.0.join("m2-out");
+    fs::create_dir_all(out_dir.join("parts"))?;
+    let list_dest = out_dir
+        .join("files.txt")
+        .to_string_lossy()
+        .replace('\\', "/");
+    let parts_dir = out_dir.join("parts").to_string_lossy().replace('\\', "/");
+
+    // 1. M2 high-risk actions (Print / OpenWith / Split with delete_source) force preview + approval.
+    let risky_profile = json!({
+        "schema_version": 1,
+        "id": "m2-risky",
+        "name": "M2 Risky",
+        "rules": [
+            {
+                "id": "r-print",
+                "name": "Print PDF",
+                "enabled": true,
+                "conditions": [{"type": "name_glob", "pattern": "*.pdf", "case_sensitive": false}],
+                "actions": [{"type": "print", "on_error": "stop"}]
+            },
+            {
+                "id": "r-split",
+                "name": "Split Big",
+                "enabled": true,
+                "conditions": [{"type": "name_glob", "pattern": "*.bin", "case_sensitive": false}],
+                "actions": [{
+                    "type": "split",
+                    "destination_dir": parts_dir,
+                    "chunk_bytes": 65536,
+                    "delete_source": true,
+                    "conflict_policy": "skip",
+                    "on_error": "stop"
+                }]
+            }
+        ]
+    });
+    let saved = host.save_profile(&risky_profile.to_string(), true, base.json.as_deref())?;
+    let pdf = f.0.join("doc.pdf");
+    let bin = f.0.join("data.bin");
+    fs::write(&pdf, b"%PDF-1.4\n")?;
+    fs::write(&bin, vec![b'A'; 131_072])?;
+
+    let mut notes = Notices::default();
+    let preview = host
+        .drop_paths(vec![pdf, bin.clone()], false, &mut notes)
+        .ok_or("high-risk M2 actions must always require preview")?;
+    assert_eq!(preview.chains.len(), 2);
+    let pdf_chain = preview
+        .chains
+        .iter()
+        .find(|c| c.source.ends_with("doc.pdf"))
+        .ok_or("pdf chain")?;
+    let bin_chain = preview
+        .chains
+        .iter()
+        .find(|c| c.source.ends_with("data.bin"))
+        .ok_or("bin chain")?;
+    // Print: SideEffectOnly + high-risk
+    assert!(pdf_chain.requires_high_risk_approval);
+    assert!(!pdf_chain.selected_by_default);
+    assert_eq!(pdf_chain.steps[0].output, PlanOutput::SideEffectOnly);
+    // Split (delete_source: true): LocalMulti + high-risk
+    assert!(bin_chain.requires_high_risk_approval);
+    assert!(!bin_chain.selected_by_default);
+    assert!(matches!(
+        bin_chain.steps[0].output,
+        PlanOutput::LocalMulti(ref paths) if paths.len() >= 3
+    ));
+    // Refuses execution without explicit high-risk approval.
+    assert_eq!(
+        host.approve_pending_drop(
+            &preview.id,
+            vec![bin_chain.chain_index as usize],
+            vec![],
+            &mut notes
+        )
+        .err(),
+        Some("drop.approval_required")
+    );
+    host.reject_pending_drop(&preview.id)?;
+
+    // 2. Execute CreateList + ChangeProperties via Host -> WindowsFs + WindowsPlatform M2Services,
+    //    then verify Row.undo_state == UndoState::NotSupported in history.
+    let m2_profile = json!({
+        "schema_version": 1,
+        "id": "m2-exec",
+        "name": "M2 Exec",
+        "rules": [
+            {
+                "id": "r-list",
+                "name": "Make List",
+                "enabled": true,
+                "conditions": [{"type": "name_glob", "pattern": "*.txt", "case_sensitive": false}],
+                "actions": [
+                    {
+                        "type": "create_list",
+                        "destination": list_dest,
+                        "format": "txt",
+                        "conflict_policy": "rename_new",
+                        "on_error": "stop"
+                    },
+                    {
+                        "type": "change_properties",
+                        "read_only": true,
+                        "hidden": null,
+                        "modified_unix_seconds": null,
+                        "on_error": "stop"
+                    }
+                ]
+            }
+        ]
+    });
+    let _ = host.save_profile(&m2_profile.to_string(), true, saved.json.as_deref())?;
+    let note = f.0.join("alpha.txt");
+    fs::write(&note, b"hello m2")?;
+
+    let preview2 = host
+        .drop_paths(vec![note.clone()], true, &mut notes)
+        .ok_or("expected preview for M2 exec")?;
+    assert_eq!(preview2.chains.len(), 1);
+    assert!(!preview2.chains[0].requires_high_risk_approval);
+    assert!(matches!(
+        preview2.chains[0].steps[0].output,
+        PlanOutput::BatchAggregate(_)
+    ));
+    assert_eq!(
+        preview2.chains[0].steps[1].output,
+        PlanOutput::SideEffectOnly
+    );
+
+    let executed = host.approve_pending_drop(&preview2.id, vec![0], vec![], &mut notes)?;
+    assert_eq!(executed.chains[0].status, "succeeded");
+    assert!(out_dir.join("files.txt").is_file());
+    assert!(fs::metadata(&note)?.permissions().readonly());
+    // Clear read-only via Windows FilePropertiesProvider before TempDir cleanup.
+    if let Some(platform) = current_m2_services() {
+        hajimi_platform::FilePropertiesProvider::change_properties(
+            &platform,
+            &note,
+            &hajimi_platform::FilePropertiesUpdate {
+                read_only: Some(false),
+                hidden: None,
+                modified_unix_seconds: None,
+            },
+        )
+        .map_err(|e| std::io::Error::other(e.to_string()))?;
+    }
+
+    let rows = host.history(Default::default())?;
+    let serialized = serde_json::to_value(&rows)?;
+    let succeeded: Vec<_> = serialized
+        .as_array()
+        .ok_or("rows array")?
+        .iter()
+        .filter(|r| r["status"] == "succeeded")
+        .collect();
+    assert_eq!(succeeded.len(), 2);
+    for row in succeeded {
+        assert_eq!(row["undo_state"], "not_supported");
+    }
+    assert!(rows.iter().any(|r| r.undo_state == UndoState::NotSupported));
+    Ok(())
+}

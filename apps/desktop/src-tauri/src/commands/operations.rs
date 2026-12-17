@@ -349,7 +349,7 @@ impl Host {
                 .chains
                 .iter()
                 .flat_map(|c| &c.steps)
-                .filter_map(|s| s.to.as_deref())
+                .flat_map(|s| s.target_paths())
                 .any(|t| self.config.scheduler.is_protected(Path::new(t)))
         {
             return Err(error("queue.changed"));
@@ -399,8 +399,10 @@ impl Host {
             selected_ids: vec![0],
             approved_high_risk_ids: if high_risk { vec![0] } else { vec![] },
         };
-        let execution = Executor::execute(
+        let services = current_m2_services();
+        let execution = Executor::execute_with_services(
             &WindowsFs::new(),
+            services.as_ref().map(|s| s as &dyn M2Services),
             &mut self.ledger.review_writer(id, &proof),
             &pending.plan,
             &selection,

@@ -235,15 +235,50 @@ test("placeholder insertion and native folder pick helpers preserve cursor and p
   assert.equal(applyPickedFolder("", "D:\\Out", "extract"), "D:\\Out");
   assert.equal(applyPickedFolder("", "D:\\Zips", "compress", "seven_zip"), "D:\\Zips\\{name}.7z");
   assert.equal(applyPickedFolder("", "E:\\", "move"), "E:\\{filename}");
+  assert.equal(applyPickedFolder("", "D:\\Parts", "split"), "D:\\Parts");
+  assert.equal(applyPickedFolder("", "D:\\Vault", "encrypt"), "D:\\Vault\\{filename}.hajimi.enc");
+  assert.equal(applyPickedFolder("", "D:\\Links", "create_shortcut"), "D:\\Links\\{name}.lnk");
+  assert.equal(applyPickedFolder("", "D:\\Lists", "create_list", "csv"), "D:\\Lists\\list.csv");
+  assert.equal(applyPickedFolder("", "D:\\Audio", "create_playlist", "pls"), "D:\\Audio\\playlist.pls");
+  assert.equal(applyPickedFolder("", "D:\\Gallery", "create_gallery"), "D:\\Gallery\\gallery.html");
 
-  // All 4 placeholder categories exist with valid tokens
-  assert.deepEqual(PLACEHOLDER_GROUPS.map((g) => g.id), ["file", "date", "exif", "meta"]);
+  // All 5 placeholder categories exist with valid real EXIF & ID3 tokens
+  assert.deepEqual(PLACEHOLDER_GROUPS.map((g) => g.id), ["file", "date", "exif", "id3", "meta"]);
+  const allTokens = PLACEHOLDER_GROUPS.flatMap((g) => g.items.map((item) => item.token));
+  for (const required of [
+    "{exif:make}",
+    "{exif:model}",
+    "{exif:date}",
+    "{id3:title}",
+    "{id3:artist}",
+    "{id3:album}",
+    "{id3:year}",
+    "{id3:genre}",
+    "{id3:track}",
+  ]) {
+    assert.ok(allTokens.includes(required), `missing placeholder token ${required}`);
+  }
   for (const group of PLACEHOLDER_GROUPS) {
     assert.ok(group.items.length > 0);
     for (const item of group.items) {
-      assert.match(item.token, /^\{[a-z]+(?::[YMDHms\-_. ]+)?\}$/);
+      assert.match(item.token, /^\{[a-z0-9]+(?::[a-zA-Z0-9\-_. ]+)?\}$/);
     }
   }
+
+  // Switching primary action to split must never inherit unsupported rename_new conflict policy.
+  const splitSwitchRule: Rule = {
+    id: "r-split",
+    name: "Split",
+    enabled: true,
+    target_kind: "file",
+    filter_mode: "all",
+    conditions: [],
+    actions: [{ type: "move", destination: "D:\\Out\\{filename}", conflict_policy: "rename_new", on_error: "stop" }],
+    continue_matching: false,
+  };
+  setQuickActionType(splitSwitchRule, "split");
+  assert.equal(splitSwitchRule.actions[0].type, "split");
+  assert.equal(splitSwitchRule.actions[0].conflict_policy, "skip");
 });
 
 test("duplicateRule and copyRuleToProfile generate unique IDs and invoke backend cleanly", async (t) => {

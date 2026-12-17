@@ -8,7 +8,7 @@ export type PlaceholderItem = {
 };
 
 export type PlaceholderGroup = {
-  id: "file" | "date" | "exif" | "meta";
+  id: "file" | "date" | "exif" | "id3" | "meta";
   labelKey: string;
   noteKey?: string;
   items: readonly PlaceholderItem[];
@@ -43,8 +43,21 @@ export const PLACEHOLDER_GROUPS: readonly PlaceholderGroup[] = [
     labelKey: "rules.placeholder_group_exif",
     noteKey: "rules.placeholder_exif_note",
     items: [
-      { token: "{modified:YYYY-MM}", labelKey: "rules.placeholder_photo_modified_ym", example: "2026-12" },
-      { token: "{created:YYYY-MM}", labelKey: "rules.placeholder_photo_created_ym", example: "2026-12" },
+      { token: "{exif:make}", labelKey: "rules.placeholder_exif_make", example: "Canon" },
+      { token: "{exif:model}", labelKey: "rules.placeholder_exif_model", example: "EOS R6" },
+      { token: "{exif:date}", labelKey: "rules.placeholder_exif_date", example: "2026-12-16" },
+    ],
+  },
+  {
+    id: "id3",
+    labelKey: "rules.placeholder_group_id3",
+    items: [
+      { token: "{id3:title}", labelKey: "rules.enum.title", example: "Track 01" },
+      { token: "{id3:artist}", labelKey: "rules.enum.artist", example: "Artist" },
+      { token: "{id3:album}", labelKey: "rules.enum.album", example: "Album" },
+      { token: "{id3:year}", labelKey: "rules.enum.year", example: "2026" },
+      { token: "{id3:genre}", labelKey: "rules.enum.genre", example: "Jazz" },
+      { token: "{id3:track}", labelKey: "rules.enum.track", example: "01" },
     ],
   },
   {
@@ -66,13 +79,49 @@ export type QuickMatchState = {
 export type QuickActionState = {
   type: string;
   supported: boolean;
-  targetKey: "destination" | "template" | null;
+  targetKey: "destination" | "destination_dir" | "template" | "executable" | null;
   targetValue: string;
   format: string | null;
   permanent: boolean;
 };
 
-export const QUICK_ACTIONS = ["move", "copy", "rename", "compress", "extract", "delete", "ignore"] as const;
+export const QUICK_ACTIONS = [
+  "move",
+  "copy",
+  "rename",
+  "compress",
+  "extract",
+  "delete",
+  "ignore",
+  "encrypt",
+  "decrypt",
+  "split",
+  "join",
+  "create_shortcut",
+  "copy_to_clipboard",
+  "change_properties",
+  "print",
+  "open_with",
+  "create_list",
+  "create_playlist",
+  "create_gallery",
+] as const;
+
+const DESTINATION_ACTIONS = new Set([
+  "move",
+  "copy",
+  "compress",
+  "extract",
+  "encrypt",
+  "decrypt",
+  "join",
+  "create_shortcut",
+  "create_list",
+  "create_playlist",
+  "create_gallery",
+]);
+
+const FORMAT_ACTIONS = new Set(["compress", "create_list", "create_playlist"]);
 
 export function findPrimaryMatchIndex(rule: Rule): number {
   return rule.conditions.findIndex((c) => c.type === "name_glob" || c.type === "name_regex");
@@ -140,11 +189,15 @@ export function readQuickAction(rule: Rule): QuickActionState {
     ? null
     : primary.type === "rename"
     ? "template"
-    : primary.type === "move" || primary.type === "copy" || primary.type === "compress" || primary.type === "extract"
+    : primary.type === "split"
+    ? "destination_dir"
+    : primary.type === "open_with"
+    ? "executable"
+    : DESTINATION_ACTIONS.has(primary.type)
     ? "destination"
     : null;
   const targetValue = targetKey && typeof primary[targetKey] === "string" ? String(primary[targetKey]) : "";
-  const format = primary.type === "compress" && typeof primary.format === "string" ? primary.format : null;
+  const format = FORMAT_ACTIONS.has(primary.type) && typeof primary.format === "string" ? primary.format : null;
   const permanent = primary.type === "delete" && primary.permanent === true;
   return {
     type: primary.type,
@@ -168,7 +221,11 @@ export function setQuickActionType(rule: Rule, nextType: string): void {
     if ("destination" in next && typeof current.destination === "string" && current.destination.trim()) {
       next.destination = current.destination;
     }
-    if ("conflict_policy" in next && typeof current.conflict_policy === "string") {
+    if (
+      "conflict_policy" in next
+      && typeof current.conflict_policy === "string"
+      && !(nextType === "split" && current.conflict_policy === "rename_new")
+    ) {
       next.conflict_policy = current.conflict_policy;
     }
     if ("on_error" in next && typeof current.on_error === "string") {
@@ -190,7 +247,7 @@ export function writeQuickTarget(rule: Rule, value: string): void {
 
 export function writeQuickCompressFormat(rule: Rule, format: string): void {
   const primary = rule.actions[0];
-  if (!primary || primary.type !== "compress") return;
+  if (!primary || !FORMAT_ACTIONS.has(primary.type)) return;
   primary.format = format;
 }
 
@@ -254,7 +311,7 @@ export function applyPickedFolder(
   const cleanDir = isDriveRoot
     ? `${trimmed.slice(0, 2)}\\`
     : trimmed.replace(/[\\/]+$/, "");
-  if (actionType === "extract") {
+  if (actionType === "extract" || actionType === "split") {
     return cleanDir;
   }
   const join = (leaf: string) => (cleanDir.endsWith("\\") || cleanDir.endsWith("/") ? `${cleanDir}${leaf}` : `${cleanDir}\\${leaf}`);
@@ -266,6 +323,22 @@ export function applyPickedFolder(
       return join(existingLeaf);
     }
     return join(`{name}.${archiveExtension(format)}`);
+  }
+  if (actionType === "encrypt") {
+    return join(existingLeaf && existingLeaf.includes("{") ? existingLeaf : "{filename}.hajimi.enc");
+  }
+  if (actionType === "create_shortcut") {
+    return join(existingLeaf && existingLeaf.includes("{") ? existingLeaf : "{name}.lnk");
+  }
+  if (actionType === "create_list") {
+    const ext = format === "markdown" ? "md" : (format || "txt");
+    return join(existingLeaf || `list.${ext}`);
+  }
+  if (actionType === "create_playlist") {
+    return join(existingLeaf || `playlist.${format || "m3u8"}`);
+  }
+  if (actionType === "create_gallery") {
+    return join(existingLeaf || "gallery.html");
   }
   if (existingLeaf && existingLeaf.includes("{")) {
     return join(existingLeaf);
