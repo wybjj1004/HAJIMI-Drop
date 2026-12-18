@@ -35,6 +35,8 @@ const PDF_MAX_NESTING_DEPTH: usize = 16;
 const PDF_MAX_OPERANDS: usize = 256;
 const PDF_MAX_CMAP_RANGE: u32 = 4096;
 const PDF_MAX_CMAP_ENTRIES: usize = 65_536;
+const PDF_MAX_CMAP_TARGET_BYTES: usize = 32;
+const PDF_MAX_CMAP_TOTAL_BYTES: usize = 1024 * 1024;
 
 // Audio ID3 hard security bounds.
 const ID3V2_MAX_TAG_BYTES: usize = 256 * 1024;
@@ -622,6 +624,32 @@ impl MetadataExtractor for PdfTextExtractor {
 }
 
 #[derive(Default)]
+struct CMapBudget {
+    entries: usize,
+    bytes: usize,
+}
+
+impl CMapBudget {
+    fn account_insert(&mut self, prev: Option<usize>, added_bytes: usize) -> Option<()> {
+        if let Some(old_bytes) = prev {
+            self.bytes = self.bytes.saturating_sub(old_bytes);
+        } else {
+            let next_entries = self.entries.checked_add(1)?;
+            if next_entries > PDF_MAX_CMAP_ENTRIES {
+                return None;
+            }
+            self.entries = next_entries;
+        }
+        let next_bytes = self.bytes.checked_add(added_bytes)?;
+        if next_bytes > PDF_MAX_CMAP_TOTAL_BYTES {
+            return None;
+        }
+        self.bytes = next_bytes;
+        Some(())
+    }
+}
+
+#[derive(Default)]
 struct ToUnicodeCMap {
     one_byte: HashMap<u8, String>,
     two_byte: HashMap<u16, String>,
@@ -630,10 +658,6 @@ struct ToUnicodeCMap {
 impl ToUnicodeCMap {
     fn is_empty(&self) -> bool {
         self.one_byte.is_empty() && self.two_byte.is_empty()
-    }
-
-    fn total_entries(&self) -> usize {
-        self.one_byte.len().saturating_add(self.two_byte.len())
     }
 }
 
@@ -663,6 +687,7 @@ fn extract_pdf_bytes(data: &[u8], max_text_bytes: usize) -> Option<String> {
     let mut remaining_decoded_budget = PDF_MAX_TOTAL_DECODED_BYTES;
 
     let mut cmaps: HashMap<u32, ToUnicodeCMap> = HashMap::new();
+    let mut cmap_budget = CMapBudget::default();
     let mut font_obj_to_cmap: HashMap<u32, u32> = HashMap::new();
     let mut font_name_to_obj: HashMap<String, u32> = HashMap::new();
     let mut font_dict_obj_refs: HashSet<u32> = HashSet::new();
@@ -768,10 +793,9 @@ fn extract_pdf_bytes(data: &[u8], max_text_bytes: usize) -> Option<String> {
                     if contains_subslice(&decoded, b"beginbfchar")
                         || contains_subslice(&decoded, b"beginbfrange")
                     {
-                        if let Some(cmap) = parse_tounicode_cmap(&decoded) {
-                            if !cmap.is_empty() {
-                                cmaps.insert(obj_num, cmap);
-                            }
+                        let cmap = parse_tounicode_cmap(&decoded, &mut cmap_budget)?;
+                        if !cmap.is_empty() {
+                            cmaps.insert(obj_num, cmap);
                         }
                     } else if contains_subslice(&decoded, b"BT") {
                         content_streams.push(decoded);
@@ -1336,7 +1360,7 @@ fn skip_until_endobj(cursor: &mut PdfCursor<'_>) -> Option<()> {
     }
 }
 
-fn parse_tounicode_cmap(data: &[u8]) -> Option<ToUnicodeCMap> {
+fn parse_tounicode_cmap(data: &[u8], budget: &mut CMapBudget) -> Option<ToUnicodeCMap> {
     let mut cursor = PdfCursor::new(data);
     let mut cmap = ToUnicodeCMap::default();
     while let Some(pos) = cursor.skip_ws_and_comments() {
@@ -1353,11 +1377,11 @@ fn parse_tounicode_cmap(data: &[u8]) -> Option<ToUnicodeCMap> {
                 let src = cursor.read_hex_string()?;
                 cursor.skip_ws_and_comments()?;
                 let dst = cursor.read_hex_string()?;
-                if cmap.total_entries() >= PDF_MAX_CMAP_ENTRIES {
+                if dst.len() > PDF_MAX_CMAP_TARGET_BYTES {
                     return None;
                 }
                 if let Some(decoded) = decode_cmap_target(&dst) {
-                    insert_cmap_entry(&mut cmap, &src, decoded);
+                    insert_cmap_entry(&mut cmap, &src, decoded, budget)?;
                 }
             }
         } else if cursor.starts_with(b"beginbfrange") && cursor.is_word_boundary(pos + 12) {
@@ -1391,18 +1415,27 @@ fn parse_tounicode_cmap(data: &[u8]) -> Option<ToUnicodeCMap> {
                             break;
                         }
                         let dst = cursor.read_hex_string()?;
+                        if dst.len() > PDF_MAX_CMAP_TARGET_BYTES {
+                            return None;
+                        }
                         if code <= end_code {
-                            if cmap.total_entries() >= PDF_MAX_CMAP_ENTRIES {
-                                return None;
-                            }
                             if let Some(decoded) = decode_cmap_target(&dst) {
-                                insert_cmap_code(&mut cmap, start_bytes.len(), code, decoded);
+                                insert_cmap_code(
+                                    &mut cmap,
+                                    start_bytes.len(),
+                                    code,
+                                    decoded,
+                                    budget,
+                                )?;
                             }
                             code = code.saturating_add(1);
                         }
                     }
                 } else {
                     let mut dst = cursor.read_hex_string()?;
+                    if dst.len() > PDF_MAX_CMAP_TARGET_BYTES {
+                        return None;
+                    }
                     if dst.len() == 1 {
                         dst.insert(0, 0);
                     }
@@ -1412,9 +1445,6 @@ fn parse_tounicode_cmap(data: &[u8]) -> Option<ToUnicodeCMap> {
                     let tail_idx = dst.len() - 2;
                     let base_last = u16::from_be_bytes([dst[tail_idx], dst[tail_idx + 1]]);
                     for offset in 0..=(end_code - start_code) {
-                        if cmap.total_entries() >= PDF_MAX_CMAP_ENTRIES {
-                            return None;
-                        }
                         let next_last = base_last.checked_add(offset as u16)?;
                         let mut current = dst.clone();
                         let be = next_last.to_be_bytes();
@@ -1426,7 +1456,8 @@ fn parse_tounicode_cmap(data: &[u8]) -> Option<ToUnicodeCMap> {
                                 start_bytes.len(),
                                 start_code + offset,
                                 decoded,
-                            );
+                                budget,
+                            )?;
                         }
                     }
                 }
@@ -1446,32 +1477,58 @@ fn bytes_to_code(bytes: &[u8]) -> Option<u32> {
     }
 }
 
-fn insert_cmap_entry(cmap: &mut ToUnicodeCMap, src: &[u8], value: String) {
+fn insert_cmap_entry(
+    cmap: &mut ToUnicodeCMap,
+    src: &[u8],
+    value: String,
+    budget: &mut CMapBudget,
+) -> Option<()> {
+    let added = value.len();
     match src {
         [b] => {
+            let prev = cmap.one_byte.get(b).map(String::len);
+            budget.account_insert(prev, added)?;
             cmap.one_byte.insert(*b, value);
         }
         [hi, lo] => {
-            cmap.two_byte.insert(u16::from_be_bytes([*hi, *lo]), value);
+            let code = u16::from_be_bytes([*hi, *lo]);
+            let prev = cmap.two_byte.get(&code).map(String::len);
+            budget.account_insert(prev, added)?;
+            cmap.two_byte.insert(code, value);
         }
         _ => {}
     }
+    Some(())
 }
 
-fn insert_cmap_code(cmap: &mut ToUnicodeCMap, width: usize, code: u32, value: String) {
+fn insert_cmap_code(
+    cmap: &mut ToUnicodeCMap,
+    width: usize,
+    code: u32,
+    value: String,
+    budget: &mut CMapBudget,
+) -> Option<()> {
+    let added = value.len();
     match width {
         1 => {
-            cmap.one_byte.insert(code as u8, value);
+            let key = code as u8;
+            let prev = cmap.one_byte.get(&key).map(String::len);
+            budget.account_insert(prev, added)?;
+            cmap.one_byte.insert(key, value);
         }
         2 => {
-            cmap.two_byte.insert(code as u16, value);
+            let key = code as u16;
+            let prev = cmap.two_byte.get(&key).map(String::len);
+            budget.account_insert(prev, added)?;
+            cmap.two_byte.insert(key, value);
         }
         _ => {}
     }
+    Some(())
 }
 
 fn decode_cmap_target(bytes: &[u8]) -> Option<String> {
-    if bytes.is_empty() {
+    if bytes.is_empty() || bytes.len() > PDF_MAX_CMAP_TARGET_BYTES {
         return None;
     }
     if bytes.len() == 1 {
@@ -1579,7 +1636,8 @@ fn extract_pdf_content_stream(
                             let cmap =
                                 active_cmap(current_font.as_deref(), font_cmaps, fallback_cmap);
                             if let Some(PdfOperand::Str(bytes)) = operands.pop() {
-                                let decoded = decode_pdf_string(&bytes, cmap)?;
+                                let remaining = max_text_bytes.saturating_sub(out.len());
+                                let decoded = decode_pdf_string(&bytes, cmap, remaining)?;
                                 if !decoded.is_empty() {
                                     if !push_sanitized_text(out, &decoded, max_text_bytes) {
                                         return None;
@@ -1596,7 +1654,8 @@ fn extract_pdf_content_stream(
                                 return None;
                             }
                             if let Some(PdfOperand::Str(bytes)) = operands.pop() {
-                                let decoded = decode_pdf_string(&bytes, cmap)?;
+                                let remaining = max_text_bytes.saturating_sub(out.len());
+                                let decoded = decode_pdf_string(&bytes, cmap, remaining)?;
                                 if !decoded.is_empty() {
                                     if !push_sanitized_text(out, &decoded, max_text_bytes) {
                                         return None;
@@ -1613,7 +1672,10 @@ fn extract_pdf_content_stream(
                                 for elem in elems {
                                     match elem {
                                         PdfArrayElem::Str(bytes) => {
-                                            let decoded = decode_pdf_string(&bytes, cmap)?;
+                                            let remaining =
+                                                max_text_bytes.saturating_sub(out.len());
+                                            let decoded =
+                                                decode_pdf_string(&bytes, cmap, remaining)?;
                                             if !decoded.is_empty() {
                                                 if !push_sanitized_text(
                                                     out,
@@ -1722,9 +1784,13 @@ fn active_cmap<'a>(
     fallback
 }
 
-fn decode_pdf_string(bytes: &[u8], cmap: Option<&ToUnicodeCMap>) -> Option<String> {
+fn decode_pdf_string(
+    bytes: &[u8],
+    cmap: Option<&ToUnicodeCMap>,
+    remaining_budget: usize,
+) -> Option<String> {
     if bytes.starts_with(&[0xFE, 0xFF]) {
-        return decode_utf16be_bytes(&bytes[2..]);
+        return decode_utf16be_bytes_bounded(&bytes[2..], remaining_budget);
     }
     if let Some(cmap) = cmap {
         if !cmap.two_byte.is_empty() && bytes.len().is_multiple_of(2) {
@@ -1733,10 +1799,15 @@ fn decode_pdf_string(bytes: &[u8], cmap: Option<&ToUnicodeCMap>) -> Option<Strin
             for &[hi, lo] in bytes.as_chunks::<2>().0 {
                 let code = u16::from_be_bytes([hi, lo]);
                 if let Some(text) = cmap.two_byte.get(&code) {
-                    mapped.push_str(text);
+                    if !push_sanitized_text(&mut mapped, text, remaining_budget) {
+                        return None;
+                    }
                     matched_any = true;
-                } else if hi == 0 && (0x20..=0x7E).contains(&lo) {
-                    mapped.push(char::from(lo));
+                } else if hi == 0
+                    && (0x20..=0x7E).contains(&lo)
+                    && !push_sanitized_char(&mut mapped, char::from(lo), remaining_budget)
+                {
+                    return None;
                 }
             }
             if matched_any {
@@ -1748,10 +1819,14 @@ fn decode_pdf_string(bytes: &[u8], cmap: Option<&ToUnicodeCMap>) -> Option<Strin
             let mut matched_any = false;
             for &b in bytes {
                 if let Some(text) = cmap.one_byte.get(&b) {
-                    mapped.push_str(text);
+                    if !push_sanitized_text(&mut mapped, text, remaining_budget) {
+                        return None;
+                    }
                     matched_any = true;
-                } else if (0x20..=0x7E).contains(&b) {
-                    mapped.push(char::from(b));
+                } else if (0x20..=0x7E).contains(&b)
+                    && !push_sanitized_char(&mut mapped, char::from(b), remaining_budget)
+                {
+                    return None;
                 }
             }
             if matched_any {
@@ -1761,13 +1836,27 @@ fn decode_pdf_string(bytes: &[u8], cmap: Option<&ToUnicodeCMap>) -> Option<Strin
     }
     if bytes.iter().any(|&b| b >= 0x80) {
         if let Ok(utf8) = std::str::from_utf8(bytes) {
-            return Some(utf8.to_owned());
+            let mut mapped = String::new();
+            if !push_sanitized_text(&mut mapped, utf8, remaining_budget) {
+                return None;
+            }
+            return Some(mapped);
         }
     }
-    Some(bytes.iter().map(|&b| char::from(b)).collect())
+    let mut mapped = String::new();
+    for &b in bytes {
+        if !push_sanitized_char(&mut mapped, char::from(b), remaining_budget) {
+            return None;
+        }
+    }
+    Some(mapped)
 }
 
 fn decode_utf16be_bytes(bytes: &[u8]) -> Option<String> {
+    decode_utf16be_bytes_bounded(bytes, usize::MAX)
+}
+
+fn decode_utf16be_bytes_bounded(bytes: &[u8], max_bytes: usize) -> Option<String> {
     if !bytes.len().is_multiple_of(2) {
         return None;
     }
@@ -1776,9 +1865,14 @@ fn decode_utf16be_bytes(bytes: &[u8]) -> Option<String> {
         .0
         .iter()
         .map(|&pair| u16::from_be_bytes(pair));
-    let mut out = String::with_capacity(bytes.len());
+    let mut out = String::with_capacity(bytes.len().min(max_bytes));
     for res in char::decode_utf16(units) {
-        out.push(res.ok()?);
+        let ch = res.ok()?;
+        if max_bytes == usize::MAX {
+            out.push(ch);
+        } else if !push_sanitized_char(&mut out, ch, max_bytes) {
+            return None;
+        }
     }
     Some(out)
 }
@@ -2061,6 +2155,14 @@ fn map_id3_frame_id(id: &[u8]) -> Option<AudioTagField> {
     }
 }
 
+fn sanitize_id3_tag(raw: &str) -> String {
+    raw.chars()
+        .filter(|&c| !c.is_control() && !crate::template::is_bidi_control(c))
+        .collect::<String>()
+        .trim()
+        .to_owned()
+}
+
 fn decode_id3_text_frame(payload: &[u8]) -> Option<String> {
     let (&encoding, data) = payload.split_first()?;
     let decoded = match encoding {
@@ -2093,8 +2195,8 @@ fn decode_id3_text_frame(payload: &[u8]) -> Option<String> {
         }
         _ => return None,
     };
-    let clean = decoded.trim();
-    (!clean.is_empty()).then(|| clean.to_owned())
+    let clean = sanitize_id3_tag(&decoded);
+    (!clean.is_empty()).then_some(clean)
 }
 
 fn trim_trailing_nuls(mut data: &[u8]) -> &[u8] {
@@ -2218,9 +2320,9 @@ fn parse_id3v1(tail: &[u8; 128], tags: &mut BTreeMap<AudioTagField, String>) {
         }
         let end = slice.iter().position(|&b| b == 0).unwrap_or(slice.len());
         let text: String = slice[..end].iter().map(|&b| char::from(b)).collect();
-        let trimmed = text.trim_end_matches(' ').trim();
-        if !trimmed.is_empty() {
-            tags.insert(field, trimmed.to_owned());
+        let clean = sanitize_id3_tag(text.trim_end_matches(' '));
+        if !clean.is_empty() {
+            tags.insert(field, clean);
         }
     };
     insert_latin1(AudioTagField::Title, &tail[3..33]);

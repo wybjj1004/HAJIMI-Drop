@@ -1681,3 +1681,252 @@ fn extractors_route_all_reads_through_fs_platform_and_cache_single_open() -> Tes
     assert_eq!(fs_deny.open_calls.get(), 3);
     Ok(())
 }
+
+#[test]
+fn pdf_cmap_amplification_and_oversized_target_fail_closed_without_oom() -> TestResult {
+    // (a1) < 50 KiB PDF with beginbfrange oversized dst hex (> 32 bytes) must fail closed immediately.
+    let huge_dst_hex = "4E2D".repeat(512); // 1024 UTF-16BE bytes (> 32-byte cap)
+    let bfrange_cmap = format!(
+        "/CIDInit /ProcSet findresource begin\n\
+         begincmap\n\
+         1 beginbfrange\n\
+         <0000> <0FFF> <{huge_dst_hex}>\n\
+         endbfrange\n\
+         endcmap"
+    );
+    let bfrange_pdf = build_pdf(&[
+        (
+            1,
+            b"<< /Type /Page /Resources << /Font << /F1 2 0 R >> >> >>".to_vec(),
+        ),
+        (
+            2,
+            b"<< /Type /Font /Subtype /Type0 /ToUnicode 3 0 R >>".to_vec(),
+        ),
+        (
+            3,
+            pdf_stream_obj(
+                "/Filter /FlateDecode",
+                &zlib_compress(bfrange_cmap.as_bytes())?,
+            ),
+        ),
+        (4, pdf_stream_obj("", b"BT /F1 12 Tf <0000> Tj ET")),
+    ]);
+    assert!(bfrange_pdf.len() < 50 * 1024);
+    let f_bfrange = Fixture::named("cmap_bfrange_bomb.pdf", &bfrange_pdf)?;
+    let start = std::time::Instant::now();
+    assert_eq!(
+        LazyFileContext::new(candidate(f_bfrange.path()?), 1024 * 1024).text(),
+        None
+    );
+    assert!(start.elapsed() < std::time::Duration::from_secs(2));
+
+    // (a2) beginbfrange array form with oversized dst hex (> 32 bytes) also fails closed.
+    let array_dst_hex = "4E2D".repeat(20); // 40 bytes (> 32-byte cap)
+    let bfrange_arr_cmap = format!(
+        "begincmap\n1 beginbfrange\n<0001> <0001> [<{array_dst_hex}>]\nendbfrange\nendcmap"
+    );
+    let bfrange_arr_pdf = build_pdf(&[
+        (
+            1,
+            b"<< /Type /Page /Resources << /Font << /F1 2 0 R >> >> >>".to_vec(),
+        ),
+        (
+            2,
+            b"<< /Type /Font /Subtype /Type0 /ToUnicode 3 0 R >>".to_vec(),
+        ),
+        (3, pdf_stream_obj("", bfrange_arr_cmap.as_bytes())),
+        (4, pdf_stream_obj("", b"BT /F1 12 Tf <0001> Tj ET")),
+    ]);
+    assert!(bfrange_arr_pdf.len() < 50 * 1024);
+    let f_arr = Fixture::named("cmap_bfrange_array_oversized.pdf", &bfrange_arr_pdf)?;
+    assert_eq!(
+        LazyFileContext::new(candidate(f_arr.path()?), 1024 * 1024).text(),
+        None
+    );
+
+    // (b1) < 50 KiB PDF with valid max-size beginbfchar target repeated in Tj exceeds text budget
+    // cleanly without OOM across Tj, TJ, ', and ".
+    let max_valid_dst_hex = "4E2D".repeat(16); // 32 UTF-16BE bytes -> 48 UTF-8 bytes
+    let bfchar_cmap =
+        format!("begincmap\n1 beginbfchar\n<01> <{max_valid_dst_hex}>\nendbfchar\nendcmap");
+    let repeated_codes = vec![0x01u8; 25_000]; // 25_000 * 48 = 1.2 MiB > 1 MiB text budget
+    let mut tj_stream = b"BT /F1 12 Tf (".to_vec();
+    tj_stream.extend_from_slice(&repeated_codes);
+    tj_stream.extend_from_slice(b") Tj ET");
+    let bfchar_tj_pdf = build_pdf(&[
+        (
+            1,
+            b"<< /Type /Page /Resources << /Font << /F1 2 0 R >> >> >>".to_vec(),
+        ),
+        (
+            2,
+            b"<< /Type /Font /Subtype /Type0 /ToUnicode 3 0 R >>".to_vec(),
+        ),
+        (3, pdf_stream_obj("", bfchar_cmap.as_bytes())),
+        (
+            4,
+            pdf_stream_obj("/Filter /FlateDecode", &zlib_compress(&tj_stream)?),
+        ),
+    ]);
+    assert!(bfchar_tj_pdf.len() < 50 * 1024);
+    let f_tj = Fixture::named("cmap_bfchar_tj_bomb.pdf", &bfchar_tj_pdf)?;
+    assert_eq!(
+        LazyFileContext::new(candidate(f_tj.path()?), 1024 * 1024).text(),
+        None
+    );
+
+    // (b2) beginbfchar with oversized dst hex (> 32 bytes) repeated in Tj fails closed immediately.
+    let oversized_bfchar_cmap =
+        format!("begincmap\n1 beginbfchar\n<01> <{huge_dst_hex}>\nendbfchar\nendcmap");
+    let oversized_bfchar_pdf = build_pdf(&[
+        (
+            1,
+            b"<< /Type /Page /Resources << /Font << /F1 2 0 R >> >> >>".to_vec(),
+        ),
+        (
+            2,
+            b"<< /Type /Font /Subtype /Type0 /ToUnicode 3 0 R >>".to_vec(),
+        ),
+        (
+            3,
+            pdf_stream_obj(
+                "/Filter /FlateDecode",
+                &zlib_compress(oversized_bfchar_cmap.as_bytes())?,
+            ),
+        ),
+        (4, pdf_stream_obj("", b"BT /F1 12 Tf <01> Tj ET")),
+    ]);
+    assert!(oversized_bfchar_pdf.len() < 50 * 1024);
+    let f_bfchar_big = Fixture::named("cmap_bfchar_oversized.pdf", &oversized_bfchar_pdf)?;
+    assert_eq!(
+        LazyFileContext::new(candidate(f_bfchar_big.path()?), 1024 * 1024).text(),
+        None
+    );
+
+    // (b3) Remaining text budget enforced across TJ, ', and " operators.
+    for (name, content) in [
+        (
+            "tj_array_budget.pdf",
+            b"BT /F1 12 Tf [<01> <01>] TJ ET".as_slice(),
+        ),
+        (
+            "quote_budget.pdf",
+            b"BT /F1 12 Tf <01> ' <01> ' ET".as_slice(),
+        ),
+        (
+            "dquote_budget.pdf",
+            b"BT /F1 12 Tf 0 0 <01> \" 0 0 <01> \" ET".as_slice(),
+        ),
+    ] {
+        let pdf = build_pdf(&[
+            (
+                1,
+                b"<< /Type /Page /Resources << /Font << /F1 2 0 R >> >> >>".to_vec(),
+            ),
+            (
+                2,
+                b"<< /Type /Font /Subtype /Type0 /ToUnicode 3 0 R >>".to_vec(),
+            ),
+            (3, pdf_stream_obj("", bfchar_cmap.as_bytes())),
+            (4, pdf_stream_obj("", content)),
+        ]);
+        let fixture = Fixture::named(name, &pdf)?;
+        // First <01> maps to 48 bytes; second exceeds 64-byte text cap.
+        assert_eq!(
+            LazyFileContext::new(candidate(fixture.path()?), 64).text(),
+            None
+        );
+    }
+
+    // (c) Cumulative PDF-wide CMap byte budget (> 1 MiB across multiple CMap streams) fails closed.
+    let single_cmap = format!(
+        "begincmap\n1 beginbfrange\n<0000> <03FF> <{max_valid_dst_hex}>\nendbfrange\nendcmap"
+    ); // 1024 entries * 48 UTF-8 bytes = 49,152 bytes per CMap stream
+    let compressed_cmap = zlib_compress(single_cmap.as_bytes())?;
+    let mut multi_cmap_objs: Vec<(u32, Vec<u8>)> = Vec::new();
+    for obj_num in 1..=25u32 {
+        // 25 * 49,152 = 1,228,800 bytes > 1 MiB PDF-wide CMap budget
+        multi_cmap_objs.push((
+            obj_num,
+            pdf_stream_obj("/Filter /FlateDecode", &compressed_cmap),
+        ));
+    }
+    multi_cmap_objs.push((100, pdf_stream_obj("", b"BT (Hello) Tj ET")));
+    let multi_cmap_pdf = build_pdf(&multi_cmap_objs);
+    assert!(multi_cmap_pdf.len() < 50 * 1024);
+    let f_multi = Fixture::named("cmap_cumulative_budget.pdf", &multi_cmap_pdf)?;
+    assert_eq!(
+        LazyFileContext::new(candidate(f_multi.path()?), 1024 * 1024).text(),
+        None
+    );
+
+    Ok(())
+}
+
+#[test]
+fn mp3_id3_strips_control_and_bidi_characters_in_v2_and_v1() -> TestResult {
+    use hajimi_core::AudioTagField;
+
+    // 1) ID3v2.4 (UTF-8) + ID3v2.3 (UTF-16LE BOM & ISO-8859-1) strip ASCII controls and BiDi controls.
+    let mut body24 = Vec::new();
+    body24.extend(id3v24_frame(
+        b"TIT2",
+        3,
+        "Track\r\n#EXTINF:-1,Evil\x07\x1B\x7F\u{202E}exe\u{2066}".as_bytes(),
+    ));
+    body24.extend(id3v24_frame(
+        b"TPE1",
+        1,
+        &encode_utf16_le_bom("Artist\r\n#EXTM3U\u{200F}Name\x1F"),
+    ));
+    body24.extend(id3v24_frame(b"TALB", 0, b"Album\r\n#EXTINF:0,Bad\x01\x7F"));
+    let mp3_v24 = wrap_id3v2(4, 0, &body24);
+    let f24 = Fixture::named("injected_v24.mp3", &mp3_v24)?;
+    let ctx24 = LazyFileContext::new(candidate(f24.path()?), 64);
+
+    let title = ctx24
+        .audio_tag(AudioTagField::Title)
+        .ok_or("sanitized v24 title missing")?;
+    assert_eq!(title, "Track#EXTINF:-1,Evilexe");
+    assert!(!title.contains('\r') && !title.contains('\n'));
+    assert!(!title
+        .chars()
+        .any(|c| c.is_control() || c == '\u{202E}' || c == '\u{2066}'));
+
+    let artist = ctx24
+        .audio_tag(AudioTagField::Artist)
+        .ok_or("sanitized v24 artist missing")?;
+    assert_eq!(artist, "Artist#EXTM3UName");
+
+    let album = ctx24
+        .audio_tag(AudioTagField::Album)
+        .ok_or("sanitized v24 album missing")?;
+    assert_eq!(album, "Album#EXTINF:0,Bad");
+
+    // 2) ID3v1 fallback strips ASCII controls (\r, \n, \x07, \x7F) cleanly.
+    let mut mp3_v1 = vec![0xAAu8; 256];
+    mp3_v1.extend_from_slice(&build_id3v1(
+        "Song\r\n#EXTINF\x07\x7F",
+        "Band\nEvil\x1B",
+        "Disk\r\tLine",
+        "2026",
+        Some(1),
+        17,
+    ));
+    let f1 = Fixture::named("injected_v1.mp3", &mp3_v1)?;
+    let ctx1 = LazyFileContext::new(candidate(f1.path()?), 64);
+    assert_eq!(
+        ctx1.audio_tag(AudioTagField::Title).as_deref(),
+        Some("Song#EXTINF")
+    );
+    assert_eq!(
+        ctx1.audio_tag(AudioTagField::Artist).as_deref(),
+        Some("BandEvil")
+    );
+    assert_eq!(
+        ctx1.audio_tag(AudioTagField::Album).as_deref(),
+        Some("DiskLine")
+    );
+    Ok(())
+}

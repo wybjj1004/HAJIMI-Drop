@@ -45,6 +45,8 @@ pub const MIN_T_COST: u32 = 1;
 pub const MAX_T_COST: u32 = 16;
 pub const MIN_P_COST: u32 = 1;
 pub const MAX_P_COST: u32 = 8;
+/// Combined Argon2id work cap (`m_cost_kib * t_cost`, equivalent to 256 MiB x 4 passes).
+pub const MAX_KDF_WORK_PRODUCT: u64 = 1_048_576;
 
 /// Argon2id key derivation parameters embedded in the self-describing container header.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -80,7 +82,8 @@ impl KdfParams {
         FAST_TEST_KDF_PARAMS
     }
 
-    /// Validates that parameters are within safe bounds and satisfy Argon2's `m >= 8*p` rule.
+    /// Validates that parameters are within safe bounds, respect the combined work cap,
+    /// and satisfy Argon2's `m >= 8*p` rule.
     pub const fn is_valid(&self) -> bool {
         self.m_cost_kib >= MIN_M_COST_KIB
             && self.m_cost_kib <= MAX_M_COST_KIB
@@ -88,6 +91,7 @@ impl KdfParams {
             && self.t_cost <= MAX_T_COST
             && self.p_cost >= MIN_P_COST
             && self.p_cost <= MAX_P_COST
+            && (self.m_cost_kib as u64) * (self.t_cost as u64) <= MAX_KDF_WORK_PRODUCT
             && self.m_cost_kib >= self.p_cost.saturating_mul(8)
     }
 }
@@ -327,10 +331,21 @@ impl<'a> OwnedTemps<'a> {
     ) -> Result<(), FsError> {
         self.verify_single_file_manifest(temp, expected)
             .map_err(|e| fs_error(io_kind(e), false))?;
-        self.platform
-            .replace_verified(temp, target, expected, existing, trash_existing)?;
-        self.disarm(temp);
-        Ok(())
+        match self
+            .platform
+            .replace_verified(temp, target, expected, existing, trash_existing)
+        {
+            Ok(()) => {
+                self.disarm(temp);
+                Ok(())
+            }
+            Err(err) => {
+                if err.committed {
+                    self.disarm(temp);
+                }
+                Err(err)
+            }
+        }
     }
 
     pub(crate) fn cleanup(&mut self) -> Vec<CleanupFailure> {
@@ -687,6 +702,7 @@ pub fn encrypt_file(
             base_nonce,
         };
         let header_bytes = header.to_bytes();
+        control.checkpoint(Checkpoint::CopyChunk, source, target)?;
         let key = derive_key(passphrase, &header)?;
         let cipher = XChaCha20Poly1305::new(Key::from_slice(key.as_ref()));
 
@@ -995,6 +1011,7 @@ pub fn decrypt_file(
             ));
         }
         let header = CryptoHeader::from_bytes(&header_bytes)?;
+        control.checkpoint(Checkpoint::CopyChunk, source, target)?;
         let key = derive_key(passphrase, &header)?;
         let cipher = XChaCha20Poly1305::new(Key::from_slice(key.as_ref()));
 
@@ -1097,6 +1114,8 @@ pub fn decrypt_file(
         }
 
         output.flush().map_err(io_kind)?;
+        // Propagate browser Mark-of-the-Web before final sync and readback hash (matches fs_ops).
+        platform.propagate_motw(source, &temp).map_err(io_kind)?;
         output.sync_all().map_err(io_kind)?;
         drop(output);
 

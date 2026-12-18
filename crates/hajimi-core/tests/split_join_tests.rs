@@ -2,9 +2,9 @@
 use hajimi_core::{
     fs_ops::*,
     split_join::{
-        discover_join_parts, discover_split_targets, join_files, split_file, JoinOptions,
-        PublishMode, SplitManifest, SplitOptions, MANIFEST_SCHEMA_VERSION, MAX_PARTS,
-        MIN_CHUNK_BYTES, PARTS_MANIFEST_SUFFIX,
+        discover_join_parts, discover_split_targets, join_files, split_file,
+        split_file_with_existing, JoinOptions, PublishMode, SplitManifest, SplitOptions,
+        MANIFEST_SCHEMA_VERSION, MAX_PARTS, MIN_CHUNK_BYTES, PARTS_MANIFEST_SUFFIX,
     },
 };
 use sha2::{Digest, Sha256};
@@ -31,6 +31,11 @@ struct Fixture {
     publish_error: Option<io::ErrorKind>,
     fail_publish_on_call: Option<usize>,
     publish_calls: AtomicUsize,
+    replace_committed_error: bool,
+    replace_committed_on_target: Option<PathBuf>,
+    unsupported_inspect_paths: Vec<PathBuf>,
+    inspect_error_paths: BTreeMap<PathBuf, io::ErrorKind>,
+    motw_calls: Mutex<Vec<(PathBuf, PathBuf)>>,
 }
 
 impl Fixture {
@@ -53,6 +58,11 @@ impl Fixture {
             publish_error: None,
             fail_publish_on_call: None,
             publish_calls: AtomicUsize::new(0),
+            replace_committed_error: false,
+            replace_committed_on_target: None,
+            unsupported_inspect_paths: Vec::new(),
+            inspect_error_paths: BTreeMap::new(),
+            motw_calls: Mutex::new(Vec::new()),
         }
     }
 
@@ -136,8 +146,13 @@ impl Drop for Fixture {
 
 impl FsPlatform for Fixture {
     fn inspect(&self, path: &Path) -> io::Result<NodeMetadata> {
+        if let Some(&err_kind) = self.inspect_error_paths.get(path) {
+            return Err(err_kind.into());
+        }
         let m = fs::symlink_metadata(path)?;
-        let kind = if m.file_type().is_symlink() {
+        let kind = if self.unsupported_inspect_paths.iter().any(|p| p == path)
+            || m.file_type().is_symlink()
+        {
             NodeKind::Unsupported
         } else if m.is_dir() {
             NodeKind::Directory
@@ -232,16 +247,32 @@ impl FsPlatform for Fixture {
             self.move_id(staged, target);
             Ok(())
         })();
-        check.map_err(|e| FsError {
-            kind: if e.kind() == io::ErrorKind::InvalidData {
-                FsErrorKind::Conflict
-            } else {
-                FsErrorKind::Io
-            },
-            committed: false,
-            message: hajimi_core::LocalizedMessage::new("fs.operation_failed"),
-            cleanup_failures: Vec::new(),
-        })
+        if let Err(e) = check {
+            return Err(FsError {
+                kind: if e.kind() == io::ErrorKind::InvalidData {
+                    FsErrorKind::Conflict
+                } else {
+                    FsErrorKind::Io
+                },
+                committed: false,
+                message: hajimi_core::LocalizedMessage::new("fs.operation_failed"),
+                cleanup_failures: Vec::new(),
+            });
+        }
+        let inject_committed_err = self.replace_committed_error
+            || self
+                .replace_committed_on_target
+                .as_ref()
+                .is_some_and(|p| p == target);
+        if inject_committed_err {
+            return Err(FsError {
+                kind: FsErrorKind::Io,
+                committed: true,
+                message: hajimi_core::LocalizedMessage::new("fs.operation_failed"),
+                cleanup_failures: Vec::new(),
+            });
+        }
+        Ok(())
     }
 
     fn remove_file_checked(&self, path: &Path, expected: &Entry) -> io::Result<()> {
@@ -263,12 +294,27 @@ impl FsPlatform for Fixture {
 
     fn remove_source_file_checked(
         &self,
-        _: &Path,
-        _: &Entry,
-        _: &Path,
-        _: &Entry,
+        path: &Path,
+        expected: &Entry,
+        preserved: &Path,
+        copy: &Entry,
     ) -> io::Result<()> {
-        Err(io::ErrorKind::Unsupported.into())
+        assert!(path.starts_with(&self.root) && preserved.starts_with(&self.root));
+        if self.fail_remove_non_temp {
+            return Err(io::ErrorKind::PermissionDenied.into());
+        }
+        self.matches(preserved, copy)?;
+        self.matches(path, expected)?;
+        fs::remove_file(path)
+    }
+
+    fn propagate_motw(&self, source: &Path, target: &Path) -> io::Result<()> {
+        assert!(source.starts_with(&self.root) && target.starts_with(&self.root));
+        self.motw_calls
+            .lock()
+            .unwrap()
+            .push((source.to_owned(), target.to_owned()));
+        Ok(())
     }
 
     fn set_directory_modified(&self, _: &Path, _: &NodeMetadata, _: SystemTime) -> io::Result<()> {
@@ -1089,6 +1135,302 @@ fn cancellation_in_place_split_and_replace_verified() -> TestResult {
         .key,
         "split_join.destination_dir_required"
     );
+    f.no_temps();
+    Ok(())
+}
+
+#[test]
+fn non_ascii_extension_sibling_and_direct_input_do_not_panic() -> TestResult {
+    let f = Fixture::new();
+    let data = payload(6_000);
+    let src = f.write("movie.bin", &data);
+    let parts_dir = f.dir("parts");
+    let split = split_file(
+        &f,
+        &src,
+        &parts_dir,
+        &SplitOptions {
+            chunk_bytes: MIN_CHUNK_BYTES,
+            delete_source: false,
+        },
+        &mut NoCancellation,
+    )?;
+    assert_eq!(split.part_paths.len(), 2);
+    // Remove manifest so discover_join_parts scans sibling files in parts_dir.
+    fs::remove_file(&split.manifest_path)?;
+
+    // Unrelated sibling whose extension is >= 8 UTF-8 bytes and non-ASCII (byte 4 splits '度').
+    let non_ascii_sibling = parts_dir.join("2026.年度总结报告");
+    fs::write(&non_ascii_sibling, b"unrelated report")?;
+
+    // Manifestless join on movie.part0001 succeeds cleanly despite non-ASCII sibling.
+    let discovered = discover_join_parts(&f, &split.part_paths[0])?;
+    assert!(discovered.manifest_path.is_none());
+    assert_eq!(discovered.part_paths, split.part_paths);
+    let rebuilt = f.p("movie_rebuilt.bin");
+    join_files(
+        &f,
+        &split.part_paths[0],
+        &rebuilt,
+        &JoinOptions::default(),
+        &mut NoCancellation,
+    )?;
+    assert_eq!(fs::read(&rebuilt)?, data);
+
+    // Direct discover_join_parts on 2026.年度总结报告 returns Err cleanly without panicking.
+    let err = discover_join_parts(&f, &non_ascii_sibling).unwrap_err();
+    assert_eq!(err.kind, FsErrorKind::Unsupported);
+    assert_eq!(err.message.key, "split_join.invalid_input");
+    f.no_temps();
+    Ok(())
+}
+
+#[test]
+fn split_replace_committed_error_preserves_published_parts_and_reports_committed() -> TestResult {
+    let data = payload(10_000); // 3 parts at MIN_CHUNK_BYTES (4096)
+
+    // Case 1: part 1 publishes via noreplace, part 2's replace_verified commits on disk then
+    // returns Err(committed: true) -> part 1 must NOT be rolled back and error reports committed.
+    let mut f = Fixture::new();
+    let src = f.write("video.bin", &data);
+    let parts_dir = f.dir("parts");
+    let existing_part2 = parts_dir.join("video.part0002");
+    fs::write(&existing_part2, b"stale part 2")?;
+    let frozen_part2 = manifest(&f, &existing_part2).unwrap();
+    let existing_targets = BTreeMap::from([(existing_part2.clone(), frozen_part2)]);
+    f.replace_committed_on_target = Some(existing_part2.clone());
+
+    let err = split_file_with_existing(
+        &f,
+        &src,
+        &parts_dir,
+        &SplitOptions {
+            chunk_bytes: MIN_CHUNK_BYTES,
+            delete_source: true,
+        },
+        &existing_targets,
+        true,
+        &mut NoCancellation,
+    )
+    .unwrap_err();
+    assert!(err.committed);
+    assert!(err.cleanup_failures.is_empty());
+    let part1 = parts_dir.join("video.part0001");
+    assert!(
+        part1.exists(),
+        "already-published part 1 must not be rolled back after committed replace error"
+    );
+    assert_eq!(fs::read(&part1)?, &data[..MIN_CHUNK_BYTES as usize]);
+    assert_eq!(
+        fs::read(&existing_part2)?,
+        &data[MIN_CHUNK_BYTES as usize..(2 * MIN_CHUNK_BYTES as usize)]
+    );
+    assert!(
+        src.exists(),
+        "source must be preserved on partial split failure"
+    );
+    f.no_temps();
+
+    // Case 2: parts 1..3 publish via noreplace, manifest replace_verified commits on disk then
+    // returns Err(committed: true) -> all 3 published parts must remain intact.
+    let mut f = Fixture::new();
+    let src = f.write("video2.bin", &data);
+    let parts_dir = f.dir("parts");
+    let existing_manifest = parts_dir.join(format!("video2.bin{PARTS_MANIFEST_SUFFIX}"));
+    fs::write(&existing_manifest, b"old manifest")?;
+    let frozen_manifest = manifest(&f, &existing_manifest).unwrap();
+    let existing_targets = BTreeMap::from([(existing_manifest.clone(), frozen_manifest)]);
+    f.replace_committed_on_target = Some(existing_manifest.clone());
+
+    let err = split_file_with_existing(
+        &f,
+        &src,
+        &parts_dir,
+        &SplitOptions {
+            chunk_bytes: MIN_CHUNK_BYTES,
+            delete_source: true,
+        },
+        &existing_targets,
+        true,
+        &mut NoCancellation,
+    )
+    .unwrap_err();
+    assert!(err.committed);
+    assert!(err.cleanup_failures.is_empty());
+    for idx in 1..=3 {
+        assert!(
+            parts_dir.join(format!("video2.part{idx:04}")).exists(),
+            "part {idx} must be preserved when manifest replace commits with error"
+        );
+    }
+    assert!(src.exists());
+    f.no_temps();
+    Ok(())
+}
+
+#[test]
+fn sibling_manifest_symlink_dir_and_io_error_fail_closed() -> TestResult {
+    let data = payload(6_000);
+
+    // 1. Directory occupying sibling manifest path fails closed.
+    let f = Fixture::new();
+    let src = f.write("clip.bin", &data);
+    let parts_dir = f.dir("parts");
+    let split = split_file(
+        &f,
+        &src,
+        &parts_dir,
+        &SplitOptions {
+            chunk_bytes: MIN_CHUNK_BYTES,
+            delete_source: false,
+        },
+        &mut NoCancellation,
+    )?;
+    fs::remove_file(&split.manifest_path)?;
+    fs::create_dir(&split.manifest_path)?;
+    let err = discover_join_parts(&f, &split.part_paths[0]).unwrap_err();
+    assert_eq!(err.kind, FsErrorKind::Unsupported);
+    assert_eq!(err.message.key, "split_join.regular_file_required");
+
+    // 2. Symlink/reparse point (NodeKind::Unsupported) occupying sibling manifest fails closed.
+    let mut f = Fixture::new();
+    let src = f.write("clip.bin", &data);
+    let parts_dir = f.dir("parts");
+    let split = split_file(
+        &f,
+        &src,
+        &parts_dir,
+        &SplitOptions {
+            chunk_bytes: MIN_CHUNK_BYTES,
+            delete_source: false,
+        },
+        &mut NoCancellation,
+    )?;
+    f.unsupported_inspect_paths
+        .push(split.manifest_path.clone());
+    let err = discover_join_parts(&f, &split.part_paths[0]).unwrap_err();
+    assert_eq!(err.kind, FsErrorKind::Unsupported);
+    assert_eq!(err.message.key, "split_join.regular_file_required");
+
+    // 3. Non-NotFound I/O error (PermissionDenied) on sibling manifest fails closed.
+    let mut f = Fixture::new();
+    let src = f.write("clip.bin", &data);
+    let parts_dir = f.dir("parts");
+    let split = split_file(
+        &f,
+        &src,
+        &parts_dir,
+        &SplitOptions {
+            chunk_bytes: MIN_CHUNK_BYTES,
+            delete_source: false,
+        },
+        &mut NoCancellation,
+    )?;
+    f.inspect_error_paths
+        .insert(split.manifest_path.clone(), io::ErrorKind::PermissionDenied);
+    let err = discover_join_parts(&f, &split.part_paths[0]).unwrap_err();
+    assert_eq!(err.kind, FsErrorKind::PermissionDenied);
+    Ok(())
+}
+
+#[test]
+fn join_delete_parts_preserves_parts_if_target_tampered_at_before_entry_remove() -> TestResult {
+    let f = Fixture::new();
+    let data = payload(10_000);
+    let src = f.write("archive.bin", &data);
+    let parts_dir = f.dir("parts");
+    let split = split_file(
+        &f,
+        &src,
+        &parts_dir,
+        &SplitOptions {
+            chunk_bytes: MIN_CHUNK_BYTES,
+            delete_source: false,
+        },
+        &mut NoCancellation,
+    )?;
+    let target = f.p("joined.bin");
+    let mut tampered_once = false;
+    let err = join_files(
+        &f,
+        &split.manifest_path,
+        &target,
+        &JoinOptions {
+            delete_parts: true,
+            publish_mode: PublishMode::NoReplace,
+        },
+        &mut |point, _src: &Path, dst: &Path| {
+            if point == Checkpoint::BeforeEntryRemove && !tampered_once {
+                tampered_once = true;
+                let mut bytes = fs::read(dst).unwrap();
+                bytes[0] ^= 0xff;
+                fs::write(dst, bytes).unwrap();
+            }
+            Ok(())
+        },
+    )
+    .unwrap_err();
+    assert!(tampered_once);
+    assert!(err.committed);
+    assert_eq!(err.kind, FsErrorKind::SourceChanged);
+    assert!(
+        split.part_paths.iter().all(|p| p.exists()),
+        "all source parts must be preserved when target is tampered before unlink"
+    );
+    assert!(
+        split.manifest_path.exists(),
+        "manifest must be preserved when target is tampered before unlink"
+    );
+    f.no_temps();
+    Ok(())
+}
+
+#[test]
+fn join_files_propagates_motw_from_parts_and_manifest_before_verify() -> TestResult {
+    let f = Fixture::new();
+    let data = payload(9_000);
+    let src = f.write("bundle.bin", &data);
+    let parts_dir = f.dir("parts");
+    let split = split_file(
+        &f,
+        &src,
+        &parts_dir,
+        &SplitOptions {
+            chunk_bytes: MIN_CHUNK_BYTES,
+            delete_source: false,
+        },
+        &mut NoCancellation,
+    )?;
+
+    let mut motw_at_verify = 0usize;
+    let target = f.p("rebuilt.bin");
+    join_files(
+        &f,
+        &split.manifest_path,
+        &target,
+        &JoinOptions::default(),
+        &mut |point, _: &Path, _: &Path| {
+            if point == Checkpoint::BeforeVerify {
+                motw_at_verify = f.motw_calls.lock().unwrap().len();
+            }
+            Ok(())
+        },
+    )?;
+
+    let calls = f.motw_calls.lock().unwrap().clone();
+    // Every part plus the manifest propagated to the staged temp before BeforeVerify.
+    assert_eq!(motw_at_verify, split.part_paths.len() + 1);
+    assert_eq!(calls.len(), split.part_paths.len() + 1);
+    for (idx, part_path) in split.part_paths.iter().enumerate() {
+        assert_eq!(&calls[idx].0, part_path);
+        assert!(calls[idx]
+            .1
+            .file_name()
+            .unwrap()
+            .to_string_lossy()
+            .starts_with(".hajimi-join-"));
+    }
+    assert_eq!(calls.last().unwrap().0, split.manifest_path);
     f.no_temps();
     Ok(())
 }

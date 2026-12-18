@@ -29,6 +29,8 @@ struct Fixture {
     fail_cleanup: bool,
     fail_source_remove: bool,
     publish_error: Option<io::ErrorKind>,
+    replace_committed_error: bool,
+    motw_calls: Mutex<Vec<(PathBuf, PathBuf)>>,
 }
 
 impl Fixture {
@@ -49,6 +51,8 @@ impl Fixture {
             fail_cleanup: false,
             fail_source_remove: false,
             publish_error: None,
+            replace_committed_error: false,
+            motw_calls: Mutex::new(Vec::new()),
         }
     }
 
@@ -228,16 +232,30 @@ impl FsPlatform for Fixture {
             self.move_id(staged, target);
             Ok(())
         })();
-        check.map_err(|e| FsError {
-            kind: if e.kind() == io::ErrorKind::InvalidData {
-                FsErrorKind::Conflict
-            } else {
-                FsErrorKind::Io
-            },
-            committed: false,
-            message: hajimi_core::LocalizedMessage::new("fs.operation_failed"),
-            cleanup_failures: Vec::new(),
-        })
+        if let Err(e) = check {
+            return Err(FsError {
+                kind: if e.kind() == io::ErrorKind::InvalidData {
+                    FsErrorKind::Conflict
+                } else {
+                    FsErrorKind::Io
+                },
+                committed: false,
+                message: hajimi_core::LocalizedMessage::new("fs.operation_failed"),
+                cleanup_failures: Vec::new(),
+            });
+        }
+        if self.replace_committed_error {
+            // Recreate a bystander at the old staged path: if OwnedTemps::publish_replace did not
+            // disarm on committed == true, cleanup() sees a new identity and adds a CleanupFailure.
+            let _ = fs::write(staged, b"bystander");
+            return Err(FsError {
+                kind: FsErrorKind::Io,
+                committed: true,
+                message: hajimi_core::LocalizedMessage::new("fs.operation_failed"),
+                cleanup_failures: Vec::new(),
+            });
+        }
+        Ok(())
     }
 
     fn remove_file_checked(&self, path: &Path, expected: &Entry) -> io::Result<()> {
@@ -273,6 +291,15 @@ impl FsPlatform for Fixture {
 
     fn set_directory_modified(&self, _: &Path, _: &NodeMetadata, _: SystemTime) -> io::Result<()> {
         Err(io::ErrorKind::Unsupported.into())
+    }
+
+    fn propagate_motw(&self, source: &Path, target: &Path) -> io::Result<()> {
+        assert!(source.starts_with(&self.root) && target.starts_with(&self.root));
+        self.motw_calls
+            .lock()
+            .unwrap()
+            .push((source.to_owned(), target.to_owned()));
+        Ok(())
     }
 
     fn remove_empty_dir_checked(&self, path: &Path, identity: &[u8]) -> io::Result<()> {
@@ -728,6 +755,8 @@ fn legacy_fcrt_unknown_magic_and_hostile_kdf_headers_rejected() -> TestResult {
         (1_024, 1, 0, 65_536),    // p_cost = 0
         (1_024, 1, 16, 65_536),   // p_cost above cap
         (8, 1, 2, 65_536),        // m_cost < 8 * p_cost
+        (262_144, 16, 1, 65_536), // m_cost * t_cost exceeds combined work cap (4_194_304 > 1_048_576)
+        (262_144, 5, 1, 65_536),  // m_cost * t_cost just above 1_048_576
         (1_024, 1, 1, 1_024),     // chunk_size below 4 KiB
         (1_024, 1, 1, 2_000_000), // chunk_size above 1 MiB
     ];
@@ -988,6 +1017,186 @@ fn replace_verified_overlap_and_directory_checks() -> TestResult {
         &mut NoCancellation,
     )?;
     assert_eq!(fs::read(&out)?, payload);
+    f.no_temps();
+    Ok(())
+}
+
+#[test]
+fn kdf_work_cap_checkpoint_before_derive_key_motw_and_committed_replace_error() -> TestResult {
+    // 1. Combined Argon2id work cap boundary checks.
+    assert!(KdfParams {
+        m_cost_kib: 262_144,
+        t_cost: 4,
+        p_cost: 1,
+    }
+    .is_valid());
+    assert!(!KdfParams {
+        m_cost_kib: 262_144,
+        t_cost: 5,
+        p_cost: 1,
+    }
+    .is_valid());
+    assert!(!KdfParams {
+        m_cost_kib: 262_144,
+        t_cost: 16,
+        p_cost: 1,
+    }
+    .is_valid());
+
+    // 2. Cancellation checkpoint fires BEFORE Argon2id key derivation on both encrypt and decrypt.
+    let f = Fixture::new();
+    let payload = b"checkpoint-before-kdf";
+    let src = f.write("kdf_cancel.bin", payload);
+    let enc_cancel = f.p("kdf_cancel.hjenc");
+    let heavy_opts = EncryptOptions {
+        kdf: KdfParams {
+            m_cost_kib: 262_144,
+            t_cost: 4,
+            p_cost: 1,
+        },
+        chunk_size: DEFAULT_CHUNK_SIZE,
+        delete_source: false,
+        publish_mode: PublishMode::NoReplace,
+    };
+    let start = std::time::Instant::now();
+    let err = encrypt_file(
+        &f,
+        &src,
+        &enc_cancel,
+        b"pw",
+        &heavy_opts,
+        &mut |point, _: &Path, _: &Path| {
+            if point == Checkpoint::CopyChunk {
+                Err(FsErrorKind::Cancelled)
+            } else {
+                Ok(())
+            }
+        },
+    )
+    .unwrap_err();
+    assert_eq!(err.kind, FsErrorKind::Cancelled);
+    assert!(
+        start.elapsed() < std::time::Duration::from_millis(500),
+        "encrypt_file must cancel before running 256 MiB x 4 Argon2id; took {:?}",
+        start.elapsed()
+    );
+
+    // Crafted valid header with 256 MiB x 4 KDF: decrypt cancels before derive_key too.
+    let mut heavy_header = [0u8; HEADER_LEN + 24];
+    heavy_header[0..6].copy_from_slice(MAGIC);
+    heavy_header[6..10].copy_from_slice(&262_144u32.to_be_bytes());
+    heavy_header[10..14].copy_from_slice(&4u32.to_be_bytes());
+    heavy_header[14..18].copy_from_slice(&1u32.to_be_bytes());
+    heavy_header[18..22].copy_from_slice(&65_536u32.to_be_bytes());
+    let heavy_enc = f.write("heavy.hjenc", &heavy_header);
+    let start = std::time::Instant::now();
+    let err = decrypt_file(
+        &f,
+        &heavy_enc,
+        &f.p("heavy.out"),
+        b"pw",
+        &DecryptOptions::default(),
+        &mut |point, _: &Path, _: &Path| {
+            if point == Checkpoint::CopyChunk {
+                Err(FsErrorKind::Cancelled)
+            } else {
+                Ok(())
+            }
+        },
+    )
+    .unwrap_err();
+    assert_eq!(err.kind, FsErrorKind::Cancelled);
+    assert!(
+        start.elapsed() < std::time::Duration::from_millis(500),
+        "decrypt_file must cancel before running 256 MiB x 4 Argon2id; took {:?}",
+        start.elapsed()
+    );
+    f.no_temps();
+
+    // 3. decrypt_file propagates MotW from encrypted source to staged temp BEFORE BeforeVerify.
+    let enc = f.p("motw.hjenc");
+    encrypt_file(
+        &f,
+        &src,
+        &enc,
+        b"pw",
+        &fast_encrypt_opts(),
+        &mut NoCancellation,
+    )?;
+    let dec = f.p("motw.out");
+    let mut motw_at_verify = 0usize;
+    decrypt_file(
+        &f,
+        &enc,
+        &dec,
+        b"pw",
+        &DecryptOptions::default(),
+        &mut |point, _: &Path, _: &Path| {
+            if point == Checkpoint::BeforeVerify {
+                motw_at_verify = f.motw_calls.lock().unwrap().len();
+            }
+            Ok(())
+        },
+    )?;
+    assert_eq!(motw_at_verify, 1);
+    let calls = f.motw_calls.lock().unwrap().clone();
+    assert_eq!(calls.len(), 1);
+    assert_eq!(calls[0].0, enc);
+    assert!(calls[0]
+        .1
+        .file_name()
+        .unwrap()
+        .to_string_lossy()
+        .starts_with(".hajimi-crypto-"));
+    f.no_temps();
+
+    // 4. replace_verified returning Err(committed: true) disarms temp and reports committed == true.
+    let mut f = Fixture::new();
+    let src = f.write("rep.bin", payload);
+    let enc = f.p("rep.hjenc");
+    encrypt_file(
+        &f,
+        &src,
+        &enc,
+        b"pw",
+        &fast_encrypt_opts(),
+        &mut NoCancellation,
+    )?;
+    let existing = f.write("existing.out", b"old content");
+    let frozen = manifest(&f, &existing).unwrap();
+    f.replace_committed_error = true;
+    let err = decrypt_file(
+        &f,
+        &enc,
+        &existing,
+        b"pw",
+        &DecryptOptions {
+            delete_source: true,
+            publish_mode: PublishMode::ReplaceVerified {
+                existing: frozen,
+                trash_existing: true,
+            },
+        },
+        &mut NoCancellation,
+    )
+    .unwrap_err();
+    assert!(err.committed);
+    assert!(err.cleanup_failures.is_empty());
+    assert_eq!(fs::read(&existing)?, payload);
+    assert!(enc.exists());
+    let bystanders: Vec<_> = fs::read_dir(&f.root)?
+        .filter_map(Result::ok)
+        .map(|e| e.path())
+        .filter(|p| {
+            p.file_name()
+                .unwrap()
+                .to_string_lossy()
+                .starts_with(".hajimi-crypto-")
+        })
+        .collect();
+    assert_eq!(bystanders.len(), 1);
+    assert_eq!(fs::read(&bystanders[0])?, b"bystander");
+    fs::remove_file(&bystanders[0])?;
     f.no_temps();
     Ok(())
 }

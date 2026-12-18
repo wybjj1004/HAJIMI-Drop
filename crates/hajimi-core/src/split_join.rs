@@ -225,7 +225,7 @@ fn format_part_filename(stem: &str, index: u32) -> String {
 
 fn parse_part_filename(leaf: &str) -> Option<(&str, u32, usize)> {
     let (stem, ext) = leaf.rsplit_once('.')?;
-    if stem.is_empty() || ext.len() < 8 {
+    if stem.is_empty() || ext.len() < 8 || !ext.is_ascii() {
         return None;
     }
     let (prefix, digits) = ext.split_at(4);
@@ -610,8 +610,14 @@ fn discover_join_parts_inner(
     for candidate in manifest_candidates {
         let cand_meta = match platform.inspect(&candidate) {
             Ok(meta) if meta.kind == NodeKind::File && !meta.identity.is_empty() => meta,
+            Ok(_) => {
+                return Err(Failure::Custom(
+                    FsErrorKind::Unsupported,
+                    "split_join.regular_file_required",
+                ));
+            }
             Err(e) if e.kind() == io::ErrorKind::NotFound => continue,
-            _ => continue,
+            Err(e) => return Err(io_kind(e).into()),
         };
         let (manifest, entry) = load_and_validate_manifest(platform, &candidate, &cand_meta)?;
         if manifest
@@ -930,13 +936,18 @@ pub fn split_file_with_existing(
         for (temp_path, final_path, entry) in verified_parts {
             let manifest_arg = single_file_manifest(entry.clone());
             if let Some(&existing) = existing_lookup.get(&norm_key(&final_path)) {
-                owned.publish_replace(
+                if let Err(err) = owned.publish_replace(
                     &temp_path,
                     &final_path,
                     &manifest_arg,
                     existing,
                     trash_existing,
-                )?;
+                ) {
+                    if err.committed {
+                        committed = true;
+                    }
+                    return Err(err.into());
+                }
                 // Once an existing target is overwritten/trashed, disk state has committed.
                 committed = true;
             } else {
@@ -948,13 +959,18 @@ pub fn split_file_with_existing(
         }
         let manifest_publish_arg = single_file_manifest(verified_manifest_entry.clone());
         if let Some(&existing) = existing_lookup.get(&norm_key(&plan.manifest_path)) {
-            owned.publish_replace(
+            if let Err(err) = owned.publish_replace(
                 &temp_manifest,
                 &plan.manifest_path,
                 &manifest_publish_arg,
                 existing,
                 trash_existing,
-            )?;
+            ) {
+                if err.committed {
+                    committed = true;
+                }
+                return Err(err.into());
+            }
         } else {
             owned
                 .publish_noreplace(&temp_manifest, &plan.manifest_path, &manifest_publish_arg)
@@ -990,7 +1006,8 @@ pub fn split_file_with_existing(
 
     result.map_err(|failure| {
         let mut cleanup_failures = owned.cleanup();
-        if !committed && !published.is_empty() {
+        let any_committed = committed || matches!(&failure, Failure::Direct(e) if e.committed);
+        if !any_committed && !published.is_empty() {
             // Partial multi-file publish did not commit the manifest: roll back our freshly
             // published, identity-and-SHA256-verified parts so no partial output remains.
             while let Some((path, entry)) = published.pop() {
@@ -1003,7 +1020,7 @@ pub fn split_file_with_existing(
                 }
             }
         }
-        finalize_failure(failure, committed, cleanup_failures)
+        finalize_failure(failure, committed || any_committed, cleanup_failures)
     })
 }
 
@@ -1142,6 +1159,14 @@ pub fn join_files(
         }
 
         output.flush().map_err(io_kind)?;
+        // Propagate browser Mark-of-the-Web from every input part (and manifest, if present)
+        // onto the staged temp before final sync and readback verification.
+        for (part_path, _) in &verified_part_entries {
+            platform.propagate_motw(part_path, &temp).map_err(io_kind)?;
+        }
+        if let Some((m_path, _)) = &manifest_entry {
+            platform.propagate_motw(m_path, &temp).map_err(io_kind)?;
+        }
         output.sync_all().map_err(io_kind)?;
         drop(output);
 
@@ -1196,13 +1221,13 @@ pub fn join_files(
             for (part_path, part_entry) in &verified_part_entries {
                 control.checkpoint(Checkpoint::BeforeEntryRemove, part_path, target)?;
                 platform
-                    .remove_file_checked(part_path, part_entry)
+                    .remove_source_file_checked(part_path, part_entry, target, &staged_entry)
                     .map_err(io_kind)?;
             }
             if let Some((m_path, m_entry)) = &manifest_entry {
                 control.checkpoint(Checkpoint::BeforeEntryRemove, m_path, target)?;
                 platform
-                    .remove_file_checked(m_path, m_entry)
+                    .remove_source_file_checked(m_path, m_entry, target, &staged_entry)
                     .map_err(io_kind)?;
             }
             parts_deleted = true;
