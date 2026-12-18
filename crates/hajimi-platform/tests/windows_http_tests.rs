@@ -1,8 +1,8 @@
 #![allow(clippy::unwrap_used, clippy::expect_used)]
 
 use hajimi_core::updater::{
-    check_for_updates, download_verified_installer, UpdateManifest, UpdateMode,
-    UPDATE_MANIFEST_SCHEMA_VERSION,
+    check_for_updates, download_verified_installer, sign_manifest_envelope, UpdateManifest,
+    UpdateMode, UPDATE_MANIFEST_SCHEMA_VERSION,
 };
 use hajimi_platform::{mock::MockHttpsClient, HttpsClient, UpdaterError, UpdaterErrorKind};
 use sha2::{Digest, Sha256};
@@ -141,7 +141,7 @@ fn mock_https_client_bounded_read_download_oversize_and_fault_injection() -> Tes
     mock.clear_recorded();
     assert!(mock.requested_urls().is_empty());
 
-    // Verify core download_verified_installer works cleanly through MockHttpsClient.
+    // Verify core download_verified_installer works cleanly through MockHttpsClient after check_for_updates.
     let staging = TempDir::new("mock-e2e");
     let manifest = UpdateManifest {
         schema_version: UPDATE_MANIFEST_SCHEMA_VERSION,
@@ -153,8 +153,22 @@ fn mock_https_client_bounded_read_download_oversize_and_fault_injection() -> Tes
         portable_sha256: sha256_hex(b"zip"),
         notes_url: "https://releases.example.com/v0.2.0/notes".to_owned(),
     };
-    let verified =
-        download_verified_installer(client, &manifest, UpdateMode::Installed, staging.path())?;
+    let (signed_envelope, verifying_key) = sign_manifest_envelope(&manifest, &[0x44u8; 32])?;
+    mock.set_response(manifest_url, signed_envelope);
+    let check = check_for_updates(
+        client,
+        manifest_url,
+        "0.1.0",
+        UpdateMode::Installed,
+        &verifying_key,
+    )?;
+    let verified_manifest = check.verified.expect("sealed verified manifest present");
+    let verified = download_verified_installer(
+        client,
+        &verified_manifest,
+        UpdateMode::Installed,
+        staging.path(),
+    )?;
     assert_eq!(verified.size_bytes, 64);
     assert_eq!(fs::read(&verified.path)?, vec![0xABu8; 64]);
 
@@ -176,9 +190,10 @@ fn mock_https_client_bounded_read_download_oversize_and_fault_injection() -> Tes
 mod windows_tests {
     use super::*;
     use hajimi_platform::windows_http::{
-        is_redirect_status, map_win32_error_code, parse_https_parts, resolve_redirect_url,
-        tls_protocol_flags, validate_content_length, WindowsHttpsClient,
+        check_transfer_deadline, is_redirect_status, map_win32_error_code, parse_https_parts,
+        resolve_redirect_url, tls_protocol_flags, validate_content_length, WindowsHttpsClient,
     };
+    use std::time::{Duration, Instant};
     use windows::Win32::Networking::WinHttp::{
         ERROR_WINHTTP_SECURE_CERT_CN_INVALID, ERROR_WINHTTP_SECURE_CERT_REVOKED,
         ERROR_WINHTTP_SECURE_INVALID_CA, ERROR_WINHTTP_TIMEOUT, WINHTTP_FLAG_SECURE_PROTOCOL_SSL2,
@@ -194,11 +209,17 @@ mod windows_tests {
         assert_eq!(default_port.port, 443);
         assert_eq!(default_port.path_and_query, "/");
 
-        let custom_port =
-            parse_https_parts("https://cdn.example.org:8443/v2/setup.exe?arch=x64#sig")?;
-        assert_eq!(custom_port.host, "cdn.example.org");
-        assert_eq!(custom_port.port, 8443);
-        assert_eq!(custom_port.path_and_query, "/v2/setup.exe?arch=x64");
+        let explicit_443 =
+            parse_https_parts("https://cdn.example.org:443/v2/setup.exe?arch=x64#sig")?;
+        assert_eq!(explicit_443.host, "cdn.example.org");
+        assert_eq!(explicit_443.port, 443);
+        assert_eq!(explicit_443.path_and_query, "/v2/setup.exe?arch=x64");
+        assert_eq!(
+            parse_https_parts("https://cdn.example.org:8443/v2/setup.exe")
+                .unwrap_err()
+                .kind,
+            UpdaterErrorKind::InvalidUrl
+        );
 
         let query_only = parse_https_parts("https://cdn.example.org?v=2")?;
         assert_eq!(query_only.path_and_query, "/?v=2");
@@ -273,14 +294,31 @@ mod windows_tests {
             "https://cdn.example.org/files/setup.exe"
         );
         assert_eq!(
-            resolve_redirect_url(base, "HTTPS://CDN.Example.Org:8443/files/setup.exe")?,
-            "https://CDN.Example.Org:8443/files/setup.exe"
+            resolve_redirect_url(base, "HTTPS://CDN.Example.Org:443/files/setup.exe")?,
+            "https://CDN.Example.Org:443/files/setup.exe"
+        );
+        // RFC 3986 fragment stripping strictly precedes `?` query splitting.
+        assert_eq!(
+            resolve_redirect_url(base, "#frag?query")?,
+            "https://releases.example.com/v1/dir/manifest.json?channel=stable"
+        );
+        assert_eq!(
+            resolve_redirect_url(base, "next.json#frag?query")?,
+            "https://releases.example.com/v1/dir/next.json"
+        );
+        assert_eq!(
+            resolve_redirect_url(base, "next.json?ok=1#frag?ignored=2")?,
+            "https://releases.example.com/v1/dir/next.json?ok=1"
         );
 
-        // Unsafe redirects MUST be blocked with RedirectBlocked.
+        // Unsafe redirects (including non-ASCII UTF-8 locations & non-443 ports) MUST be blocked
+        // cleanly with RedirectBlocked and NEVER panic.
         let blocked_targets = [
             "",
             "   ",
+            "foo:bar\u{00e9}",
+            "a:\u{4e2d}\u{6587}\u{5b57}",
+            "https://cdn.example.org:8443/files/setup.exe",
             "http://releases.example.com/setup.exe",
             "HTTP://releases.example.com/setup.exe",
             "file:///C:/Windows/System32/cmd.exe",
@@ -288,6 +326,7 @@ mod windows_tests {
             "javascript:alert(1)",
             "https://localhost/setup.exe",
             "https://sub.localhost/setup.exe",
+            "https://localhost.localdomain/setup.exe",
             "https://127.0.0.1/setup.exe",
             "https://10.0.0.1/setup.exe",
             "https://172.16.0.1/setup.exe",
@@ -363,5 +402,18 @@ mod windows_tests {
         assert_eq!(err.kind, UpdaterErrorKind::IoError);
 
         Ok(())
+    }
+
+    #[test]
+    fn transfer_deadline_helper_enforces_expiry_deterministically() {
+        let now = Instant::now();
+        let future = now + Duration::from_secs(10);
+        assert!(check_transfer_deadline(future, now).is_ok());
+
+        let exact = check_transfer_deadline(now, now).unwrap_err();
+        assert_eq!(exact.kind, UpdaterErrorKind::NetworkError);
+
+        let expired = check_transfer_deadline(now, future).unwrap_err();
+        assert_eq!(expired.kind, UpdaterErrorKind::NetworkError);
     }
 }

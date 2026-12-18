@@ -5,7 +5,7 @@ use crate::paths::{DataPaths, Mode};
 use hajimi_core::{
     updater::{
         self, decode_public_key_b64, parse_sha256_hex, verify_staged_installer_file,
-        UpdateCheckResult, UpdateManifest, UpdateMode, VerifiedInstaller,
+        UpdateCheckResult, UpdateManifest, UpdateMode, VerifiedInstaller, VerifiedUpdateManifest,
         DEFAULT_RELEASE_PUBLIC_KEY_B64, DEFAULT_UPDATE_MANIFEST_URL,
     },
     validate_secret_ref, LocalizedMessage, Zeroizing,
@@ -41,20 +41,75 @@ pub struct UpdaterInfo {
     pub staged_installer: Option<StagedInstallerSummary>,
 }
 
-/// Host-owned record of the most recently verified installer staged during this session.
-/// `launch_verified_installer` ONLY executes a host-verified path from this state after
-/// re-verifying its on-disk SHA-256 digest — never an arbitrary caller-supplied path.
 #[derive(Default)]
-pub struct UpdaterState(Mutex<Option<VerifiedInstaller>>);
+struct UpdaterStateInner {
+    verified_manifest: Option<VerifiedUpdateManifest>,
+    staged_installer: Option<VerifiedInstaller>,
+}
+
+/// Host-owned record of the most recently verified update manifest and staged installer during
+/// this session. `download_verified_installer` ONLY downloads from a host-cached
+/// [`VerifiedUpdateManifest`] sealed by `check_for_updates`, and `launch_verified_installer` ONLY
+/// executes a host-verified path after re-verifying its on-disk SHA-256 digest.
+#[derive(Default)]
+pub struct UpdaterState(Mutex<UpdaterStateInner>);
 
 impl UpdaterState {
     fn summary(&self) -> Option<StagedInstallerSummary> {
         let guard = self.0.lock().ok()?;
-        guard.as_ref().map(|v| StagedInstallerSummary {
-            version: v.version.clone(),
-            sha256: v.sha256.clone(),
-            size_bytes: v.size_bytes,
-        })
+        guard
+            .staged_installer
+            .as_ref()
+            .map(|v| StagedInstallerSummary {
+                version: v.version.clone(),
+                sha256: v.sha256.clone(),
+                size_bytes: v.size_bytes,
+            })
+    }
+
+    fn record_check_result(&self, result: &UpdateCheckResult) -> Result<(), LocalizedMessage> {
+        let mut guard = self
+            .0
+            .lock()
+            .map_err(|_| LocalizedMessage::new("updater.io_error"))?;
+        if result.update_available {
+            if let Some(verified) = result.verified.clone() {
+                let expected_sha = parse_sha256_hex(&verified.manifest().installer_sha256).ok();
+                let staged_matches = guard.staged_installer.as_ref().is_some_and(|staged| {
+                    staged.version == verified.manifest().version
+                        && expected_sha.is_some()
+                        && parse_sha256_hex(&staged.sha256).ok() == expected_sha
+                });
+                if !staged_matches {
+                    guard.staged_installer = None;
+                }
+                guard.verified_manifest = Some(verified);
+                return Ok(());
+            }
+        }
+        guard.verified_manifest = None;
+        guard.staged_installer = None;
+        Ok(())
+    }
+
+    fn matching_verified_manifest(
+        &self,
+        requested: &UpdateManifest,
+    ) -> Result<VerifiedUpdateManifest, LocalizedMessage> {
+        let req_sha = parse_sha256_hex(&requested.installer_sha256).map_err(|e| e.message)?;
+        let guard = self
+            .0
+            .lock()
+            .map_err(|_| LocalizedMessage::new("updater.io_error"))?;
+        let Some(cached) = guard.verified_manifest.as_ref() else {
+            return Err(LocalizedMessage::new("updater.signature_invalid"));
+        };
+        let cached_sha =
+            parse_sha256_hex(&cached.manifest().installer_sha256).map_err(|e| e.message)?;
+        if cached.manifest().version != requested.version || cached_sha != req_sha {
+            return Err(LocalizedMessage::new("updater.signature_invalid"));
+        }
+        Ok(cached.clone())
     }
 
     fn set_staged(&self, verified: VerifiedInstaller) -> Result<(), LocalizedMessage> {
@@ -62,7 +117,7 @@ impl UpdaterState {
             .0
             .lock()
             .map_err(|_| LocalizedMessage::new("updater.io_error"))?;
-        *guard = Some(verified);
+        guard.staged_installer = Some(verified);
         Ok(())
     }
 
@@ -72,7 +127,7 @@ impl UpdaterState {
             .0
             .lock()
             .map_err(|_| LocalizedMessage::new("updater.io_error"))?;
-        let Some(staged) = guard.as_ref() else {
+        let Some(staged) = guard.staged_installer.as_ref() else {
             return Err(LocalizedMessage::new("updater.no_staged_installer"));
         };
         let staged_bytes = parse_sha256_hex(&staged.sha256).map_err(|e| e.message)?;
@@ -80,6 +135,7 @@ impl UpdaterState {
             return Err(LocalizedMessage::new("updater.checksum_mismatch"));
         }
         guard
+            .staged_installer
             .take()
             .ok_or_else(|| LocalizedMessage::new("updater.no_staged_installer"))
     }
@@ -198,6 +254,7 @@ pub fn get_updater_info(
 #[tauri::command]
 pub async fn check_for_updates(
     paths: State<'_, DataPaths>,
+    state: State<'_, UpdaterState>,
     manifest_url: Option<String>,
 ) -> Result<UpdateCheckResult, LocalizedMessage> {
     let mode = update_mode_for(&paths.mode);
@@ -205,18 +262,21 @@ pub async fn check_for_updates(
         .map(|s| s.trim().to_owned())
         .filter(|s| !s.is_empty())
         .unwrap_or_else(|| DEFAULT_UPDATE_MANIFEST_URL.to_owned());
-    tauri::async_runtime::spawn_blocking(move || {
+    let result = tauri::async_runtime::spawn_blocking(move || {
         let key = decode_public_key_b64(DEFAULT_RELEASE_PUBLIC_KEY_B64).map_err(|e| e.message)?;
         let client = WindowsHttpsClient::new();
         updater::check_for_updates(&client, &url, env!("CARGO_PKG_VERSION"), mode, &key)
             .map_err(|e| e.message)
     })
     .await
-    .map_err(|_| LocalizedMessage::new("updater.network_error"))?
+    .map_err(|_| LocalizedMessage::new("updater.network_error"))??;
+    state.record_check_result(&result)?;
+    Ok(result)
 }
 
-/// Downloads and SHA-256 verifies the installer into the isolated `updates` staging directory.
-/// Refuses immediately in Portable mode.
+/// Downloads and SHA-256 verifies the installer into the isolated `updates` staging directory
+/// solely from the host-cached [`VerifiedUpdateManifest`] sealed by `check_for_updates`.
+/// Refuses immediately in Portable mode or if no matching verified manifest is cached.
 #[tauri::command]
 pub async fn download_verified_installer(
     paths: State<'_, DataPaths>,
@@ -227,10 +287,11 @@ pub async fn download_verified_installer(
     if mode == UpdateMode::Portable {
         return Err(LocalizedMessage::new("updater.portable_download_forbidden"));
     }
+    let verified_manifest = state.matching_verified_manifest(&manifest)?;
     let staging = staging_dir_for(&paths);
     let verified = tauri::async_runtime::spawn_blocking(move || {
         let client = WindowsHttpsClient::new();
-        updater::download_verified_installer(&client, &manifest, mode, &staging)
+        updater::download_verified_installer(&client, &verified_manifest, mode, &staging)
             .map_err(|e| e.message)
     })
     .await
@@ -320,12 +381,13 @@ mod tests {
     }
 
     struct StubHttps {
+        envelope: Vec<u8>,
         payload: Vec<u8>,
     }
 
     impl HttpsClient for StubHttps {
         fn get_bytes_bounded(&self, _url: &str, _max_bytes: u64) -> Result<Vec<u8>, UpdaterError> {
-            Err(UpdaterError::network_error())
+            Ok(self.envelope.clone())
         }
 
         fn download_to_file_bounded(
@@ -337,6 +399,31 @@ mod tests {
             fs::write(destination, &self.payload).map_err(|_| UpdaterError::io_error())?;
             Ok(self.payload.len() as u64)
         }
+    }
+
+    fn verify_sample_manifest(
+        manifest: &UpdateManifest,
+        payload: &[u8],
+        mode: UpdateMode,
+    ) -> Result<(StubHttps, UpdateCheckResult, VerifiedUpdateManifest), Box<dyn std::error::Error>>
+    {
+        let (envelope, verifying_key) = updater::sign_manifest_envelope(manifest, &[0x5Au8; 32])?;
+        let client = StubHttps {
+            envelope,
+            payload: payload.to_vec(),
+        };
+        let check = updater::check_for_updates(
+            &client,
+            DEFAULT_UPDATE_MANIFEST_URL,
+            "0.1.0",
+            mode,
+            &verifying_key,
+        )?;
+        let verified = check
+            .verified
+            .clone()
+            .ok_or("expected sealed VerifiedUpdateManifest")?;
+        Ok((client, check, verified))
     }
 
     fn sha256_of_hello_installer() -> (&'static [u8], &'static str) {
@@ -379,13 +466,15 @@ mod tests {
     fn portable_mode_refuses_download_and_launch() -> Result<(), Box<dyn std::error::Error>> {
         let dir = TempDir::new("portable")?;
         let (payload, digest) = sha256_of_hello_installer();
-        let client = StubHttps {
-            payload: payload.to_vec(),
-        };
         let manifest = sample_manifest(digest);
-        let Err(err) =
-            updater::download_verified_installer(&client, &manifest, UpdateMode::Portable, &dir.0)
-        else {
+        let (client, _check, verified_manifest) =
+            verify_sample_manifest(&manifest, payload, UpdateMode::Portable)?;
+        let Err(err) = updater::download_verified_installer(
+            &client,
+            &verified_manifest,
+            UpdateMode::Portable,
+            &dir.0,
+        ) else {
             return Err("portable download must fail closed".into());
         };
         assert_eq!(err.message.key, "updater.portable_download_forbidden");
@@ -406,18 +495,42 @@ mod tests {
         let dir = TempDir::new("installed")?;
         let staging = dir.0.join(UPDATES_STAGING_DIR);
         let (payload, digest) = sha256_of_hello_installer();
-        let client = StubHttps {
-            payload: payload.to_vec(),
-        };
         let manifest = sample_manifest(digest);
+        let (client, check, verified_manifest) =
+            verify_sample_manifest(&manifest, payload, UpdateMode::Installed)?;
+
+        // UpdaterState refuses download requests when no verified manifest is cached or mismatched.
+        let state = UpdaterState::default();
+        assert_eq!(
+            state
+                .matching_verified_manifest(&manifest)
+                .err()
+                .map(|e| e.key),
+            Some("updater.signature_invalid".to_owned())
+        );
+        state
+            .record_check_result(&check)
+            .map_err(|e| std::io::Error::other(e.key))?;
+        let mut forged = manifest.clone();
+        forged.version = "9.9.9".to_owned();
+        assert_eq!(
+            state
+                .matching_verified_manifest(&forged)
+                .err()
+                .map(|e| e.key),
+            Some("updater.signature_invalid".to_owned())
+        );
+        let cached = state
+            .matching_verified_manifest(&manifest)
+            .map_err(|e| std::io::Error::other(e.key))?;
+        assert_eq!(cached, verified_manifest);
 
         let verified = updater::download_verified_installer(
             &client,
-            &manifest,
+            &cached,
             UpdateMode::Installed,
             &staging,
         )?;
-        let state = UpdaterState::default();
         state
             .set_staged(verified.clone())
             .map_err(|e| std::io::Error::other(e.key))?;

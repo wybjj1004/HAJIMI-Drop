@@ -369,6 +369,16 @@ impl M2Services for TestM2Services {
         Ok(())
     }
 
+    fn render_shortcut_bytes(
+        &self,
+        target: &Path,
+        arguments: &str,
+        description: &str,
+        _working_dir: Option<&Path>,
+    ) -> Result<Vec<u8>, LocalizedMessage> {
+        Ok(format!("LNK->{}|{}|{}", target.display(), arguments, description).into_bytes())
+    }
+
     fn write_clipboard_text(&self, text: &str) -> Result<(), LocalizedMessage> {
         self.clipboard_texts.lock().unwrap().push(text.to_owned());
         Ok(())

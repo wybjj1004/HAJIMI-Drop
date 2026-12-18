@@ -24,6 +24,8 @@ pub mod windows_image;
 pub mod windows_sendto;
 
 pub use hajimi_core::updater::{HttpsClient, UpdaterError, UpdaterErrorKind};
+#[cfg(windows)]
+pub use windows::WindowsM2Services;
 
 /// Stable operation codes for localized diagnostics and fault injection.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
@@ -195,6 +197,15 @@ pub struct ShortcutRequest<'a> {
 /// Creates local filesystem shortcuts while defending against reparse points and unapproved overwrites.
 pub trait ShortcutProvider: Send + Sync {
     fn create_shortcut(&self, request: &ShortcutRequest<'_>) -> Result<(), PlatformError>;
+
+    /// Serializes a local Windows `.lnk` payload in memory without touching the filesystem.
+    fn render_shortcut_bytes(
+        &self,
+        target: &Path,
+        arguments: &str,
+        description: &str,
+        working_dir: Option<&Path>,
+    ) -> Result<Vec<u8>, PlatformError>;
 }
 
 /// Payload written to the OS clipboard.

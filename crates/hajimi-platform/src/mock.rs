@@ -243,6 +243,36 @@ impl ShortcutProvider for MockPlatform {
             });
         Ok(())
     }
+
+    fn render_shortcut_bytes(
+        &self,
+        target: &Path,
+        arguments: &str,
+        description: &str,
+        working_dir: Option<&Path>,
+    ) -> Result<Vec<u8>, PlatformError> {
+        let valid = valid_mock_path(target)
+            && !arguments.contains('\0')
+            && !description.contains('\0')
+            && !working_dir.is_some_and(|dir| !valid_mock_path(dir));
+        self.check(PlatformOperation::ShortcutCreate, valid)?;
+        let mut bytes = vec![
+            0x4C, 0x00, 0x00, 0x00, // HeaderSize = 76
+            0x01, 0x14, 0x02, 0x00, 0x00, 0x00, 0x00, 0x00, 0xC0, 0x00, 0x00, 0x00, 0x00, 0x00,
+            0x00, 0x46, // CLSID_ShellLink
+        ];
+        bytes.extend_from_slice(b"MOCK-LNK|");
+        bytes.extend_from_slice(target.to_string_lossy().as_bytes());
+        bytes.push(b'|');
+        bytes.extend_from_slice(arguments.as_bytes());
+        bytes.push(b'|');
+        bytes.extend_from_slice(description.as_bytes());
+        if let Some(dir) = working_dir {
+            bytes.push(b'|');
+            bytes.extend_from_slice(dir.to_string_lossy().as_bytes());
+        }
+        Ok(bytes)
+    }
 }
 
 impl ClipboardProvider for MockPlatform {
@@ -350,6 +380,17 @@ impl hajimi_core::M2Services for MockPlatform {
             },
         )
         .map_err(crate::platform_error_to_localized)
+    }
+
+    fn render_shortcut_bytes(
+        &self,
+        target: &Path,
+        arguments: &str,
+        description: &str,
+        working_dir: Option<&Path>,
+    ) -> Result<Vec<u8>, hajimi_core::LocalizedMessage> {
+        ShortcutProvider::render_shortcut_bytes(self, target, arguments, description, working_dir)
+            .map_err(crate::platform_error_to_localized)
     }
 
     fn write_clipboard_text(&self, text: &str) -> Result<(), hajimi_core::LocalizedMessage> {

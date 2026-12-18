@@ -301,62 +301,74 @@ impl Drop for Credential {
         }
     }
 }
+fn cred_get_secret(id: &str) -> Result<Option<Vec<u8>>, PlatformError> {
+    let op = Op::SecretRead;
+    let id = ZeroizeWide(secret_id(id, op)?);
+    let mut ptr = std::ptr::null_mut();
+    // SAFETY: terminated UTF-16 id and writable output pointer remain alive for the call.
+    let result = unsafe { CredReadW(PCWSTR(id.0.as_ptr()), CRED_TYPE_GENERIC, 0, &mut ptr) };
+    match result {
+        Err(e) if e.code() == HRESULT::from_win32(ERROR_NOT_FOUND.0) => Ok(None),
+        Err(e) => Err(win_error(op, e)),
+        Ok(()) => {
+            if ptr.is_null() {
+                return Err(error(op, Kind::Io));
+            }
+            let allocation = Credential(ptr);
+            // SAFETY: successful CredReadW returns a non-null initialized CREDENTIALW owned by allocation.
+            let credential = unsafe { &*allocation.0 };
+            let len = credential.CredentialBlobSize as usize;
+            let value = if len == 0 {
+                Vec::new()
+            } else if credential.CredentialBlob.is_null() {
+                return Err(error(op, Kind::Io));
+            } else {
+                // SAFETY: CredReadW's blob is non-null and readable for exactly CredentialBlobSize bytes until CredFree.
+                unsafe { std::slice::from_raw_parts(credential.CredentialBlob, len) }.to_vec()
+            };
+            Ok(Some(value))
+        }
+    }
+}
+
+fn cred_set_secret(id: &str, secret: &[u8]) -> Result<(), PlatformError> {
+    let op = Op::SecretWrite;
+    let mut id = ZeroizeWide(secret_id(id, op)?);
+    if secret.len() > CRED_MAX_CREDENTIAL_BLOB_SIZE as usize {
+        return Err(error(op, Kind::InvalidInput));
+    }
+    let credential = CREDENTIALW {
+        Type: CRED_TYPE_GENERIC,
+        TargetName: PWSTR(id.0.as_mut_ptr()),
+        CredentialBlobSize: secret.len() as u32,
+        CredentialBlob: secret.as_ptr().cast_mut(),
+        Persist: CRED_PERSIST_LOCAL_MACHINE,
+        ..Default::default()
+    };
+    // SAFETY: CredWriteW only reads the initialized structure, terminated name and borrowed binary blob during this call.
+    unsafe { CredWriteW(&credential, 0) }.map_err(|e| win_error(op, e))
+}
+
+fn cred_delete_secret(id: &str) -> Result<(), PlatformError> {
+    let op = Op::SecretDelete;
+    let id = ZeroizeWide(secret_id(id, op)?);
+    // SAFETY: terminated UTF-16 name is live; no credential contents are requested or logged.
+    match unsafe { CredDeleteW(PCWSTR(id.0.as_ptr()), CRED_TYPE_GENERIC, 0) } {
+        Ok(()) => Ok(()),
+        Err(e) if e.code() == HRESULT::from_win32(ERROR_NOT_FOUND.0) => Ok(()),
+        Err(e) => Err(win_error(op, e)),
+    }
+}
+
 impl SecretStore for WindowsPlatform {
     fn get_secret(&self, id: &str) -> Result<Option<Vec<u8>>, PlatformError> {
-        let op = Op::SecretRead;
-        let id = ZeroizeWide(secret_id(id, op)?);
-        let mut ptr = std::ptr::null_mut();
-        // SAFETY: terminated UTF-16 id and writable output pointer remain alive for the call.
-        let result = unsafe { CredReadW(PCWSTR(id.0.as_ptr()), CRED_TYPE_GENERIC, 0, &mut ptr) };
-        match result {
-            Err(e) if e.code() == HRESULT::from_win32(ERROR_NOT_FOUND.0) => Ok(None),
-            Err(e) => Err(win_error(op, e)),
-            Ok(()) => {
-                if ptr.is_null() {
-                    return Err(error(op, Kind::Io));
-                }
-                let allocation = Credential(ptr);
-                // SAFETY: successful CredReadW returns a non-null initialized CREDENTIALW owned by allocation.
-                let credential = unsafe { &*allocation.0 };
-                let len = credential.CredentialBlobSize as usize;
-                let value = if len == 0 {
-                    Vec::new()
-                } else if credential.CredentialBlob.is_null() {
-                    return Err(error(op, Kind::Io));
-                } else {
-                    // SAFETY: CredReadW's blob is non-null and readable for exactly CredentialBlobSize bytes until CredFree.
-                    unsafe { std::slice::from_raw_parts(credential.CredentialBlob, len) }.to_vec()
-                };
-                Ok(Some(value))
-            }
-        }
+        cred_get_secret(id)
     }
     fn set_secret(&mut self, id: &str, secret: &[u8]) -> Result<(), PlatformError> {
-        let op = Op::SecretWrite;
-        let mut id = ZeroizeWide(secret_id(id, op)?);
-        if secret.len() > CRED_MAX_CREDENTIAL_BLOB_SIZE as usize {
-            return Err(error(op, Kind::InvalidInput));
-        }
-        let credential = CREDENTIALW {
-            Type: CRED_TYPE_GENERIC,
-            TargetName: PWSTR(id.0.as_mut_ptr()),
-            CredentialBlobSize: secret.len() as u32,
-            CredentialBlob: secret.as_ptr().cast_mut(),
-            Persist: CRED_PERSIST_LOCAL_MACHINE,
-            ..Default::default()
-        };
-        // SAFETY: CredWriteW only reads the initialized structure, terminated name and borrowed binary blob during this call.
-        unsafe { CredWriteW(&credential, 0) }.map_err(|e| win_error(op, e))
+        cred_set_secret(id, secret)
     }
     fn delete_secret(&mut self, id: &str) -> Result<(), PlatformError> {
-        let op = Op::SecretDelete;
-        let id = ZeroizeWide(secret_id(id, op)?);
-        // SAFETY: terminated UTF-16 name is live; no credential contents are requested or logged.
-        match unsafe { CredDeleteW(PCWSTR(id.0.as_ptr()), CRED_TYPE_GENERIC, 0) } {
-            Ok(()) => Ok(()),
-            Err(e) if e.code() == HRESULT::from_win32(ERROR_NOT_FOUND.0) => Ok(()),
-            Err(e) => Err(win_error(op, e)),
-        }
+        cred_delete_secret(id)
     }
 }
 
@@ -819,6 +831,16 @@ impl ShortcutProvider for WindowsPlatform {
     fn create_shortcut(&self, request: &ShortcutRequest<'_>) -> Result<(), PlatformError> {
         WindowsActions.create_shortcut(request)
     }
+
+    fn render_shortcut_bytes(
+        &self,
+        target: &Path,
+        arguments: &str,
+        description: &str,
+        working_dir: Option<&Path>,
+    ) -> Result<Vec<u8>, PlatformError> {
+        WindowsActions.render_shortcut_bytes(target, arguments, description, working_dir)
+    }
 }
 
 impl ClipboardProvider for WindowsPlatform {
@@ -885,6 +907,180 @@ impl hajimi_core::M2Services for WindowsPlatform {
             },
         )
         .map_err(crate::platform_error_to_localized)
+    }
+
+    fn render_shortcut_bytes(
+        &self,
+        target: &Path,
+        arguments: &str,
+        description: &str,
+        working_dir: Option<&Path>,
+    ) -> Result<Vec<u8>, hajimi_core::LocalizedMessage> {
+        ShortcutProvider::render_shortcut_bytes(self, target, arguments, description, working_dir)
+            .map_err(crate::platform_error_to_localized)
+    }
+
+    fn write_clipboard_text(&self, text: &str) -> Result<(), hajimi_core::LocalizedMessage> {
+        ClipboardProvider::write_clipboard(self, &ClipboardContent::Text(text.to_owned()))
+            .map_err(crate::platform_error_to_localized)
+    }
+
+    fn write_clipboard_files(
+        &self,
+        paths: &[std::path::PathBuf],
+    ) -> Result<(), hajimi_core::LocalizedMessage> {
+        ClipboardProvider::write_clipboard(self, &ClipboardContent::Files(paths.to_vec()))
+            .map_err(crate::platform_error_to_localized)
+    }
+
+    fn change_properties(
+        &self,
+        path: &Path,
+        read_only: Option<bool>,
+        hidden: Option<bool>,
+        modified_unix_seconds: Option<i64>,
+    ) -> Result<(), hajimi_core::LocalizedMessage> {
+        FilePropertiesProvider::change_properties(
+            self,
+            path,
+            &FilePropertiesUpdate {
+                read_only,
+                hidden,
+                modified_unix_seconds,
+            },
+        )
+        .map_err(crate::platform_error_to_localized)
+    }
+
+    fn print_file(&self, path: &Path) -> Result<(), hajimi_core::LocalizedMessage> {
+        PrintProvider::print_file(self, path).map_err(crate::platform_error_to_localized)
+    }
+
+    fn open_with(
+        &self,
+        executable: &Path,
+        arguments: &[String],
+        target: &Path,
+    ) -> Result<(), hajimi_core::LocalizedMessage> {
+        OpenWithProvider::open_with(self, executable, arguments, target)
+            .map_err(crate::platform_error_to_localized)
+    }
+}
+
+/// Lightweight stateless Windows M2 services provider (Windows Credential Manager + 5 native OS
+/// actions) that never requires `current_exe()` or the 260-character Run-key command limit.
+#[derive(Debug, Default, Clone, Copy)]
+pub struct WindowsM2Services;
+
+impl WindowsM2Services {
+    pub fn new() -> Self {
+        Self
+    }
+}
+
+impl SecretStore for WindowsM2Services {
+    fn get_secret(&self, id: &str) -> Result<Option<Vec<u8>>, PlatformError> {
+        cred_get_secret(id)
+    }
+    fn set_secret(&mut self, id: &str, secret: &[u8]) -> Result<(), PlatformError> {
+        cred_set_secret(id, secret)
+    }
+    fn delete_secret(&mut self, id: &str) -> Result<(), PlatformError> {
+        cred_delete_secret(id)
+    }
+}
+
+impl ShortcutProvider for WindowsM2Services {
+    fn create_shortcut(&self, request: &ShortcutRequest<'_>) -> Result<(), PlatformError> {
+        WindowsActions.create_shortcut(request)
+    }
+
+    fn render_shortcut_bytes(
+        &self,
+        target: &Path,
+        arguments: &str,
+        description: &str,
+        working_dir: Option<&Path>,
+    ) -> Result<Vec<u8>, PlatformError> {
+        WindowsActions.render_shortcut_bytes(target, arguments, description, working_dir)
+    }
+}
+
+impl ClipboardProvider for WindowsM2Services {
+    fn write_clipboard(&self, content: &ClipboardContent) -> Result<(), PlatformError> {
+        WindowsActions.write_clipboard(content)
+    }
+}
+
+impl FilePropertiesProvider for WindowsM2Services {
+    fn change_properties(
+        &self,
+        path: &Path,
+        update: &FilePropertiesUpdate,
+    ) -> Result<(), PlatformError> {
+        WindowsActions.change_properties(path, update)
+    }
+}
+
+impl PrintProvider for WindowsM2Services {
+    fn print_file(&self, path: &Path) -> Result<(), PlatformError> {
+        WindowsActions.print_file(path)
+    }
+}
+
+impl OpenWithProvider for WindowsM2Services {
+    fn open_with(
+        &self,
+        executable: &Path,
+        arguments: &[String],
+        target: &Path,
+    ) -> Result<(), PlatformError> {
+        WindowsActions.open_with(executable, arguments, target)
+    }
+}
+
+impl hajimi_core::M2Services for WindowsM2Services {
+    fn get_secret(
+        &self,
+        secret_ref: &str,
+    ) -> Result<Option<hajimi_core::Zeroizing<Vec<u8>>>, hajimi_core::LocalizedMessage> {
+        SecretStore::get_secret(self, secret_ref)
+            .map(|opt| opt.map(hajimi_core::Zeroizing::new))
+            .map_err(crate::platform_error_to_localized)
+    }
+
+    fn create_shortcut(
+        &self,
+        target: &Path,
+        link_path: &Path,
+        arguments: &str,
+        description: &str,
+        working_dir: Option<&Path>,
+        overwrite: bool,
+    ) -> Result<(), hajimi_core::LocalizedMessage> {
+        ShortcutProvider::create_shortcut(
+            self,
+            &ShortcutRequest {
+                target,
+                link_path,
+                arguments,
+                description,
+                working_dir,
+                overwrite,
+            },
+        )
+        .map_err(crate::platform_error_to_localized)
+    }
+
+    fn render_shortcut_bytes(
+        &self,
+        target: &Path,
+        arguments: &str,
+        description: &str,
+        working_dir: Option<&Path>,
+    ) -> Result<Vec<u8>, hajimi_core::LocalizedMessage> {
+        ShortcutProvider::render_shortcut_bytes(self, target, arguments, description, working_dir)
+            .map_err(crate::platform_error_to_localized)
     }
 
     fn write_clipboard_text(&self, text: &str) -> Result<(), hajimi_core::LocalizedMessage> {

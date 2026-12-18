@@ -34,6 +34,14 @@ pub trait M2Services: Send + Sync {
         overwrite: bool,
     ) -> Result<(), LocalizedMessage>;
 
+    fn render_shortcut_bytes(
+        &self,
+        target: &Path,
+        arguments: &str,
+        description: &str,
+        working_dir: Option<&Path>,
+    ) -> Result<Vec<u8>, LocalizedMessage>;
+
     fn write_clipboard_text(&self, text: &str) -> Result<(), LocalizedMessage>;
 
     fn write_clipboard_files(&self, paths: &[PathBuf]) -> Result<(), LocalizedMessage>;

@@ -6,7 +6,7 @@
 
 use crate::LocalizedMessage;
 use base64::{engine::general_purpose::STANDARD as BASE64_STANDARD, Engine as _};
-use ed25519_dalek::{Signature, VerifyingKey};
+use ed25519_dalek::{Signature, Signer, SigningKey, VerifyingKey};
 use serde::{Deserialize, Serialize};
 use serde_json::json;
 use sha2::{Digest, Sha256};
@@ -85,6 +85,26 @@ pub struct SignedUpdateEnvelope {
     pub signature_base64: String,
 }
 
+/// Cryptographically verified update manifest sealed by [`check_for_updates`].
+///
+/// Deliberately non-`Deserialize` with private fields so no caller outside this module can forge
+/// a verified manifest or bypass Ed25519 signature and anti-downgrade verification.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct VerifiedUpdateManifest {
+    manifest: UpdateManifest,
+    verified_for_current_version: String,
+}
+
+impl VerifiedUpdateManifest {
+    pub fn manifest(&self) -> &UpdateManifest {
+        &self.manifest
+    }
+
+    pub fn verified_for_current_version(&self) -> &str {
+        &self.verified_for_current_version
+    }
+}
+
 /// Result of a manual, cryptographically verified update check.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct UpdateCheckResult {
@@ -93,6 +113,22 @@ pub struct UpdateCheckResult {
     pub update_available: bool,
     pub manifest: Option<UpdateManifest>,
     pub signature_verified: bool,
+    #[serde(skip)]
+    pub verified: Option<VerifiedUpdateManifest>,
+}
+
+/// RAII read-only lock holding a verified staged installer file open without write/delete sharing
+/// so no local process can swap or tamper with the installer between verification and launch.
+#[derive(Debug)]
+pub struct VerifiedStagedLock {
+    _file: fs::File,
+    path: PathBuf,
+}
+
+impl VerifiedStagedLock {
+    pub fn path(&self) -> &Path {
+        &self.path
+    }
 }
 
 /// Verified installer artifact staged inside an isolated temporary directory.
@@ -473,8 +509,9 @@ fn parse_verifying_key(bytes: &[u8; 32]) -> Result<VerifyingKey, UpdaterError> {
 /// - Any non-`https://` scheme (`http://`, `file://`, `ftp://`, `javascript:`, etc.)
 /// - Control characters, whitespace, backslashes, and authority userinfo (`@`)
 /// - IPv6 brackets, raw IPv4/IPv6 literals (including octal/hex/integer IP forms),
-///   `localhost`, `*.localhost`, `*.local`, `*.internal`, `*.arpa`, and single-label hosts
-/// - Invalid or zero ports
+///   `localhost`, `*.localhost`, `*.local`, `*.localdomain`, `*.home`, `*.lan`, `*.corp`,
+///   `*.localnet`, `*.internal`, `*.arpa`, and single-label hosts
+/// - Any port other than `443`
 pub fn parse_https_url(url: &str) -> Result<HttpsUrlParts, UpdaterError> {
     if url.is_empty() || url.len() > MAX_URL_LEN {
         return Err(UpdaterError::invalid_url());
@@ -506,7 +543,7 @@ pub fn parse_https_url(url: &str) -> Result<HttpsUrlParts, UpdaterError> {
                 return Err(UpdaterError::invalid_url());
             }
             let parsed = p.parse::<u16>().map_err(|_| UpdaterError::invalid_url())?;
-            if parsed == 0 {
+            if parsed != 443 {
                 return Err(UpdaterError::invalid_url());
             }
             (h, parsed)
@@ -557,6 +594,11 @@ fn is_valid_public_dns_host(host: &str) -> bool {
     if lower == "localhost"
         || lower.ends_with(".localhost")
         || lower.ends_with(".local")
+        || lower.ends_with(".localdomain")
+        || lower.ends_with(".home")
+        || lower.ends_with(".lan")
+        || lower.ends_with(".corp")
+        || lower.ends_with(".localnet")
         || lower.ends_with(".internal")
         || lower.ends_with(".arpa")
     {
@@ -639,15 +681,25 @@ struct SchemaVersionProbe {
     schema_version: u32,
 }
 
+fn is_bidi_control(ch: char) -> bool {
+    matches!(
+        ch,
+        '\u{061C}' | '\u{200E}'..='\u{200F}' | '\u{202A}'..='\u{202E}' | '\u{2066}'..='\u{2069}'
+    )
+}
+
 fn validate_manifest_fields(manifest: &UpdateManifest) -> Result<(), UpdaterError> {
     if manifest.schema_version != UPDATE_MANIFEST_SCHEMA_VERSION {
         return Err(UpdaterError::unsupported_schema(manifest.schema_version));
     }
     let _ = SemVer::parse(&manifest.version)?;
-    let published = manifest.published_at.trim();
+    let published = manifest.published_at.as_str();
     if published.is_empty()
         || published.len() > MAX_PUBLISHED_AT_LEN
-        || published.chars().any(|c| c.is_control())
+        || published != published.trim()
+        || published
+            .chars()
+            .any(|c| c.is_control() || is_bidi_control(c))
     {
         return Err(UpdaterError::invalid_manifest());
     }
@@ -657,6 +709,29 @@ fn validate_manifest_fields(manifest: &UpdateManifest) -> Result<(), UpdaterErro
     let _ = parse_sha256_hex(&manifest.installer_sha256)?;
     let _ = parse_sha256_hex(&manifest.portable_sha256)?;
     Ok(())
+}
+
+/// Signs `manifest` into a detached Ed25519 [`SignedUpdateEnvelope`] JSON payload using
+/// `signing_seed`, returning `(envelope_bytes, verifying_key_bytes)`.
+///
+/// This helper NEVER constructs [`VerifiedUpdateManifest`]; callers MUST still verify the
+/// signed envelope via [`check_for_updates`].
+pub fn sign_manifest_envelope(
+    manifest: &UpdateManifest,
+    signing_seed: &[u8; 32],
+) -> Result<(Vec<u8>, [u8; 32]), UpdaterError> {
+    let signing_key = SigningKey::from_bytes(signing_seed);
+    let verifying_key_bytes = signing_key.verifying_key().to_bytes();
+    let _ = parse_verifying_key(&verifying_key_bytes)?;
+    let manifest_json =
+        serde_json::to_string(manifest).map_err(|_| UpdaterError::invalid_manifest())?;
+    let signature = signing_key.sign(manifest_json.as_bytes());
+    let envelope = SignedUpdateEnvelope {
+        manifest_json,
+        signature_base64: BASE64_STANDARD.encode(signature.to_bytes()),
+    };
+    let bytes = serde_json::to_vec(&envelope).map_err(|_| UpdaterError::invalid_envelope())?;
+    Ok((bytes, verifying_key_bytes))
 }
 
 /// Verifies a detached Ed25519 [`SignedUpdateEnvelope`] strictly BEFORE parsing its
@@ -726,38 +801,52 @@ pub fn check_for_updates(
             update_available: false,
             manifest: None,
             signature_verified: true,
+            verified: None,
         }),
-        Ordering::Greater => Ok(UpdateCheckResult {
-            current_version: current_version.to_owned(),
-            mode,
-            update_available: true,
-            manifest: Some(manifest),
-            signature_verified: true,
-        }),
+        Ordering::Greater => {
+            let verified = VerifiedUpdateManifest {
+                manifest: manifest.clone(),
+                verified_for_current_version: current_version.to_owned(),
+            };
+            Ok(UpdateCheckResult {
+                current_version: current_version.to_owned(),
+                mode,
+                update_available: true,
+                manifest: Some(manifest),
+                signature_verified: true,
+                verified: Some(verified),
+            })
+        }
     }
 }
 
-/// Downloads and verifies the installer referenced by a previously verified [`UpdateManifest`]
-/// into an isolated `staging_dir`.
+/// Downloads and verifies the installer referenced by a cryptographically verified
+/// [`VerifiedUpdateManifest`] into an isolated `staging_dir`.
 ///
 /// - In [`UpdateMode::Portable`], immediately refuses without contacting the network or disk.
-/// - In [`UpdateMode::Installed`], downloads to a unique temporary file, enforces
-///   [`MAX_ARTIFACT_BYTES`], verifies the SHA-256 digest, and immediately deletes the temporary
-///   file on any download or checksum failure.
+/// - In [`UpdateMode::Installed`], downloads to a unique temporary file with CSPRNG entropy,
+///   enforces [`MAX_ARTIFACT_BYTES`], verifies the SHA-256 digest, publishes without replacing
+///   existing files, and immediately deletes the temporary file on any download or checksum failure.
 pub fn download_verified_installer(
     client: &dyn HttpsClient,
-    manifest: &UpdateManifest,
+    verified_manifest: &VerifiedUpdateManifest,
     mode: UpdateMode,
     staging_dir: &Path,
 ) -> Result<VerifiedInstaller, UpdaterError> {
-    download_verified_installer_with_limit(client, manifest, mode, staging_dir, MAX_ARTIFACT_BYTES)
+    download_verified_installer_with_limit(
+        client,
+        verified_manifest,
+        mode,
+        staging_dir,
+        MAX_ARTIFACT_BYTES,
+    )
 }
 
 /// Same as [`download_verified_installer`] with a caller-supplied artifact byte cap clamped to
 /// [`MAX_ARTIFACT_BYTES`].
 pub fn download_verified_installer_with_limit(
     client: &dyn HttpsClient,
-    manifest: &UpdateManifest,
+    verified_manifest: &VerifiedUpdateManifest,
     mode: UpdateMode,
     staging_dir: &Path,
     max_bytes: u64,
@@ -765,6 +854,7 @@ pub fn download_verified_installer_with_limit(
     if mode == UpdateMode::Portable {
         return Err(UpdaterError::portable_download_forbidden());
     }
+    let manifest = verified_manifest.manifest();
     let effective_limit = max_bytes.min(MAX_ARTIFACT_BYTES);
     validate_manifest_fields(manifest)?;
     let expected_digest = parse_sha256_hex(&manifest.installer_sha256)?;
@@ -772,7 +862,13 @@ pub fn download_verified_installer_with_limit(
 
     let pid = std::process::id();
     let seq = DOWNLOAD_SEQ.fetch_add(1, AtomicOrdering::Relaxed);
-    let base_name = format!("hajimi-update-{}-{pid}-{seq}", manifest.version);
+    let mut entropy = [0u8; 8];
+    getrandom::fill(&mut entropy).map_err(|_| UpdaterError::io_error())?;
+    let rand_u64 = u64::from_le_bytes(entropy);
+    let base_name = format!(
+        "hajimi-update-{}-{pid}-{seq}-{rand_u64:016x}",
+        manifest.version
+    );
     let temp_path = staging_dir.join(format!("{base_name}.exe.part"));
     let final_path = staging_dir.join(format!("{base_name}.exe"));
 
@@ -788,16 +884,19 @@ pub fn download_verified_installer_with_limit(
     }
 
     let (actual_digest, actual_bytes) = hash_regular_file_bounded(&temp_path, effective_limit)?;
+    if actual_bytes > effective_limit {
+        return Err(UpdaterError::download_too_large(effective_limit));
+    }
     if actual_bytes != reported_bytes || !ct_eq_32(&actual_digest, &expected_digest) {
         return Err(UpdaterError::checksum_mismatch());
     }
 
-    // Re-verify staging dir and absence of final_path right before publishing.
+    // Re-verify staging dir and publish atomically without clobbering any raced file.
     verify_existing_dir_non_reparse(staging_dir)?;
     if !is_absent(&final_path)? {
         return Err(UpdaterError::io_error());
     }
-    fs::rename(&temp_path, &final_path).map_err(|_| UpdaterError::io_error())?;
+    publish_file_noreplace(&temp_path, &final_path)?;
     temp_guard.disarm();
 
     Ok(VerifiedInstaller {
@@ -933,6 +1032,18 @@ pub fn verify_staged_installer_file(
     staged_path: &Path,
     expected_sha256_hex: &str,
 ) -> Result<(), UpdaterError> {
+    lock_and_verify_staged_installer_file(staging_dir, staged_path, expected_sha256_hex).map(|_| ())
+}
+
+/// Opens a staged installer with read-only sharing (denying concurrent write/delete on Windows),
+/// verifies its canonical final path matches the non-reparse `staging_dir` child and its SHA-256
+/// digest matches `expected_sha256_hex` via that exact open handle, and returns a RAII
+/// [`VerifiedStagedLock`] keeping the handle alive across launcher execution.
+pub fn lock_and_verify_staged_installer_file(
+    staging_dir: &Path,
+    staged_path: &Path,
+    expected_sha256_hex: &str,
+) -> Result<VerifiedStagedLock, UpdaterError> {
     if is_unsafe_staging_path(staging_dir) || is_unsafe_staging_path(staged_path) {
         return Err(UpdaterError::invalid_staging_dir());
     }
@@ -945,37 +1056,108 @@ pub fn verify_staged_installer_file(
     if staged_path.parent() != Some(staging_dir) {
         return Err(UpdaterError::invalid_staging_dir());
     }
-    let expected_digest = parse_sha256_hex(expected_sha256_hex)?;
-    let (actual_digest, _) = hash_regular_file_bounded(staged_path, MAX_ARTIFACT_BYTES)?;
-    if !ct_eq_32(&actual_digest, &expected_digest) {
-        return Err(UpdaterError::checksum_mismatch());
+    let Some(file_name) = staged_path.file_name().and_then(|n| n.to_str()) else {
+        return Err(UpdaterError::invalid_staging_dir());
+    };
+    if file_name.is_empty() || file_name.contains(['\\', '/']) {
+        return Err(UpdaterError::invalid_staging_dir());
     }
-    Ok(())
-}
 
-fn hash_regular_file_bounded(path: &Path, max_bytes: u64) -> Result<([u8; 32], u64), UpdaterError> {
-    let link_meta = fs::symlink_metadata(path).map_err(|_| UpdaterError::io_error())?;
+    let expected_digest = parse_sha256_hex(expected_sha256_hex)?;
+
+    #[cfg(windows)]
+    let (dir_handle, canonical_dir) = {
+        let dh = win32_fs::open_dir_no_follow(staging_dir)?;
+        let dir_final = win32_fs::final_path_by_handle(&dh)?;
+        let dir_dos = strip_local_verbatim_prefix(&dir_final)?;
+        for ancestor in Path::new(dir_dos).ancestors() {
+            if ancestor.parent().is_none() {
+                continue;
+            }
+            verify_existing_dir_non_reparse(ancestor)?;
+        }
+        (dh, dir_final)
+    };
+
+    let link_meta = fs::symlink_metadata(staged_path).map_err(|_| UpdaterError::io_error())?;
     if !link_meta.is_file() || is_reparse_or_symlink(&link_meta) {
         return Err(UpdaterError::io_error());
     }
-    if link_meta.len() > max_bytes {
-        return Err(UpdaterError::download_too_large(max_bytes));
+    if link_meta.len() > MAX_ARTIFACT_BYTES {
+        return Err(UpdaterError::download_too_large(MAX_ARTIFACT_BYTES));
     }
 
+    let mut file = open_regular_file_read_locked(staged_path, MAX_ARTIFACT_BYTES)?;
+
+    #[cfg(windows)]
+    {
+        let file_final = win32_fs::final_path_by_handle(&file)?;
+        let expected_final = format!("{}\\{file_name}", canonical_dir.trim_end_matches('\\'));
+        if file_final.to_lowercase() != expected_final.to_lowercase() {
+            return Err(UpdaterError::invalid_staging_dir());
+        }
+        // Confirm staging_dir itself has not been moved/swapped while opening `staged_path`.
+        let dir_final_after = win32_fs::final_path_by_handle(&dir_handle)?;
+        if dir_final_after.to_lowercase() != canonical_dir.to_lowercase() {
+            return Err(UpdaterError::invalid_staging_dir());
+        }
+        for ancestor in staging_dir.ancestors() {
+            if ancestor.parent().is_none() {
+                continue;
+            }
+            verify_existing_dir_non_reparse(ancestor)?;
+        }
+    }
+
+    let (actual_digest, _) = hash_open_file_bounded(&mut file, MAX_ARTIFACT_BYTES)?;
+    if !ct_eq_32(&actual_digest, &expected_digest) {
+        return Err(UpdaterError::checksum_mismatch());
+    }
+
+    Ok(VerifiedStagedLock {
+        _file: file,
+        path: staged_path.to_path_buf(),
+    })
+}
+
+#[cfg(windows)]
+fn strip_local_verbatim_prefix(final_path: &str) -> Result<&str, UpdaterError> {
+    let Some(stripped) = final_path.strip_prefix(r"\\?\") else {
+        return Err(UpdaterError::invalid_staging_dir());
+    };
+    let bytes = stripped.as_bytes();
+    if bytes.len() < 3 || !bytes[0].is_ascii_alphabetic() || bytes[1] != b':' || bytes[2] != b'\\' {
+        return Err(UpdaterError::invalid_staging_dir());
+    }
+    Ok(stripped)
+}
+
+fn open_regular_file_read_locked(path: &Path, max_bytes: u64) -> Result<fs::File, UpdaterError> {
     let mut open = OpenOptions::new();
     open.read(true);
     #[cfg(windows)]
     {
         use std::os::windows::fs::OpenOptionsExt;
+        const FILE_SHARE_READ: u32 = 0x0000_0001;
         const FILE_FLAG_OPEN_REPARSE_POINT: u32 = 0x0020_0000;
-        open.custom_flags(FILE_FLAG_OPEN_REPARSE_POINT);
+        open.share_mode(FILE_SHARE_READ)
+            .custom_flags(FILE_FLAG_OPEN_REPARSE_POINT);
     }
-    let mut file = open.open(path).map_err(|_| UpdaterError::io_error())?;
+    let file = open.open(path).map_err(|_| UpdaterError::io_error())?;
     let handle_meta = file.metadata().map_err(|_| UpdaterError::io_error())?;
     if !handle_meta.is_file() || is_reparse_or_symlink(&handle_meta) {
         return Err(UpdaterError::io_error());
     }
+    if handle_meta.len() > max_bytes {
+        return Err(UpdaterError::download_too_large(max_bytes));
+    }
+    Ok(file)
+}
 
+fn hash_open_file_bounded(
+    file: &mut fs::File,
+    max_bytes: u64,
+) -> Result<([u8; 32], u64), UpdaterError> {
     let mut hasher = Sha256::new();
     let mut total: u64 = 0;
     let mut buf = [0u8; 64 * 1024];
@@ -993,4 +1175,168 @@ fn hash_regular_file_bounded(path: &Path, max_bytes: u64) -> Result<([u8; 32], u
         hasher.update(&buf[..n]);
     }
     Ok((hasher.finalize().into(), total))
+}
+
+fn hash_regular_file_bounded(path: &Path, max_bytes: u64) -> Result<([u8; 32], u64), UpdaterError> {
+    let link_meta = fs::symlink_metadata(path).map_err(|_| UpdaterError::io_error())?;
+    if !link_meta.is_file() || is_reparse_or_symlink(&link_meta) {
+        return Err(UpdaterError::io_error());
+    }
+    if link_meta.len() > max_bytes {
+        return Err(UpdaterError::download_too_large(max_bytes));
+    }
+
+    let mut file = open_regular_file_read_locked(path, max_bytes)?;
+    hash_open_file_bounded(&mut file, max_bytes)
+}
+
+/// Publishes `from` to `to` without replacing any existing destination file.
+fn publish_file_noreplace(from: &Path, to: &Path) -> Result<(), UpdaterError> {
+    #[cfg(windows)]
+    {
+        win32_fs::move_file_noreplace(from, to)
+    }
+    #[cfg(not(windows))]
+    {
+        fs::hard_link(from, to).map_err(|_| UpdaterError::io_error())?;
+        let _ = fs::remove_file(from);
+        Ok(())
+    }
+}
+
+#[cfg(windows)]
+#[allow(unsafe_code)]
+mod win32_fs {
+    use super::{is_reparse_or_symlink, UpdaterError};
+    use std::{
+        ffi::c_void,
+        fs::{File, OpenOptions},
+        os::windows::{ffi::OsStrExt, fs::OpenOptionsExt, io::AsRawHandle},
+        path::Path,
+    };
+
+    const MOVEFILE_WRITE_THROUGH: u32 = 0x0000_0008;
+    const VOLUME_NAME_DOS: u32 = 0x0;
+    const MAX_FINAL_PATH_UTF16: usize = 32_768;
+
+    #[link(name = "kernel32")]
+    extern "system" {
+        fn MoveFileExW(
+            lp_existing_file_name: *const u16,
+            lp_new_file_name: *const u16,
+            dw_flags: u32,
+        ) -> i32;
+
+        fn GetFinalPathNameByHandleW(
+            h_file: *mut c_void,
+            lpsz_file_path: *mut u16,
+            cch_file_path: u32,
+            dw_flags: u32,
+        ) -> u32;
+    }
+
+    fn wide_path(path: &Path) -> Result<Vec<u16>, UpdaterError> {
+        let mut units: Vec<u16> = path.as_os_str().encode_wide().collect();
+        if units.is_empty() || units.contains(&0) {
+            return Err(UpdaterError::io_error());
+        }
+        units.push(0);
+        Ok(units)
+    }
+
+    pub(super) fn move_file_noreplace(from: &Path, to: &Path) -> Result<(), UpdaterError> {
+        let from_w = wide_path(from)?;
+        let to_w = wide_path(to)?;
+        // SAFETY: both UTF-16 buffers are NUL-terminated and live for the synchronous call;
+        // MOVEFILE_REPLACE_EXISTING is intentionally omitted so existing destinations are never clobbered.
+        let ok = unsafe { MoveFileExW(from_w.as_ptr(), to_w.as_ptr(), MOVEFILE_WRITE_THROUGH) };
+        if ok == 0 {
+            Err(UpdaterError::io_error())
+        } else {
+            Ok(())
+        }
+    }
+
+    pub(super) fn open_dir_no_follow(dir: &Path) -> Result<File, UpdaterError> {
+        const FILE_READ_ATTRIBUTES: u32 = 0x0080;
+        const FILE_SHARE_ALL: u32 = 0x0000_0007;
+        const FILE_FLAG_BACKUP_SEMANTICS: u32 = 0x0200_0000;
+        const FILE_FLAG_OPEN_REPARSE_POINT: u32 = 0x0020_0000;
+        let file = OpenOptions::new()
+            .access_mode(FILE_READ_ATTRIBUTES)
+            .share_mode(FILE_SHARE_ALL)
+            .custom_flags(FILE_FLAG_BACKUP_SEMANTICS | FILE_FLAG_OPEN_REPARSE_POINT)
+            .open(dir)
+            .map_err(|_| UpdaterError::invalid_staging_dir())?;
+        let meta = file
+            .metadata()
+            .map_err(|_| UpdaterError::invalid_staging_dir())?;
+        if !meta.is_dir() || is_reparse_or_symlink(&meta) {
+            return Err(UpdaterError::invalid_staging_dir());
+        }
+        Ok(file)
+    }
+
+    pub(super) fn final_path_by_handle(file: &File) -> Result<String, UpdaterError> {
+        let raw_handle = file.as_raw_handle();
+        let mut buf = vec![0u16; 512];
+        loop {
+            // SAFETY: `raw_handle` is a live File handle owned by `file`; `buf` is writable for `buf.len()` u16s.
+            let len = unsafe {
+                GetFinalPathNameByHandleW(
+                    raw_handle,
+                    buf.as_mut_ptr(),
+                    buf.len() as u32,
+                    VOLUME_NAME_DOS,
+                )
+            } as usize;
+            if len == 0 {
+                return Err(UpdaterError::invalid_staging_dir());
+            }
+            if len < buf.len() {
+                return String::from_utf16(&buf[..len])
+                    .map_err(|_| UpdaterError::invalid_staging_dir());
+            }
+            if len > MAX_FINAL_PATH_UTF16 {
+                return Err(UpdaterError::invalid_staging_dir());
+            }
+            buf.resize(len + 1, 0);
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::time::{SystemTime, UNIX_EPOCH};
+
+    #[test]
+    fn publish_file_noreplace_never_clobbers_existing_destination() {
+        let dir = std::env::temp_dir().join(format!(
+            "hajimi-s5r2-noreplace-{}-{}",
+            std::process::id(),
+            SystemTime::now()
+                .duration_since(UNIX_EPOCH)
+                .unwrap_or_default()
+                .as_nanos()
+        ));
+        let _ = fs::create_dir(&dir);
+        let src = dir.join("staged.exe.part");
+        let dst = dir.join("staged.exe");
+        let _ = fs::write(&src, b"new-payload");
+        let _ = fs::write(&dst, b"existing-victim");
+
+        let err = publish_file_noreplace(&src, &dst).err();
+        assert_eq!(err.map(|e| e.kind), Some(UpdaterErrorKind::IoError));
+        assert_eq!(
+            fs::read(&dst).ok().as_deref(),
+            Some(b"existing-victim".as_slice())
+        );
+        assert_eq!(
+            fs::read(&src).ok().as_deref(),
+            Some(b"new-payload".as_slice())
+        );
+
+        let _ = fs::remove_dir_all(&dir);
+    }
 }

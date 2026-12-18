@@ -9,11 +9,14 @@ use crate::{
     PlatformOperation as Op, PrintProvider, ShortcutProvider, ShortcutRequest,
 };
 use std::{
+    collections::hash_map::RandomState,
     ffi::{c_void, OsStr, OsString},
-    fs::{self, File},
-    io::Read,
+    fs::{self, File, OpenOptions},
+    hash::BuildHasher,
+    io::{self, Read, Write},
     os::windows::{
         ffi::{OsStrExt, OsStringExt},
+        fs::OpenOptionsExt,
         io::FromRawHandle,
     },
     path::{Component, Path, PathBuf},
@@ -21,7 +24,7 @@ use std::{
     time::Duration,
 };
 use windows::{
-    core::{Error as WinError, Interface, PCWSTR, PWSTR},
+    core::{Error as WinError, Interface, HRESULT, PCWSTR, PWSTR},
     Win32::{
         Foundation::{
             CloseHandle, GetLastError, GlobalFree, BOOL, ERROR_ACCESS_DENIED, ERROR_FILE_NOT_FOUND,
@@ -29,19 +32,21 @@ use windows::{
             RPC_E_CHANGED_MODE, WIN32_ERROR,
         },
         Storage::FileSystem::{
-            CreateFileW, FileBasicInfo, GetFileAttributesW, GetFileInformationByHandle,
-            MoveFileExW, SetFileInformationByHandle, BY_HANDLE_FILE_INFORMATION,
-            FILE_ATTRIBUTE_DIRECTORY, FILE_ATTRIBUTE_HIDDEN, FILE_ATTRIBUTE_NORMAL,
-            FILE_ATTRIBUTE_READONLY, FILE_ATTRIBUTE_REPARSE_POINT, FILE_BASIC_INFO,
-            FILE_FLAG_BACKUP_SEMANTICS, FILE_FLAG_OPEN_REPARSE_POINT, FILE_READ_ATTRIBUTES,
-            FILE_SHARE_DELETE, FILE_SHARE_READ, FILE_SHARE_WRITE, FILE_WRITE_ATTRIBUTES,
+            CreateFileW, FileBasicInfo, GetDriveTypeW, GetFileAttributesW,
+            GetFileInformationByHandle, GetFinalPathNameByHandleW, MoveFileExW,
+            SetFileInformationByHandle, BY_HANDLE_FILE_INFORMATION, FILE_ATTRIBUTE_DIRECTORY,
+            FILE_ATTRIBUTE_HIDDEN, FILE_ATTRIBUTE_NORMAL, FILE_ATTRIBUTE_READONLY,
+            FILE_ATTRIBUTE_REPARSE_POINT, FILE_BASIC_INFO, FILE_FLAG_BACKUP_SEMANTICS,
+            FILE_FLAG_OPEN_REPARSE_POINT, FILE_READ_ATTRIBUTES, FILE_SHARE_DELETE, FILE_SHARE_READ,
+            FILE_SHARE_WRITE, FILE_WRITE_ATTRIBUTES, GETFINALPATHNAMEBYHANDLE_FLAGS,
             INVALID_FILE_ATTRIBUTES, MOVEFILE_REPLACE_EXISTING, MOVEFILE_WRITE_THROUGH,
             OPEN_EXISTING,
         },
         System::{
             Com::{
-                CoCreateInstance, CoInitializeEx, CoUninitialize, IPersistFile,
-                CLSCTX_INPROC_SERVER, COINIT_APARTMENTTHREADED, STGM_READ,
+                CoCreateInstance, CoInitializeEx, CoUninitialize, IPersistFile, IPersistStream,
+                IStream, CLSCTX_INPROC_SERVER, COINIT_APARTMENTTHREADED, STATFLAG_NONAME, STATSTG,
+                STGM_READ,
             },
             DataExchange::{
                 CloseClipboard, EmptyClipboard, GetClipboardData, OpenClipboard, SetClipboardData,
@@ -59,13 +64,35 @@ use windows::{
     },
 };
 
+#[link(name = "ole32")]
+extern "system" {
+    fn CreateStreamOnHGlobal(
+        hglobal: HGLOBAL,
+        fdeleteonrelease: BOOL,
+        ppstm: *mut *mut c_void,
+    ) -> HRESULT;
+
+    fn GetHGlobalFromStream(pstm: *mut c_void, phglobal: *mut HGLOBAL) -> HRESULT;
+}
+
 const MAX_PATH_UTF16: usize = 32_000;
 const MAX_CMD_LINE_UTF16: usize = 32_767;
 const MAX_LINK_TEXT: usize = 32_768;
+const MAX_SHORTCUT_BYTES: usize = 1024 * 1024;
 const CLIPBOARD_OPEN_ATTEMPTS: usize = 10;
 const CLIPBOARD_RETRY_DELAY: Duration = Duration::from_millis(10);
 const WINDOWS_TO_UNIX_EPOCH_SECS: i128 = 11_644_473_600;
 const TICKS_PER_SECOND: i128 = 10_000_000;
+const DRIVE_REMOVABLE: u32 = 2;
+const DRIVE_FIXED: u32 = 3;
+const DRIVE_RAMDISK: u32 = 6;
+
+/// Standard MS-SHLLINK binary header (`HeaderSize == 0x4C` + `CLSID_ShellLink`).
+pub const SHLLINK_HEADER: [u8; 20] = [
+    0x4C, 0x00, 0x00, 0x00, // HeaderSize = 76
+    0x01, 0x14, 0x02, 0x00, 0x00, 0x00, 0x00, 0x00, 0xC0, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
+    0x46, // CLSID_ShellLink
+];
 
 static TEMP_LNK_SEQ: AtomicU64 = AtomicU64::new(1);
 
@@ -76,19 +103,45 @@ const BLOCKED_PRINT_EXTENSIONS: &[&str] = &[
     "shb", "shs", "sys", "url", "vb", "vbe", "vbs", "vhd", "vhdx", "wsc", "wsf", "wsh",
 ];
 
-const BLOCKED_OPEN_WITH_EXECUTABLES: &[&str] = &[
+/// Shared blocklist of Windows shells, script hosts, interpreters, and LOLBins that MUST NOT be
+/// launched through `OpenWith`.
+pub const BLOCKED_OPEN_WITH_EXECUTABLES: &[&str] = &[
     "bash.exe",
+    "certutil.exe",
     "cmd.exe",
+    "cmstp.exe",
     "conhost.exe",
+    "control.exe",
     "cscript.exe",
+    "curl.exe",
+    "explorer.exe",
+    "forfiles.exe",
+    "git-bash.exe",
+    "hh.exe",
+    "installutil.exe",
+    "mmc.exe",
+    "msbuild.exe",
     "mshta.exe",
+    "msiexec.exe",
+    "node.exe",
+    "odbcconf.exe",
+    "pcalua.exe",
     "powershell.exe",
     "pwsh.exe",
+    "py.exe",
+    "python.exe",
+    "pythonw.exe",
     "regsvr32.exe",
     "rundll32.exe",
+    "schtasks.exe",
     "sh.exe",
+    "ssh.exe",
+    "tar.exe",
+    "wmic.exe",
     "wscript.exe",
     "wsl.exe",
+    "wslhost.exe",
+    "wt.exe",
 ];
 
 /// Stateless native Windows implementation of the 5 M2 system action provider traits.
@@ -215,13 +268,36 @@ fn query_attributes(path: &Path, op: Op) -> Result<Option<u32>, PlatformError> {
     Ok(Some(attrs))
 }
 
-/// Checks `path` and every ancestor from drive root downward to reject any reparse point.
-/// When `must_exist` is `true`, `path` and every ancestor must exist; returns `path`'s attributes.
+fn ensure_allowed_local_drive(path: &Path, op: Op) -> Result<(), PlatformError> {
+    let Some(raw) = path.to_str() else {
+        return Err(error(op, Kind::InvalidInput));
+    };
+    let bytes = raw.as_bytes();
+    if bytes.len() < 3
+        || !bytes[0].is_ascii_alphabetic()
+        || bytes[1] != b':'
+        || !matches!(bytes[2], b'\\' | b'/')
+    {
+        return Err(error(op, Kind::InvalidInput));
+    }
+    let root = [u16::from(bytes[0]), u16::from(b':'), u16::from(b'\\'), 0];
+    // SAFETY: `root` is a NUL-terminated UTF-16 drive root such as "C:\\\0".
+    let drive_type = unsafe { GetDriveTypeW(PCWSTR(root.as_ptr())) };
+    if !matches!(drive_type, DRIVE_FIXED | DRIVE_REMOVABLE | DRIVE_RAMDISK) {
+        return Err(error(op, Kind::InvalidInput));
+    }
+    Ok(())
+}
+
+/// Checks `path` and every ancestor from drive root downward to reject remote/non-local drives
+/// and any reparse point. When `must_exist` is `true`, `path` and every ancestor must exist;
+/// returns `path`'s attributes.
 fn ensure_no_reparse_in_chain(
     path: &Path,
     must_exist: bool,
     op: Op,
 ) -> Result<Option<u32>, PlatformError> {
+    ensure_allowed_local_drive(path, op)?;
     let mut chain: Vec<&Path> = path.ancestors().collect();
     chain.reverse();
     let mut leaf_attrs = None;
@@ -327,30 +403,28 @@ impl Drop for TempFileGuard {
 }
 
 // ---------------------------------------------------------------------------
-// 1. ShortcutProvider (COM IShellLinkW + IPersistFile + atomic MoveFileExW)
+// 1. ShortcutProvider (COM IShellLinkW + IPersistStream in-memory + atomic MoveFileExW)
 // ---------------------------------------------------------------------------
 
 impl ShortcutProvider for WindowsActions {
-    fn create_shortcut(&self, request: &ShortcutRequest<'_>) -> Result<(), PlatformError> {
+    fn render_shortcut_bytes(
+        &self,
+        target: &Path,
+        arguments: &str,
+        description: &str,
+        working_dir: Option<&Path>,
+    ) -> Result<Vec<u8>, PlatformError> {
         let op = Op::ShortcutCreate;
-        let target_norm = validate_local_path(request.target, true, op)?;
-        let link_norm = validate_local_path(request.link_path, false, op)?;
-
-        let link_path = PathBuf::from(&link_norm);
-        let has_lnk_ext = link_path
-            .extension()
-            .and_then(OsStr::to_str)
-            .is_some_and(|ext| ext.eq_ignore_ascii_case("lnk"));
-        if !has_lnk_ext {
+        let target_norm = validate_local_path(target, true, op)?;
+        // Reject `%` so IShellLinkW::SetPath can never expand environment variables.
+        if target_norm.contains('%') {
             return Err(error(op, Kind::InvalidInput));
         }
 
-        if request
-            .arguments
+        if arguments
             .chars()
             .any(|c| matches!(c, '\0' | '\r' | '\n') || is_bidi_control(c))
-            || request
-                .description
+            || description
                 .chars()
                 .any(|c| matches!(c, '\0' | '\r' | '\n') || is_bidi_control(c))
         {
@@ -361,9 +435,12 @@ impl ShortcutProvider for WindowsActions {
         let target_path = PathBuf::from(&target_norm);
         let _ = ensure_no_reparse_in_chain(&target_path, true, op)?;
 
-        let working_dir_wide = match request.working_dir {
+        let working_dir_wide = match working_dir {
             Some(dir) => {
                 let dir_norm = validate_local_path(dir, true, op)?;
+                if dir_norm.contains('%') {
+                    return Err(error(op, Kind::InvalidInput));
+                }
                 let dir_path = PathBuf::from(&dir_norm);
                 let dir_attrs = ensure_no_reparse_in_chain(&dir_path, true, op)?
                     .ok_or_else(|| error(op, Kind::Io))?;
@@ -375,38 +452,22 @@ impl ShortcutProvider for WindowsActions {
             None => None,
         };
 
-        // Parent directory must exist, be a real directory, and have no reparse ancestors.
-        let parent = link_path
-            .parent()
-            .ok_or_else(|| error(op, Kind::InvalidInput))?;
-        let parent_attrs =
-            ensure_no_reparse_in_chain(parent, true, op)?.ok_or_else(|| error(op, Kind::Io))?;
-        if parent_attrs & FILE_ATTRIBUTE_DIRECTORY.0 == 0 {
-            return Err(error(op, Kind::InvalidInput));
-        }
-
-        check_shortcut_destination(&link_path, request.overwrite, op)?;
-
-        let seq = TEMP_LNK_SEQ.fetch_add(1, Ordering::Relaxed);
-        let temp_path = parent.join(format!(".hajimi-lnk-{}-{seq}.lnk", std::process::id()));
-        let mut temp_guard = TempFileGuard::new(temp_path.clone());
-
-        let temp_wide = wide_non_empty(temp_path.as_os_str(), op)?;
         let target_wide = wide_non_empty(OsStr::new(&target_norm), op)?;
-        let args_wide = if request.arguments.is_empty() {
+        let args_wide = if arguments.is_empty() {
             None
         } else {
-            Some(wide_allow_empty(request.arguments, op)?)
+            Some(wide_allow_empty(arguments, op)?)
         };
-        let desc_wide = if request.description.is_empty() {
+        let desc_wide = if description.is_empty() {
             None
         } else {
-            Some(wide_allow_empty(request.description, op)?)
+            Some(wide_allow_empty(description, op)?)
         };
 
         run_on_sta_thread(op, move || {
             // SAFETY: STA COM is active on this thread; COM interfaces drop before StaGuard;
-            // all UTF-16 buffers are NUL-terminated and live through the calls.
+            // all UTF-16 buffers are NUL-terminated and live through the calls; stream owns its
+            // HGLOBAL (`fDeleteOnRelease = TRUE`) and frees it automatically on drop.
             unsafe {
                 let link: IShellLinkW = CoCreateInstance(&ShellLink, None, CLSCTX_INPROC_SERVER)
                     .map_err(|e| win_error(op, e))?;
@@ -424,13 +485,88 @@ impl ShortcutProvider for WindowsActions {
                     link.SetWorkingDirectory(PCWSTR(work_dir.as_ptr()))
                         .map_err(|e| win_error(op, e))?;
                 }
-                let persist: IPersistFile = link.cast().map_err(|e| win_error(op, e))?;
-                persist
-                    .Save(PCWSTR(temp_wide.as_ptr()), true)
+
+                let mut raw_stream: *mut c_void = std::ptr::null_mut();
+                CreateStreamOnHGlobal(HGLOBAL::default(), BOOL(1), &mut raw_stream)
+                    .ok()
                     .map_err(|e| win_error(op, e))?;
-                Ok(())
+                if raw_stream.is_null() {
+                    return Err(error(op, Kind::Unavailable));
+                }
+                let stream = IStream::from_raw(raw_stream);
+
+                let persist: IPersistStream = link.cast().map_err(|e| win_error(op, e))?;
+                persist.Save(&stream, true).map_err(|e| win_error(op, e))?;
+
+                let mut stat = STATSTG::default();
+                stream
+                    .Stat(&mut stat, STATFLAG_NONAME)
+                    .map_err(|e| win_error(op, e))?;
+                let logical_len = usize::try_from(stat.cbSize).map_err(|_| error(op, Kind::Io))?;
+                if logical_len < SHLLINK_HEADER.len() || logical_len > MAX_SHORTCUT_BYTES {
+                    return Err(error(op, Kind::Io));
+                }
+
+                let mut hglobal = HGLOBAL::default();
+                GetHGlobalFromStream(stream.as_raw(), &mut hglobal)
+                    .ok()
+                    .map_err(|e| win_error(op, e))?;
+                if hglobal.0.is_null() {
+                    return Err(error(op, Kind::Unavailable));
+                }
+                let alloc_len = GlobalSize(hglobal);
+                if logical_len > alloc_len {
+                    return Err(error(op, Kind::Io));
+                }
+                let lock = GlobalLockGuard::lock(hglobal, op)?;
+                let bytes = std::slice::from_raw_parts(lock.ptr.cast::<u8>(), logical_len).to_vec();
+                drop(lock);
+                if !bytes.starts_with(&SHLLINK_HEADER) {
+                    return Err(error(op, Kind::Io));
+                }
+                Ok(bytes)
             }
-        })?;
+        })
+    }
+
+    fn create_shortcut(&self, request: &ShortcutRequest<'_>) -> Result<(), PlatformError> {
+        let op = Op::ShortcutCreate;
+        let link_norm = validate_local_path(request.link_path, false, op)?;
+        let link_path = PathBuf::from(&link_norm);
+        let has_lnk_ext = link_path
+            .extension()
+            .and_then(OsStr::to_str)
+            .is_some_and(|ext| ext.eq_ignore_ascii_case("lnk"));
+        if !has_lnk_ext {
+            return Err(error(op, Kind::InvalidInput));
+        }
+
+        // Parent directory must exist, be a real directory, and have no reparse ancestors.
+        let parent = link_path
+            .parent()
+            .ok_or_else(|| error(op, Kind::InvalidInput))?;
+        let parent_attrs =
+            ensure_no_reparse_in_chain(parent, true, op)?.ok_or_else(|| error(op, Kind::Io))?;
+        if parent_attrs & FILE_ATTRIBUTE_DIRECTORY.0 == 0 {
+            return Err(error(op, Kind::InvalidInput));
+        }
+
+        check_shortcut_destination(&link_path, request.overwrite, op)?;
+
+        let lnk_bytes = self.render_shortcut_bytes(
+            request.target,
+            request.arguments,
+            request.description,
+            request.working_dir,
+        )?;
+
+        let (temp_path, mut temp_file) = create_exclusive_temp_shortcut(parent, op)?;
+        let mut temp_guard = TempFileGuard::new(temp_path.clone());
+        temp_file
+            .write_all(&lnk_bytes)
+            .and_then(|_| temp_file.sync_all())
+            .map_err(|_| error(op, Kind::Io))?;
+        drop(temp_file);
 
         // Re-check destination immediately before atomic publish to minimize TOCTOU window.
         let _ = ensure_no_reparse_in_chain(parent, true, op)?;
@@ -457,6 +593,30 @@ impl ShortcutProvider for WindowsActions {
     }
 }
 
+fn create_exclusive_temp_shortcut(parent: &Path, op: Op) -> Result<(PathBuf, File), PlatformError> {
+    let pid = std::process::id();
+    for _ in 0..8 {
+        let seq = TEMP_LNK_SEQ.fetch_add(1, Ordering::Relaxed);
+        let rand_a = RandomState::new().hash_one((pid, seq));
+        let rand_b = RandomState::new().hash_one((seq, rand_a));
+        let candidate = parent.join(format!(
+            ".hajimi-lnk-{pid}-{seq}-{rand_a:016x}{rand_b:016x}.tmp"
+        ));
+        match OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .share_mode(0)
+            .custom_flags(FILE_FLAG_OPEN_REPARSE_POINT.0)
+            .open(&candidate)
+        {
+            Ok(file) => return Ok((candidate, file)),
+            Err(err) if err.kind() == io::ErrorKind::AlreadyExists => continue,
+            Err(_) => return Err(error(op, Kind::Io)),
+        }
+    }
+    Err(error(op, Kind::Io))
+}
+
 fn check_shortcut_destination(
     link_path: &Path,
     overwrite: bool,
@@ -479,11 +639,6 @@ fn check_shortcut_destination(
 
 /// Checks the standard MS-SHLLINK binary header (`HeaderSize == 0x4C` + `CLSID_ShellLink`).
 fn has_shell_link_magic(path: &Path, op: Op) -> Result<bool, PlatformError> {
-    const SHLLINK_HEADER: [u8; 20] = [
-        0x4C, 0x00, 0x00, 0x00, // HeaderSize = 76
-        0x01, 0x14, 0x02, 0x00, 0x00, 0x00, 0x00, 0x00, 0xC0, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
-        0x46, // CLSID_ShellLink
-    ];
     let path_wide = wide_non_empty(path.as_os_str(), op)?;
     // SAFETY: NUL-terminated UTF-16 path; OPEN_EXISTING + FILE_FLAG_OPEN_REPARSE_POINT never follows reparse points.
     let raw_handle = unsafe {
@@ -936,10 +1091,6 @@ impl PrintProvider for WindowsActions {
         let normalized = validate_print_target(path)?;
         let verb_wide = wide_non_empty(OsStr::new("print"), op)?;
         let file_wide = wide_non_empty(normalized.as_os_str(), op)?;
-        let dir_wide = normalized
-            .parent()
-            .map(|parent| wide_non_empty(parent.as_os_str(), op))
-            .transpose()?;
 
         run_on_sta_thread(op, move || {
             let mut info = SHELLEXECUTEINFOW {
@@ -947,10 +1098,7 @@ impl PrintProvider for WindowsActions {
                 fMask: SEE_MASK_FLAG_NO_UI | SEE_MASK_NOASYNC,
                 lpVerb: PCWSTR(verb_wide.as_ptr()),
                 lpFile: PCWSTR(file_wide.as_ptr()),
-                lpDirectory: match &dir_wide {
-                    Some(dir) => PCWSTR(dir.as_ptr()),
-                    None => PCWSTR::null(),
-                },
+                lpDirectory: PCWSTR::null(),
                 nShow: 0, // SW_HIDE
                 ..Default::default()
             };
@@ -965,8 +1113,73 @@ impl PrintProvider for WindowsActions {
 // 5. OpenWithProvider (direct CreateProcessW, zero shell, strict quoting)
 // ---------------------------------------------------------------------------
 
-/// Validates that `executable` is an existing local `.exe` without reparse points or blocked
-/// shell/script/LOLBin interpreter names.
+fn final_path_by_handle(handle: HANDLE, op: Op) -> Result<String, PlatformError> {
+    let mut buf = vec![0u16; 512];
+    loop {
+        // SAFETY: `handle` is a live Win32 file handle; `buf` is writable for `buf.len()` u16s.
+        let len = unsafe {
+            GetFinalPathNameByHandleW(handle, &mut buf, GETFINALPATHNAMEBYHANDLE_FLAGS(0))
+        } as usize;
+        if len == 0 {
+            return Err(error(op, Kind::InvalidInput));
+        }
+        if len < buf.len() {
+            return String::from_utf16(&buf[..len]).map_err(|_| error(op, Kind::InvalidInput));
+        }
+        if len > MAX_PATH_UTF16 {
+            return Err(error(op, Kind::InvalidInput));
+        }
+        buf.resize(len + 1, 0);
+    }
+}
+
+/// Validates that the kernel-resolved canonical path (`\\?\X:\...`) matches `requested_norm`
+/// (blocking 8.3 short names like `POWERS~1.EXE` and ancestor reparse swaps) and that its
+/// canonical filename is an allowed `.exe` outside [`BLOCKED_OPEN_WITH_EXECUTABLES`].
+pub fn verify_canonical_executable_path(
+    requested_norm: &str,
+    final_path_with_prefix: &str,
+) -> Result<PathBuf, PlatformError> {
+    let op = Op::OpenWith;
+    let Some(canonical_str) = final_path_with_prefix.strip_prefix(r"\\?\") else {
+        return Err(error(op, Kind::InvalidInput));
+    };
+    let bytes = canonical_str.as_bytes();
+    if bytes.len() < 3 || !bytes[0].is_ascii_alphabetic() || bytes[1] != b':' || bytes[2] != b'\\' {
+        return Err(error(op, Kind::InvalidInput));
+    }
+    if canonical_str.trim_end_matches('\\').to_lowercase()
+        != requested_norm.trim_end_matches('\\').to_lowercase()
+    {
+        return Err(error(op, Kind::InvalidInput));
+    }
+    let canonical = PathBuf::from(canonical_str);
+    let Some(ext) = canonical.extension().and_then(OsStr::to_str) else {
+        return Err(error(op, Kind::InvalidInput));
+    };
+    if !ext.eq_ignore_ascii_case("exe") {
+        return Err(error(op, Kind::InvalidInput));
+    }
+    let Some(file_name) = canonical.file_name().and_then(OsStr::to_str) else {
+        return Err(error(op, Kind::InvalidInput));
+    };
+    if BLOCKED_OPEN_WITH_EXECUTABLES
+        .iter()
+        .any(|blocked| file_name.eq_ignore_ascii_case(blocked))
+    {
+        return Err(error(op, Kind::InvalidInput));
+    }
+    Ok(canonical)
+}
+
+/// Selects a safe working directory for `open_with` (`executable`'s parent directory, never the
+/// untrusted target document's directory).
+pub fn open_with_working_dir(executable: &Path) -> Option<&Path> {
+    executable.parent()
+}
+
+/// Validates that `executable` is an existing local `.exe` without reparse points, 8.3 short-name
+/// aliases, or blocked shell/script/LOLBin interpreter names.
 pub fn validate_open_with_executable(executable: &Path) -> Result<PathBuf, PlatformError> {
     let op = Op::OpenWith;
     let norm = validate_local_path(executable, false, op)?;
@@ -991,7 +1204,34 @@ pub fn validate_open_with_executable(executable: &Path) -> Result<PathBuf, Platf
     if attrs & FILE_ATTRIBUTE_DIRECTORY.0 != 0 {
         return Err(error(op, Kind::InvalidInput));
     }
-    Ok(normalized)
+
+    let path_wide = wide_non_empty(normalized.as_os_str(), op)?;
+    // SAFETY: NUL-terminated UTF-16 path; OPEN_EXISTING + FILE_FLAG_OPEN_REPARSE_POINT never
+    // follows symlinks/reparse points; returned handle is owned by `OwnedHandle`.
+    let handle = OwnedHandle(
+        unsafe {
+            CreateFileW(
+                PCWSTR(path_wide.as_ptr()),
+                FILE_READ_ATTRIBUTES.0,
+                FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,
+                None,
+                OPEN_EXISTING,
+                FILE_FLAG_OPEN_REPARSE_POINT,
+                None,
+            )
+        }
+        .map_err(|e| win_error(op, e))?,
+    );
+
+    let mut info = BY_HANDLE_FILE_INFORMATION::default();
+    // SAFETY: `handle` is live and `info` is writable stack memory.
+    unsafe { GetFileInformationByHandle(handle.0, &mut info) }.map_err(|e| win_error(op, e))?;
+    if info.dwFileAttributes & (FILE_ATTRIBUTE_REPARSE_POINT.0 | FILE_ATTRIBUTE_DIRECTORY.0) != 0 {
+        return Err(error(op, Kind::InvalidInput));
+    }
+
+    let final_path = final_path_by_handle(handle.0, op)?;
+    verify_canonical_executable_path(&norm, &final_path)
 }
 
 /// Escapes one argument according to Microsoft's `CommandLineToArgvW` rules.
@@ -1067,8 +1307,7 @@ impl OpenWithProvider for WindowsActions {
 
         let exe_wide = wide_non_empty(exe_norm.as_os_str(), op)?;
         let mut cmd_line = format_windows_command_line(&exe_norm, arguments, &target_norm)?;
-        let work_dir_wide = target_norm
-            .parent()
+        let work_dir_wide = open_with_working_dir(&exe_norm)
             .map(|parent| wide_non_empty(parent.as_os_str(), op))
             .transpose()?;
 

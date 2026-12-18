@@ -209,12 +209,14 @@ fn mock_action_fault_injection_and_input_validation_never_record_failed_calls() 
 mod windows_tests {
     use super::*;
     use hajimi_platform::{
-        windows::WindowsPlatform,
+        windows::{WindowsM2Services, WindowsPlatform},
         windows_actions::{
-            format_windows_command_line, read_clipboard_files, read_clipboard_text,
-            read_shortcut_target, validate_open_with_executable, validate_print_target,
-            WindowsActions,
+            format_windows_command_line, open_with_working_dir, read_clipboard_files,
+            read_clipboard_text, read_shortcut_target, validate_open_with_executable,
+            validate_print_target, verify_canonical_executable_path, WindowsActions,
+            BLOCKED_OPEN_WITH_EXECUTABLES, SHLLINK_HEADER,
         },
+        SecretStore,
     };
     use std::{
         ffi::OsString,
@@ -1124,6 +1126,230 @@ mod windows_tests {
                 modified_unix_seconds: None,
             },
         )?;
+        Ok(())
+    }
+
+    #[test]
+    fn render_shortcut_bytes_produces_valid_shllink_rejects_percent_and_never_clobbers_temp(
+    ) -> TestResult {
+        let dir = TempDir::new("shortcut-inmem")?;
+        let target = dir.0.join("report.txt");
+        fs::write(&target, b"payload")?;
+        let work_dir = dir.0.join("wd");
+        fs::create_dir(&work_dir)?;
+
+        let actions = WindowsActions;
+        let bytes = actions.render_shortcut_bytes(
+            &target,
+            "--view",
+            "In-memory shortcut",
+            Some(&work_dir),
+        )?;
+        assert!(
+            bytes.len() >= SHLLINK_HEADER.len(),
+            "shortcut payload must include full MS-SHLLINK header"
+        );
+        assert_eq!(&bytes[..SHLLINK_HEADER.len()], &SHLLINK_HEADER);
+
+        // Writing rendered bytes to a .lnk file round-trips through IShellLinkW cleanly.
+        let manual_lnk = dir.0.join("manual.lnk");
+        fs::write(&manual_lnk, &bytes)?;
+        let (rt_target, rt_args, rt_desc) = read_shortcut_target(&manual_lnk)?;
+        assert_eq!(
+            rt_target.to_string_lossy().to_ascii_lowercase(),
+            target.to_string_lossy().to_ascii_lowercase()
+        );
+        assert_eq!(rt_args, "--view");
+        assert_eq!(rt_desc, "In-memory shortcut");
+
+        // Reject `%TEMP%` (any `%`) in target or working_dir before COM SetPath expansion.
+        let percent_target = dir.0.join("%TEMP%");
+        fs::write(&percent_target, b"env")?;
+        assert_eq!(
+            actions.render_shortcut_bytes(&percent_target, "", "", None),
+            Err(PlatformError::new(
+                PlatformOperation::ShortcutCreate,
+                PlatformErrorKind::InvalidInput
+            ))
+        );
+        let percent_dir = dir.0.join("%TEMP%_wd");
+        fs::create_dir(&percent_dir)?;
+        assert_eq!(
+            actions.render_shortcut_bytes(&target, "", "", Some(&percent_dir)),
+            Err(PlatformError::new(
+                PlatformOperation::ShortcutCreate,
+                PlatformErrorKind::InvalidInput
+            ))
+        );
+        assert_eq!(
+            actions.create_shortcut(&ShortcutRequest {
+                target: &percent_target,
+                link_path: &dir.0.join("bad-env.lnk"),
+                arguments: "",
+                description: "",
+                working_dir: None,
+                overwrite: false,
+            }),
+            Err(PlatformError::new(
+                PlatformOperation::ShortcutCreate,
+                PlatformErrorKind::InvalidInput
+            ))
+        );
+
+        // Pre-create sequential temp files matching the legacy predictable pattern; create_shortcut
+        // MUST use randomized exclusive create_new and NEVER overwrite any pre-created temp file.
+        let pid = std::process::id();
+        let mut sentinel_paths = Vec::new();
+        for seq in 1..=16u64 {
+            let sentinel = dir.0.join(format!(".hajimi-lnk-{pid}-{seq}.lnk"));
+            fs::write(&sentinel, b"DO-NOT-OVERWRITE")?;
+            sentinel_paths.push(sentinel);
+        }
+        let fresh_lnk = dir.0.join("fresh.lnk");
+        actions.create_shortcut(&ShortcutRequest {
+            target: &target,
+            link_path: &fresh_lnk,
+            arguments: "--safe",
+            description: "safe temp",
+            working_dir: Some(&work_dir),
+            overwrite: false,
+        })?;
+        for sentinel in &sentinel_paths {
+            assert_eq!(fs::read(sentinel)?, b"DO-NOT-OVERWRITE");
+        }
+        let (_, fresh_args, _) = read_shortcut_target(&fresh_lnk)?;
+        assert_eq!(fresh_args, "--safe");
+        Ok(())
+    }
+
+    #[test]
+    fn open_with_blocks_expanded_lolbins_8_3_aliases_and_uses_exe_parent_cwd() -> TestResult {
+        let dir = TempDir::new("lolbins")?;
+        for blocked in [
+            "forfiles.exe",
+            "pcalua.exe",
+            "msiexec.exe",
+            "wt.exe",
+            "python.exe",
+            "node.exe",
+            "explorer.exe",
+            "certutil.exe",
+            "schtasks.exe",
+            "git-bash.exe",
+        ] {
+            assert!(
+                BLOCKED_OPEN_WITH_EXECUTABLES
+                    .iter()
+                    .any(|b| b.eq_ignore_ascii_case(blocked)),
+                "BLOCKED_OPEN_WITH_EXECUTABLES must contain {blocked}"
+            );
+            let p = dir.0.join(blocked);
+            fs::write(&p, b"stub")?;
+            assert_eq!(
+                validate_open_with_executable(&p),
+                Err(PlatformError::new(
+                    PlatformOperation::OpenWith,
+                    PlatformErrorKind::InvalidInput
+                )),
+                "validate_open_with_executable must reject {blocked}"
+            );
+        }
+
+        // Canonical path verification rejects 8.3 short-name aliases and ancestor reparse swaps.
+        assert_eq!(
+            verify_canonical_executable_path(
+                r"C:\Windows\System32\WindowsPowerShell\v1.0\POWERS~1.EXE",
+                r"\\?\C:\Windows\System32\WindowsPowerShell\v1.0\powershell.exe",
+            ),
+            Err(PlatformError::new(
+                PlatformOperation::OpenWith,
+                PlatformErrorKind::InvalidInput
+            ))
+        );
+        assert_eq!(
+            verify_canonical_executable_path(
+                r"C:\Tools\LINK~1.EXE",
+                r"\\?\C:\Tools\long_custom_tool.exe",
+            ),
+            Err(PlatformError::new(
+                PlatformOperation::OpenWith,
+                PlatformErrorKind::InvalidInput
+            ))
+        );
+        assert_eq!(
+            verify_canonical_executable_path(
+                r"C:\SafeDir\viewer.exe",
+                r"\\?\C:\SwappedTarget\viewer.exe",
+            ),
+            Err(PlatformError::new(
+                PlatformOperation::OpenWith,
+                PlatformErrorKind::InvalidInput
+            ))
+        );
+
+        // Probe real Windows 8.3 short name when enabled on the host volume.
+        let long_exe = dir.0.join("powershell_alias_check_long.exe");
+        fs::write(&long_exe, b"stub")?;
+        if let Some(short_path) = query_short_path(&long_exe) {
+            if short_path.to_string_lossy().to_lowercase()
+                != long_exe.to_string_lossy().to_lowercase()
+            {
+                assert_eq!(
+                    validate_open_with_executable(&short_path),
+                    Err(PlatformError::new(
+                        PlatformOperation::OpenWith,
+                        PlatformErrorKind::InvalidInput
+                    )),
+                    "real 8.3 short-name alias {short_path:?} must be rejected"
+                );
+            }
+        }
+
+        // CWD selector always returns exe.parent(), never the untrusted target directory.
+        assert_eq!(
+            open_with_working_dir(Path::new(r"C:\Program Files\Viewer\viewer.exe")),
+            Some(Path::new(r"C:\Program Files\Viewer"))
+        );
+        Ok(())
+    }
+
+    fn query_short_path(path: &Path) -> Option<PathBuf> {
+        use std::os::windows::ffi::OsStrExt;
+        use windows::core::PCWSTR;
+        use windows::Win32::Storage::FileSystem::GetShortPathNameW;
+
+        let wide: Vec<u16> = path.as_os_str().encode_wide().chain(Some(0)).collect();
+        let mut buf = vec![0u16; 512];
+        #[allow(unsafe_code)]
+        let len = unsafe { GetShortPathNameW(PCWSTR(wide.as_ptr()), Some(&mut buf)) } as usize;
+        if len == 0 || len >= buf.len() {
+            return None;
+        }
+        Some(PathBuf::from(OsString::from_wide(&buf[..len])))
+    }
+
+    #[test]
+    fn windows_m2_services_constructs_without_exe_path_limit_and_renders_shortcuts() -> TestResult {
+        fn assert_m2<
+            T: ActionPlatformServices + SecretStore + hajimi_core::M2Services + Send + Sync,
+        >() {
+        }
+        assert_m2::<WindowsM2Services>();
+
+        let dir = TempDir::new("win-m2-svc")?;
+        let target = dir.0.join("doc.txt");
+        fs::write(&target, b"hello")?;
+
+        let svc = WindowsM2Services::new();
+        let bytes = hajimi_core::M2Services::render_shortcut_bytes(
+            &svc,
+            &target,
+            "--open",
+            "M2 services test",
+            None,
+        )
+        .map_err(|m| m.key)?;
+        assert!(bytes.starts_with(&SHLLINK_HEADER));
         Ok(())
     }
 }

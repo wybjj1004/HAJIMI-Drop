@@ -4,10 +4,12 @@ use base64::{engine::general_purpose::STANDARD as BASE64_STANDARD, Engine as _};
 use ed25519_dalek::{Signer, SigningKey, VerifyingKey};
 use hajimi_core::updater::{
     check_for_updates, decode_public_key_b64, download_verified_installer,
-    download_verified_installer_with_limit, parse_https_url, parse_sha256_hex, validate_https_url,
-    verify_signed_envelope, HttpsClient, SemVer, SignedUpdateEnvelope, UpdateManifest, UpdateMode,
-    UpdaterError, UpdaterErrorKind, DEFAULT_RELEASE_PUBLIC_KEY_B64, DEFAULT_UPDATE_MANIFEST_URL,
-    MAX_ARTIFACT_BYTES, MAX_ENVELOPE_BYTES, UPDATE_MANIFEST_SCHEMA_VERSION,
+    download_verified_installer_with_limit, lock_and_verify_staged_installer_file, parse_https_url,
+    parse_sha256_hex, sign_manifest_envelope, validate_https_url, verify_signed_envelope,
+    verify_staged_installer_file, HttpsClient, SemVer, SignedUpdateEnvelope, UpdateCheckResult,
+    UpdateManifest, UpdateMode, UpdaterError, UpdaterErrorKind, VerifiedUpdateManifest,
+    DEFAULT_RELEASE_PUBLIC_KEY_B64, DEFAULT_UPDATE_MANIFEST_URL, MAX_ARTIFACT_BYTES,
+    MAX_ENVELOPE_BYTES, UPDATE_MANIFEST_SCHEMA_VERSION,
 };
 use serde_json::Value;
 use sha2::{Digest, Sha256};
@@ -64,6 +66,12 @@ struct StubHttpsClient {
     /// If true, `download_to_file_bounded` ignores `max_bytes` and writes full configured bytes
     /// so we can test `updater.rs`'s own post-download read-back cap defense-in-depth.
     ignore_limit_on_write: Mutex<bool>,
+    /// If true, `download_to_file_bounded` writes full bytes exceeding `max_bytes` while lying
+    /// and returning `Ok(max_bytes)` so we test the on-disk actual file size cap.
+    lie_reported_bytes_to_limit: Mutex<bool>,
+    /// If set, `download_to_file_bounded` pre-creates the sibling final `.exe` path (stripping
+    /// `.part`) with these bytes to simulate a local race trying to get clobbered.
+    race_create_final_bytes: Mutex<Option<Vec<u8>>>,
 }
 
 impl StubHttpsClient {
@@ -117,11 +125,20 @@ impl HttpsClient for StubHttpsClient {
             .cloned()
             .ok_or_else(|| UpdaterError::http_status(404))?;
         let ignore_limit = *self.ignore_limit_on_write.lock().unwrap();
-        if !ignore_limit && body.len() as u64 > max_bytes {
+        let lie_limit = *self.lie_reported_bytes_to_limit.lock().unwrap();
+        if !ignore_limit && !lie_limit && body.len() as u64 > max_bytes {
             return Err(UpdaterError::download_too_large(max_bytes));
         }
         fs::write(destination, &body).map_err(|_| UpdaterError::io_error())?;
-        Ok(body.len() as u64)
+        if let Some(victim_bytes) = self.race_create_final_bytes.lock().unwrap().clone() {
+            let final_path = destination.with_extension("");
+            fs::write(final_path, victim_bytes).map_err(|_| UpdaterError::io_error())?;
+        }
+        if lie_limit {
+            Ok(max_bytes)
+        } else {
+            Ok(body.len() as u64)
+        }
     }
 }
 
@@ -165,6 +182,18 @@ fn sign_raw_json(signing: &SigningKey, manifest_json: &str) -> Vec<u8> {
         signature_base64: BASE64_STANDARD.encode(sig.to_bytes()),
     };
     serde_json::to_vec(&envelope).unwrap()
+}
+
+fn verify_manifest_for_test(
+    manifest: &UpdateManifest,
+    current_version: &str,
+    mode: UpdateMode,
+) -> Result<VerifiedUpdateManifest, UpdaterError> {
+    let url = "https://updates.example.com/v1/manifest.json";
+    let (envelope, verifying) = sign_manifest_envelope(manifest, &[0x66u8; 32])?;
+    let client = StubHttpsClient::with_response(url, envelope);
+    let check = check_for_updates(&client, url, current_version, mode, &verifying)?;
+    check.verified.ok_or_else(UpdaterError::signature_invalid)
 }
 
 #[test]
@@ -337,6 +366,11 @@ fn unsafe_and_non_https_urls_rejected_across_manifest_and_client_boundary() -> T
         "https://localhost/manifest.json",
         "https://sub.localhost/manifest.json",
         "https://localhost./manifest.json",
+        "https://localhost.localdomain/manifest.json",
+        "https://router.home/manifest.json",
+        "https://box.lan/manifest.json",
+        "https://intranet.corp/manifest.json",
+        "https://dev.localnet/manifest.json",
         "https://printer.local/manifest.json",
         "https://service.internal/manifest.json",
         "https://router.home.arpa/manifest.json",
@@ -357,6 +391,9 @@ fn unsafe_and_non_https_urls_rejected_across_manifest_and_client_boundary() -> T
         "https://[::ffff:127.0.0.1]/manifest.json",
         "https://alice@releases.example.com/manifest.json",
         "https://releases.example.com:0/manifest.json",
+        "https://releases.example.com:80/manifest.json",
+        "https://releases.example.com:8080/manifest.json",
+        "https://releases.example.com:8443/manifest.json",
         "https://releases.example.com:99999/manifest.json",
         "https://releases.example.com:0443/manifest.json",
         "https://releases.example.com/a b",
@@ -424,11 +461,10 @@ fn unsafe_and_non_https_urls_rejected_across_manifest_and_client_boundary() -> T
         );
     }
 
-    // Valid URL parsing sanity check.
-    let parsed =
-        parse_https_url("https://Updates.Example.COM:8443/v1/manifest.json?ch=stable#top")?;
+    // Valid URL parsing sanity check (explicit port 443 allowed; non-443 rejected above).
+    let parsed = parse_https_url("https://Updates.Example.COM:443/v1/manifest.json?ch=stable#top")?;
     assert_eq!(parsed.host, "updates.example.com");
-    assert_eq!(parsed.port, 8443);
+    assert_eq!(parsed.port, 443);
     assert_eq!(parsed.path_and_query, "/v1/manifest.json?ch=stable");
     Ok(())
 }
@@ -524,12 +560,17 @@ fn installed_mode_verifies_sha256_and_deletes_temp_on_mismatch_or_oversize() -> 
     let installer_bytes = b"MZ-verified-hajimi-installer-binary-payload-v0.2.0";
     let portable_bytes = b"PK-portable-archive";
     let manifest = sample_manifest("0.2.0", installer_bytes, portable_bytes);
+    let verified_manifest = verify_manifest_for_test(&manifest, "0.1.0", UpdateMode::Installed)?;
     let staging = TempDir::new("installed");
 
     // 1. Valid download succeeds and leaves zero .part files behind.
     let client = StubHttpsClient::with_response(&manifest.installer_url, installer_bytes.to_vec());
-    let verified =
-        download_verified_installer(&client, &manifest, UpdateMode::Installed, staging.path())?;
+    let verified = download_verified_installer(
+        &client,
+        &verified_manifest,
+        UpdateMode::Installed,
+        staging.path(),
+    )?;
     assert_eq!(verified.version, "0.2.0");
     assert_eq!(verified.size_bytes, installer_bytes.len() as u64);
     assert_eq!(verified.sha256, sha256_hex(installer_bytes));
@@ -547,7 +588,7 @@ fn installed_mode_verifies_sha256_and_deletes_temp_on_mismatch_or_oversize() -> 
     let bad_client = StubHttpsClient::with_response(&manifest.installer_url, tampered);
     let err = download_verified_installer(
         &bad_client,
-        &manifest,
+        &verified_manifest,
         UpdateMode::Installed,
         mismatch_dir.path(),
     )
@@ -569,7 +610,7 @@ fn installed_mode_verifies_sha256_and_deletes_temp_on_mismatch_or_oversize() -> 
     ));
     let err = download_verified_installer(
         &dirty_client,
-        &manifest,
+        &verified_manifest,
         UpdateMode::Installed,
         dirty_dir.path(),
     )
@@ -585,11 +626,12 @@ fn installed_mode_verifies_sha256_and_deletes_temp_on_mismatch_or_oversize() -> 
     let oversize_dir = TempDir::new("oversize");
     let big_bytes = vec![0x5Au8; 128];
     let big_manifest = sample_manifest("0.2.1", &big_bytes, portable_bytes);
+    let verified_big = verify_manifest_for_test(&big_manifest, "0.1.0", UpdateMode::Installed)?;
     let leaky_client = StubHttpsClient::with_response(&big_manifest.installer_url, big_bytes);
     *leaky_client.ignore_limit_on_write.lock().unwrap() = true;
     let err = download_verified_installer_with_limit(
         &leaky_client,
-        &big_manifest,
+        &verified_big,
         UpdateMode::Installed,
         oversize_dir.path(),
         64,
@@ -602,11 +644,31 @@ fn installed_mode_verifies_sha256_and_deletes_temp_on_mismatch_or_oversize() -> 
         "oversize temp file must be deleted immediately"
     );
 
+    // 4b. Stub writing > limit bytes while LYING and returning Ok(limit) is still caught by on-disk size cap.
+    let lying_dir = TempDir::new("lying-oversize");
+    let lying_client =
+        StubHttpsClient::with_response(&big_manifest.installer_url, vec![0x5Au8; 128]);
+    *lying_client.lie_reported_bytes_to_limit.lock().unwrap() = true;
+    let err = download_verified_installer_with_limit(
+        &lying_client,
+        &verified_big,
+        UpdateMode::Installed,
+        lying_dir.path(),
+        64,
+    )
+    .unwrap_err();
+    assert_eq!(err.kind, UpdaterErrorKind::DownloadTooLarge);
+    assert_eq!(
+        fs::read_dir(lying_dir.path())?.count(),
+        0,
+        "oversize temp file from lying transport must be deleted immediately"
+    );
+
     // 5. Relative staging directory is rejected before touching network.
     let no_net_client = StubHttpsClient::default();
     let err = download_verified_installer(
         &no_net_client,
-        &manifest,
+        &verified_manifest,
         UpdateMode::Installed,
         Path::new("relative/staging"),
     )
@@ -628,7 +690,7 @@ fn installed_mode_verifies_sha256_and_deletes_temp_on_mismatch_or_oversize() -> 
         assert!(status.success());
         let err = download_verified_installer(
             &no_net_client,
-            &manifest,
+            &verified_manifest,
             UpdateMode::Installed,
             &junction_path,
         )
@@ -668,9 +730,16 @@ fn portable_mode_returns_verified_metadata_and_strictly_forbids_installer_downlo
     assert!(check.update_available);
     assert!(check.signature_verified);
     assert_eq!(check.mode, UpdateMode::Portable);
-    let verified_manifest = check.manifest.expect("manifest present");
-    assert_eq!(verified_manifest.portable_url, manifest.portable_url);
-    assert_eq!(verified_manifest.portable_sha256, manifest.portable_sha256);
+    let verified_manifest = check.verified.expect("sealed verified manifest present");
+    assert_eq!(
+        verified_manifest.manifest().portable_url,
+        manifest.portable_url
+    );
+    assert_eq!(
+        verified_manifest.manifest().portable_sha256,
+        manifest.portable_sha256
+    );
+    assert_eq!(verified_manifest.verified_for_current_version(), "0.2.0");
     assert_eq!(client.calls(), vec![manifest_url.to_owned()]);
 
     // 2. Portable download_verified_installer MUST fail immediately without network or disk I/O.
@@ -694,6 +763,168 @@ fn portable_mode_returns_verified_metadata_and_strictly_forbids_installer_downlo
         !non_existent_staging.exists(),
         "portable mode must never create staging dir or write files"
     );
+    Ok(())
+}
+
+#[test]
+fn unsigned_downgraded_and_deserialized_results_never_produce_verified_manifest() -> TestResult {
+    let (signing, verifying) = test_keypair(0x88);
+    let (_, wrong_verifying) = test_keypair(0x99);
+    let url = "https://updates.example.com/v1/manifest.json";
+
+    let manifest = sample_manifest("0.2.0", b"installer", b"portable");
+    let envelope = sign_manifest(&signing, &manifest);
+    let client = StubHttpsClient::with_response(url, envelope);
+
+    // 1. Wrong signature / unsigned envelope fails closed and produces no VerifiedUpdateManifest.
+    let bad_sig = check_for_updates(
+        &client,
+        url,
+        "0.1.0",
+        UpdateMode::Installed,
+        &wrong_verifying,
+    )
+    .unwrap_err();
+    assert_eq!(bad_sig.kind, UpdaterErrorKind::SignatureInvalid);
+
+    // 2. Downgraded version fails closed.
+    let downgrade =
+        check_for_updates(&client, url, "0.3.0", UpdateMode::Installed, &verifying).unwrap_err();
+    assert_eq!(downgrade.kind, UpdaterErrorKind::VersionDowngrade);
+
+    // 3. Equal version succeeds with update_available = false and verified = None.
+    let equal = check_for_updates(&client, url, "0.2.0", UpdateMode::Installed, &verifying)?;
+    assert!(!equal.update_available);
+    assert!(equal.verified.is_none());
+
+    // 4. Newer version produces a sealed VerifiedUpdateManifest, while JSON round-trip NEVER
+    //    serializes or deserializes the sealed handle.
+    let newer = check_for_updates(&client, url, "0.1.0", UpdateMode::Installed, &verifying)?;
+    assert!(newer.verified.is_some());
+    let json = serde_json::to_string(&newer)?;
+    assert!(!json.contains("verified_for_current_version"));
+    let deserialized: UpdateCheckResult = serde_json::from_str(&json)?;
+    assert!(deserialized.verified.is_none());
+    Ok(())
+}
+
+#[test]
+fn dirty_published_at_rejected_in_signed_manifest() -> TestResult {
+    let (signing, verifying) = test_keypair(0xA1);
+    for bad_published_at in [
+        "",
+        "   ",
+        " 2026-12-17T00:00:00Z",
+        "2026-12-17T00:00:00Z ",
+        "\t2026-12-17T00:00:00Z",
+        "2026-12-17T00:00:00Z\n",
+        "2026-12-17\rT00:00:00Z",
+        "2026-12-17\0T00:00:00Z",
+        "2026-12-17T00:00:00Z\u{202E}",
+        "2026-12-17T00:00:00Z\u{2066}",
+        "2026-12-17T00:00:00Z\u{200F}",
+    ] {
+        let mut manifest = sample_manifest("0.2.0", b"a", b"b");
+        manifest.published_at = bad_published_at.to_owned();
+        let envelope = sign_manifest(&signing, &manifest);
+        let err = verify_signed_envelope(&envelope, &verifying).unwrap_err();
+        assert_eq!(
+            err.kind,
+            UpdaterErrorKind::InvalidManifest,
+            "must reject dirty published_at={bad_published_at:?}"
+        );
+    }
+    Ok(())
+}
+
+#[test]
+fn download_verified_installer_never_clobbers_raced_final_path() -> TestResult {
+    let installer_bytes = b"authentic-raced-installer";
+    let manifest = sample_manifest("0.2.0", installer_bytes, b"zip");
+    let verified_manifest = verify_manifest_for_test(&manifest, "0.1.0", UpdateMode::Installed)?;
+    let staging = TempDir::new("race-final");
+
+    let client = StubHttpsClient::with_response(&manifest.installer_url, installer_bytes.to_vec());
+    *client.race_create_final_bytes.lock().unwrap() = Some(b"pre-existing-victim".to_vec());
+
+    let err = download_verified_installer(
+        &client,
+        &verified_manifest,
+        UpdateMode::Installed,
+        staging.path(),
+    )
+    .unwrap_err();
+    assert_eq!(err.kind, UpdaterErrorKind::IoError);
+
+    let entries: Vec<PathBuf> = fs::read_dir(staging.path())?
+        .map(|e| e.unwrap().path())
+        .collect();
+    assert_eq!(
+        entries.len(),
+        1,
+        "only the pre-existing victim file should remain"
+    );
+    assert_eq!(fs::read(&entries[0])?, b"pre-existing-victim");
+    Ok(())
+}
+
+#[test]
+fn staged_installer_lock_blocks_concurrent_writes_and_rejects_open_writers() -> TestResult {
+    let installer_bytes = b"MZ-locked-verified-installer";
+    let manifest = sample_manifest("0.2.0", installer_bytes, b"zip");
+    let verified_manifest = verify_manifest_for_test(&manifest, "0.1.0", UpdateMode::Installed)?;
+    let staging = TempDir::new("staged-lock");
+
+    let client = StubHttpsClient::with_response(&manifest.installer_url, installer_bytes.to_vec());
+    let staged = download_verified_installer(
+        &client,
+        &verified_manifest,
+        UpdateMode::Installed,
+        staging.path(),
+    )?;
+
+    // Acquire RAII read-only lock and verify digest + canonical path.
+    let lock = lock_and_verify_staged_installer_file(staging.path(), &staged.path, &staged.sha256)?;
+    assert_eq!(lock.path(), staged.path.as_path());
+
+    // Concurrent read must still succeed while lock is held (required for launcher exec).
+    assert_eq!(fs::read(&staged.path)?, installer_bytes);
+
+    #[cfg(windows)]
+    {
+        use std::fs::OpenOptions;
+        // Concurrent write and delete MUST fail while VerifiedStagedLock is held.
+        assert!(
+            OpenOptions::new().write(true).open(&staged.path).is_err(),
+            "concurrent write open must be denied while VerifiedStagedLock is held"
+        );
+        assert!(
+            fs::remove_file(&staged.path).is_err(),
+            "concurrent delete must be denied while VerifiedStagedLock is held"
+        );
+    }
+
+    drop(lock);
+
+    // After lock drops, verify_staged_installer_file still succeeds when idle.
+    verify_staged_installer_file(staging.path(), &staged.path, &staged.sha256)?;
+
+    #[cfg(windows)]
+    {
+        use std::fs::OpenOptions;
+        use std::os::windows::fs::OpenOptionsExt;
+        // If another handle holds the staged file open for writing (even sharing read),
+        // lock_and_verify_staged_installer_file MUST fail closed.
+        const FILE_SHARE_READ: u32 = 0x0000_0001;
+        let _writer = OpenOptions::new()
+            .write(true)
+            .share_mode(FILE_SHARE_READ)
+            .open(&staged.path)?;
+        let err =
+            lock_and_verify_staged_installer_file(staging.path(), &staged.path, &staged.sha256)
+                .unwrap_err();
+        assert_eq!(err.kind, UpdaterErrorKind::IoError);
+    }
     Ok(())
 }
 
