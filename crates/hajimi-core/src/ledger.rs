@@ -291,7 +291,7 @@ impl Ledger {
         record: &ActionRecordDraft,
         guard: Option<&AntiRetriggerDraft>,
     ) -> Result<i64> {
-        self.append_internal(record, guard, None, None, None)
+        self.append_internal(record, guard, None, None, &[], None, None)
     }
     pub(crate) fn append_engine(
         &mut self,
@@ -300,7 +300,24 @@ impl Ledger {
         guard: Option<&AntiRetriggerDraft>,
         claim: Option<i64>,
     ) -> Result<i64> {
-        self.append_internal(record, guard, Some(source), claim, None)
+        self.append_internal(record, guard, Some(source), None, &[], claim, None)
+    }
+    pub(crate) fn append_engine_event(
+        &mut self,
+        record: &ActionRecordDraft,
+        source: Option<&Manifest>,
+        post_source_receipt: Option<&Manifest>,
+        extra_targets: &[(String, Option<Manifest>)],
+    ) -> Result<i64> {
+        self.append_internal(
+            record,
+            None,
+            Some(source),
+            post_source_receipt,
+            extra_targets,
+            None,
+            None,
+        )
     }
     pub(crate) fn append_engine_releasing_claim(
         &mut self,
@@ -309,13 +326,16 @@ impl Ledger {
         guard: Option<&AntiRetriggerDraft>,
         release_claim: Option<(i64, i64)>,
     ) -> Result<i64> {
-        self.append_internal(record, guard, Some(source), None, release_claim)
+        self.append_internal(record, guard, Some(source), None, &[], None, release_claim)
     }
+    #[allow(clippy::too_many_arguments)]
     fn append_internal(
         &mut self,
         record: &ActionRecordDraft,
         guard: Option<&AntiRetriggerDraft>,
         engine_source: Option<Option<&Manifest>>,
+        post_source_receipt: Option<&Manifest>,
+        extra_targets: &[(String, Option<Manifest>)],
         claim: Option<i64>,
         release_claim: Option<(i64, i64)>,
     ) -> Result<i64> {
@@ -324,6 +344,9 @@ impl Ledger {
         nonempty(&record.message.key)?;
         if let Some(target) = &record.target {
             nonempty(target)?;
+        }
+        for (extra_path, _) in extra_targets {
+            nonempty(extra_path)?;
         }
         let payload = encode(record)?;
         let filename = record
@@ -339,7 +362,14 @@ impl Ledger {
             params![record.run_id, filename, record.rule_id, record.recorded_at_ms, record.related_record_id, payload])?;
         let id = transaction.last_insert_rowid();
         if let Some(source) = engine_source {
-            review::record_receipts(&transaction, id, record, source)?;
+            review::record_receipts(
+                &transaction,
+                id,
+                record,
+                source,
+                post_source_receipt,
+                extra_targets,
+            )?;
             transaction.execute(
                 "INSERT INTO engine_events(record_id,source_manifest) VALUES(?1,?2)",
                 params![id, source.map(encode).transpose()?],

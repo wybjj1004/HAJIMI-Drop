@@ -502,21 +502,11 @@ fn parse_safe_open_with(destination: &str) -> Option<(String, Vec<String>)> {
     {
         return None;
     }
-    let leaf = components.last()?.to_ascii_lowercase();
-    if matches!(
-        leaf.as_str(),
-        "cmd.exe"
-            | "powershell.exe"
-            | "pwsh.exe"
-            | "wscript.exe"
-            | "cscript.exe"
-            | "mshta.exe"
-            | "rundll32.exe"
-            | "regsvr32.exe"
-            | "conhost.exe"
-            | "bash.exe"
-            | "wsl.exe"
-    ) {
+    let leaf = components.last()?;
+    if crate::planner::BLOCKED_OPEN_WITH_EXECUTABLES
+        .iter()
+        .any(|blocked| leaf.eq_ignore_ascii_case(blocked))
+    {
         return None;
     }
     let arguments = if rest.is_empty() {

@@ -104,45 +104,8 @@ const BLOCKED_PRINT_EXTENSIONS: &[&str] = &[
 ];
 
 /// Shared blocklist of Windows shells, script hosts, interpreters, and LOLBins that MUST NOT be
-/// launched through `OpenWith`.
-pub const BLOCKED_OPEN_WITH_EXECUTABLES: &[&str] = &[
-    "bash.exe",
-    "certutil.exe",
-    "cmd.exe",
-    "cmstp.exe",
-    "conhost.exe",
-    "control.exe",
-    "cscript.exe",
-    "curl.exe",
-    "explorer.exe",
-    "forfiles.exe",
-    "git-bash.exe",
-    "hh.exe",
-    "installutil.exe",
-    "mmc.exe",
-    "msbuild.exe",
-    "mshta.exe",
-    "msiexec.exe",
-    "node.exe",
-    "odbcconf.exe",
-    "pcalua.exe",
-    "powershell.exe",
-    "pwsh.exe",
-    "py.exe",
-    "python.exe",
-    "pythonw.exe",
-    "regsvr32.exe",
-    "rundll32.exe",
-    "schtasks.exe",
-    "sh.exe",
-    "ssh.exe",
-    "tar.exe",
-    "wmic.exe",
-    "wscript.exe",
-    "wsl.exe",
-    "wslhost.exe",
-    "wt.exe",
-];
+/// launched through `OpenWith`. Re-exported from `hajimi-core` as the single source of truth.
+pub use hajimi_core::planner::BLOCKED_OPEN_WITH_EXECUTABLES;
 
 /// Stateless native Windows implementation of the 5 M2 system action provider traits.
 #[derive(Debug, Default, Clone, Copy)]

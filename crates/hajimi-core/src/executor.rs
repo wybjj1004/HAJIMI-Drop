@@ -135,6 +135,12 @@ fn now() -> i64 {
 pub struct ExecutionEvent {
     record: ActionRecordDraft,
     source: Option<Manifest>,
+    /// Post-mutation source manifest for in-place metadata edits (e.g. `ChangeProperties`)
+    /// so `watch_receipts` suppresses the updated mtime while `engine_events` keeps pre-mutation `source`.
+    pub(crate) post_source_receipt: Option<Manifest>,
+    /// Additional target paths (and their post-publish receipts on completion) for multi-output
+    /// actions such as `Split` (`PlanOutput::LocalMulti`), excluding `record.target`.
+    pub(crate) extra_targets: Vec<(String, Option<Manifest>)>,
 }
 impl ExecutionEvent {
     pub fn record(&self) -> &ActionRecordDraft {
@@ -158,7 +164,12 @@ impl ExecutionLedger for Ledger {
         self.start_run(p, t)
     }
     fn append(&mut self, e: &ExecutionEvent) -> Result<i64, LedgerError> {
-        self.append_engine(&e.record, e.source.as_ref(), None, None)
+        self.append_engine_event(
+            &e.record,
+            e.source.as_ref(),
+            e.post_source_receipt.as_ref(),
+            &e.extra_targets,
+        )
     }
     fn finish(
         &mut self,
@@ -432,6 +443,9 @@ impl Executor {
             }
 
             // Phase 2: flush ready batch groups paused at the barrier (preserving chain order).
+            // Defer any `BatchKey::Aggregate` group while another active chain still has an
+            // unreached planned step for that same aggregate target so unequal-depth chains
+            // coalesce into one output file instead of splitting or colliding.
             let mut groups: Vec<(BatchKey, Vec<usize>)> = Vec::new();
             for (pos, state) in states.iter().enumerate() {
                 let chain = &frozen.chains[state.id];
@@ -449,7 +463,22 @@ impl Executor {
             if groups.is_empty() {
                 break 'waves;
             }
-            for (_, members) in groups {
+            let mut ready = Vec::new();
+            let mut deferred = Vec::new();
+            for group in groups {
+                if aggregate_has_future_waiter(&group.0, &states, frozen) {
+                    deferred.push(group);
+                } else {
+                    ready.push(group);
+                }
+            }
+            let to_flush = if ready.is_empty() {
+                // Deterministic cycle break: advance only the first deferred group.
+                deferred.into_iter().take(1).collect()
+            } else {
+                ready
+            };
+            for (_, members) in to_flush {
                 let group_failed = execute_batch_group(
                     platform,
                     services,
@@ -536,10 +565,23 @@ fn execute_single_step(
         recorded_at_ms: now().max(started_at),
         related_record_id: None,
     };
+    let extra_target_paths: Vec<String> = step
+        .output
+        .paths()
+        .into_iter()
+        .filter(|path| step.to.as_deref() != Some(*path))
+        .map(str::to_owned)
+        .collect();
+    let extra_started: Vec<(String, Option<Manifest>)> = extra_target_paths
+        .iter()
+        .map(|path| (path.clone(), None))
+        .collect();
     let binding = platform.bind_ancestors(&frozen.ancestors[id]);
     let intent = match ledger.append(&ExecutionEvent {
         record: event.clone(),
         source: expected.cloned(),
+        post_source_receipt: None,
+        extra_targets: extra_started,
     }) {
         Ok(record_id) => record_id,
         Err(_) => {
@@ -572,21 +614,40 @@ fn execute_single_step(
                 Ok(())
             }
             Ok(actual) if actual == *expected => {
-                match target_matches(platform, step_targets, control) {
+                match verify_join_inputs(platform, frozen, id, index, step, &actual, control) {
                     Err(FsErrorKind::Cancelled) => {
                         event.status = ActionStatus::Cancelled;
                         message = msg("operation_failed");
                         Ok(())
                     }
                     Ok(false) | Err(_) => {
-                        event.status = ActionStatus::Conflict;
-                        message = msg("target_changed");
+                        event.status = ActionStatus::Stale;
+                        message = msg("source_changed");
                         Ok(())
                     }
-                    Ok(true) => {
-                        event.status = ActionStatus::Succeeded;
-                        execute_action(platform, services, step, expected, step_targets, control)
-                    }
+                    Ok(true) => match target_matches(platform, step_targets, control) {
+                        Err(FsErrorKind::Cancelled) => {
+                            event.status = ActionStatus::Cancelled;
+                            message = msg("operation_failed");
+                            Ok(())
+                        }
+                        Ok(false) | Err(_) => {
+                            event.status = ActionStatus::Conflict;
+                            message = msg("target_changed");
+                            Ok(())
+                        }
+                        Ok(true) => {
+                            event.status = ActionStatus::Succeeded;
+                            execute_action(
+                                platform,
+                                services,
+                                step,
+                                expected,
+                                step_targets,
+                                control,
+                            )
+                        }
+                    },
                 }
             }
             _ => {
@@ -601,6 +662,7 @@ fn execute_single_step(
         Ok(())
     };
 
+    let mut extra_receipts: Vec<(String, Option<Manifest>)> = Vec::new();
     if let Err(e) = result {
         event.status = map_fs_error_status(e.kind);
         event.committed = e.committed;
@@ -609,7 +671,6 @@ fn execute_single_step(
     } else if event.status == ActionStatus::Succeeded {
         match &step.action {
             ActionSpec::Delete { .. }
-            | ActionSpec::CreateShortcut { .. }
             | ActionSpec::ChangeProperties { .. }
             | ActionSpec::Print { .. }
             | ActionSpec::OpenWith { .. } => {
@@ -617,11 +678,18 @@ fn execute_single_step(
             }
             ActionSpec::Ignore { .. } => {}
             _ => {
-                // Drain part receipts for multi-output Split so no stale entries remain.
                 if let Some(to) = &step.to {
-                    for extra in step.output.paths() {
-                        if extra != to.as_str() {
-                            let _ = platform.take_publish_receipt(Path::new(extra));
+                    let mut missing_extra_receipt = false;
+                    for extra in &extra_target_paths {
+                        match platform.take_publish_receipt(Path::new(extra)) {
+                            Some(m) => {
+                                state.known.insert(extra.clone(), m.clone());
+                                extra_receipts.push((extra.clone(), Some(m)));
+                            }
+                            None => {
+                                missing_extra_receipt = true;
+                                extra_receipts.push((extra.clone(), None));
+                            }
                         }
                     }
                     match platform.take_publish_receipt(Path::new(to)) {
@@ -629,6 +697,10 @@ fn execute_single_step(
                             state.known.insert(to.clone(), m.clone());
                             event.verification = Some(m);
                             event.committed = true;
+                            if missing_extra_receipt {
+                                report.uncertain = true;
+                                message = msg("committed_evidence_unavailable");
+                            }
                         }
                         None => {
                             event.committed = true;
@@ -640,12 +712,15 @@ fn execute_single_step(
             }
         }
     }
-    if event.committed
-        && event.verification.is_none()
-        && !matches!(step.action, ActionSpec::CreateShortcut { .. })
-    {
+    if event.committed && event.verification.is_none() {
         if let Some(to) = &step.to {
             event.verification = platform.take_publish_receipt(Path::new(to));
+        }
+    }
+    if extra_receipts.is_empty() && !extra_target_paths.is_empty() {
+        for extra in &extra_target_paths {
+            let receipt = platform.take_publish_receipt(Path::new(extra));
+            extra_receipts.push((extra.clone(), receipt));
         }
     }
 
@@ -663,6 +738,7 @@ fn execute_single_step(
             state.stopped = true;
         }
     }
+    let mut post_source_receipt: Option<Manifest> = None;
     if matches!(event.status, ActionStatus::Succeeded) {
         if removes_step_source(&step.action) {
             state.known.remove(&step.from);
@@ -686,7 +762,8 @@ fn execute_single_step(
                             .filter(|(k, _)| !k.as_os_str().is_empty())
                             .all(|(k, v)| updated.entries.get(k) == Some(v));
                     if same_root && same_children {
-                        state.known.insert(step.from.clone(), updated);
+                        state.known.insert(step.from.clone(), updated.clone());
+                        post_source_receipt = Some(updated);
                     }
                 }
             }
@@ -701,6 +778,8 @@ fn execute_single_step(
         .append(&ExecutionEvent {
             record: event,
             source: expected.cloned(),
+            post_source_receipt,
+            extra_targets: extra_receipts,
         })
         .is_err()
     {
@@ -771,6 +850,8 @@ fn execute_batch_group(
         let intent_id = match ledger.append(&ExecutionEvent {
             record: event.clone(),
             source: expected_source.clone(),
+            post_source_receipt: None,
+            extra_targets: Vec::new(),
         }) {
             Ok(record_id) => record_id,
             Err(_) => {
@@ -1039,6 +1120,8 @@ fn execute_batch_group(
             .append(&ExecutionEvent {
                 record: item.event,
                 source: item.expected_source,
+                post_source_receipt: None,
+                extra_targets: Vec::new(),
             })
             .is_err()
         {
@@ -1048,6 +1131,183 @@ fn execute_batch_group(
         }
     }
     any_failed
+}
+
+const MAX_SHORTCUT_BYTES: usize = 1024 * 1024;
+
+fn aggregate_has_future_waiter(
+    key: &BatchKey,
+    states: &[ChainState],
+    frozen: &crate::planner::VerifiedPlan,
+) -> bool {
+    if !matches!(key, BatchKey::Aggregate(..)) {
+        return false;
+    }
+    states.iter().any(|state| {
+        if state.stopped {
+            return false;
+        }
+        let chain = &frozen.chains[state.id];
+        chain
+            .steps
+            .iter()
+            .skip(state.cursor.saturating_add(1))
+            .any(|step| {
+                matches!(step.status, StepStatus::Planned) && batch_key(step).as_ref() == Some(key)
+            })
+    })
+}
+
+fn verify_join_inputs(
+    platform: &dyn FsPlatform,
+    frozen: &crate::planner::VerifiedPlan,
+    chain_id: usize,
+    step_index: usize,
+    step: &PlanStep,
+    actual_from: &Manifest,
+    control: &mut dyn OperationControl,
+) -> Result<bool, FsErrorKind> {
+    if !matches!(step.action, ActionSpec::Join { .. }) {
+        return Ok(true);
+    }
+    let Some(expected_inputs) = frozen.join_inputs.get(&(chain_id, step_index)) else {
+        return Ok(false);
+    };
+    let from_path = Path::new(&step.from);
+    control.checkpoint(Checkpoint::BeforeVerify, from_path, from_path)?;
+    let Ok(discovered) = split_join::discover_join_parts(platform, from_path) else {
+        return Ok(false);
+    };
+    let mut current_paths = BTreeSet::new();
+    for path in discovered
+        .part_paths
+        .iter()
+        .chain(discovered.manifest_path.iter())
+    {
+        let Some(raw) = path.to_str() else {
+            return Ok(false);
+        };
+        current_paths.insert(raw.replace('\\', "/"));
+    }
+    if current_paths.len() != expected_inputs.len()
+        || !current_paths
+            .iter()
+            .all(|path| expected_inputs.contains_key(path))
+    {
+        return Ok(false);
+    }
+    for (path, expected_manifest) in expected_inputs {
+        if path == &step.from {
+            if actual_from != expected_manifest {
+                return Ok(false);
+            }
+            continue;
+        }
+        match manifest_with_control(platform, Path::new(path), control) {
+            Ok(actual) if actual == *expected_manifest => {}
+            Err(FsErrorKind::Cancelled) => return Err(FsErrorKind::Cancelled),
+            _ => return Ok(false),
+        }
+    }
+    Ok(true)
+}
+
+fn write_staged_shortcut(
+    platform: &dyn FsPlatform,
+    target: &Path,
+    bytes: &[u8],
+    publish_mode: &PublishMode,
+    source_id: Option<&[u8]>,
+    control: &mut dyn OperationControl,
+) -> Result<(), FsError> {
+    use crate::crypto::{
+        hash_file_entry, single_file_manifest, validate_absolute_file_path,
+        validate_target_availability, OwnedTemps,
+    };
+    use sha2::{Digest, Sha256};
+    use std::io::Write;
+    use std::sync::atomic::{AtomicU64, Ordering};
+
+    static NEXT_LNK_TEMP: AtomicU64 = AtomicU64::new(0);
+    if bytes.is_empty() || bytes.len() > MAX_SHORTCUT_BYTES {
+        return Err(error(FsErrorKind::Verification, false));
+    }
+
+    let mut owned = OwnedTemps::new(platform);
+    let mut committed = false;
+    let forbidden: Vec<&[u8]> = source_id.into_iter().collect();
+
+    let result: Result<(), FsError> = (|| {
+        validate_absolute_file_path(platform, target).map_err(|k| error(k, false))?;
+        validate_target_availability(platform, target, publish_mode, &forbidden, control)
+            .map_err(|k| error(k, false))?;
+
+        let parent = target
+            .parent()
+            .ok_or_else(|| error(FsErrorKind::InvalidPath, false))?;
+        let temp = parent.join(format!(
+            ".hajimi-lnk-{}-{}",
+            std::process::id(),
+            NEXT_LNK_TEMP.fetch_add(1, Ordering::Relaxed)
+        ));
+        let (mut out_file, owned_meta) = owned
+            .create_file(&temp)
+            .map_err(|e| error(io_kind(e), false))?;
+        control
+            .checkpoint(Checkpoint::CopyChunk, target, &temp)
+            .map_err(|k| error(k, false))?;
+        out_file
+            .write_all(bytes)
+            .map_err(|e| error(io_kind(e), false))?;
+        out_file.flush().map_err(|e| error(io_kind(e), false))?;
+        out_file.sync_all().map_err(|e| error(io_kind(e), false))?;
+        drop(out_file);
+
+        let expected_sha: [u8; 32] = Sha256::digest(bytes).into();
+        control
+            .checkpoint(Checkpoint::BeforeVerify, target, &temp)
+            .map_err(|k| error(k, false))?;
+        let staged_entry =
+            hash_file_entry(platform, &temp, control).map_err(|k| error(k, false))?;
+        if staged_entry.metadata.identity != owned_meta.identity
+            || staged_entry.metadata.size != bytes.len() as u64
+            || staged_entry.sha256 != Some(expected_sha)
+        {
+            return Err(error(FsErrorKind::Verification, false));
+        }
+
+        control
+            .checkpoint(Checkpoint::BeforePublish, target, &temp)
+            .map_err(|k| error(k, false))?;
+        let staged_manifest = single_file_manifest(staged_entry);
+        match publish_mode {
+            PublishMode::NoReplace => {
+                owned
+                    .publish_noreplace(&temp, target, &staged_manifest)
+                    .map_err(|e| error(io_kind(e), false))?;
+            }
+            PublishMode::ReplaceVerified {
+                existing,
+                trash_existing,
+            } => {
+                owned.publish_replace(
+                    &temp,
+                    target,
+                    &staged_manifest,
+                    existing,
+                    *trash_existing,
+                )?;
+            }
+        }
+        committed = true;
+        Ok(())
+    })();
+
+    result.map_err(|mut err| {
+        err.committed |= committed;
+        err.cleanup_failures.extend(owned.cleanup());
+        err
+    })
 }
 
 fn removes_step_source(action: &ActionSpec) -> bool {
@@ -1271,26 +1531,14 @@ fn execute_action(
                 .is_some_and(|e| e.metadata.kind == NodeKind::Directory);
             let working_dir = (!source_is_dir).then(|| from.parent()).flatten();
             let publish = single_target_publish_mode(step, step_targets);
-            match publish {
-                PublishMode::NoReplace => svc
-                    .create_shortcut(from, target, arguments, description, working_dir, false)
-                    .map_err(|e| fs_from_localized(e, false)),
-                PublishMode::ReplaceVerified {
-                    existing,
-                    trash_existing: true,
-                } => {
-                    let isolation = temp_path(target).map_err(|k| error(k, false))?;
-                    platform.trash_verified(target, &isolation, &existing)?;
-                    svc.create_shortcut(from, target, arguments, description, working_dir, false)
-                        .map_err(|e| fs_from_localized(e, true))
-                }
-                PublishMode::ReplaceVerified {
-                    trash_existing: false,
-                    ..
-                } => svc
-                    .create_shortcut(from, target, arguments, description, working_dir, true)
-                    .map_err(|e| fs_from_localized(e, false)),
-            }
+            let bytes = svc
+                .render_shortcut_bytes(from, arguments, description, working_dir)
+                .map_err(|e| fs_from_localized(e, false))?;
+            let source_id = expected
+                .entries
+                .get(Path::new(""))
+                .map(|e| e.metadata.identity.as_slice());
+            write_staged_shortcut(platform, target, &bytes, &publish, source_id, control)
         }
         ActionSpec::ChangeProperties {
             read_only,

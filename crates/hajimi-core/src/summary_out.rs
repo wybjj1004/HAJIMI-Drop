@@ -16,8 +16,7 @@ use crate::{
 use chrono::{DateTime, SecondsFormat, Utc};
 use sha2::{Digest, Sha256};
 use std::{
-    fmt::Write as FmtWrite,
-    io::Write,
+    io::{self, Write},
     path::{Path, PathBuf},
     sync::atomic::{AtomicU64, Ordering},
 };
@@ -109,16 +108,18 @@ fn format_modified_utc(seconds: Option<i64>) -> String {
 }
 
 /// Escapes a CSV cell per RFC 4180 and neutralizes spreadsheet formula injection.
-/// Any cell whose value (or first non-ASCII-whitespace character) begins with `=`, `+`, `-`,
-/// `@`, `\t`, or `\r` is prefixed with a leading single quote (`'`) before RFC 4180 quoting.
+/// Any cell whose first character is `=`, `+`, `-`, `@`, a control character, or UTF-8 BOM
+/// (`\u{FEFF}`), or whose first non-whitespace, non-control, non-BOM character is `=`, `+`, `-`,
+/// or `@`, is prefixed with a leading single quote (`'`) before RFC 4180 quoting.
 pub fn escape_csv_cell(raw: &str) -> String {
     let clean = raw.replace('\0', "");
     let first = clean.chars().next();
-    let first_non_space = clean
+    let first_significant = clean
         .chars()
-        .find(|c| !matches!(c, ' ' | '\t' | '\r' | '\n'));
-    let needs_formula_guard = matches!(first, Some('=' | '+' | '-' | '@' | '\t' | '\r'))
-        || matches!(first_non_space, Some('=' | '+' | '-' | '@'));
+        .find(|&c| !c.is_whitespace() && !c.is_control() && c != '\u{FEFF}');
+    let needs_formula_guard = first
+        .is_some_and(|c| matches!(c, '=' | '+' | '-' | '@') || c.is_control() || c == '\u{FEFF}')
+        || matches!(first_significant, Some('=' | '+' | '-' | '@'));
     let guarded = if needs_formula_guard {
         format!("'{clean}")
     } else {
@@ -154,6 +155,11 @@ fn escape_markdown_cell(raw: &str) -> String {
         match ch {
             '\\' => out.push_str("\\\\"),
             '|' => out.push_str("\\|"),
+            '[' => out.push_str("\\["),
+            ']' => out.push_str("\\]"),
+            '(' => out.push_str("\\("),
+            ')' => out.push_str("\\)"),
+            '`' => out.push_str("\\`"),
             '<' => out.push_str("&lt;"),
             '>' => out.push_str("&gt;"),
             '\r' | '\n' => out.push(' '),
@@ -264,14 +270,64 @@ pub fn safe_gallery_src(gallery_target: &Path, item_path: &str) -> Option<String
     Some(uri)
 }
 
-/// Renders a file list in the requested [`ListFormat`].
+fn size_limit_exceeded() -> FsError {
+    custom_error(
+        FsErrorKind::Unsupported,
+        "summary_out.size_limit_exceeded",
+        false,
+    )
+}
+
+fn push_bounded(out: &mut String, chunk: &str, limit: Option<usize>) -> Result<(), FsError> {
+    if let Some(max_bytes) = limit {
+        if out.len().saturating_add(chunk.len()) > max_bytes {
+            return Err(size_limit_exceeded());
+        }
+    }
+    out.push_str(chunk);
+    Ok(())
+}
+
+struct BoundedJsonWriter {
+    buf: Vec<u8>,
+    limit: usize,
+    exceeded: bool,
+}
+
+impl BoundedJsonWriter {
+    fn new(limit: usize) -> Self {
+        Self {
+            buf: Vec::new(),
+            limit,
+            exceeded: false,
+        }
+    }
+}
+
+impl Write for BoundedJsonWriter {
+    fn write(&mut self, data: &[u8]) -> io::Result<usize> {
+        if self.buf.len().saturating_add(data.len()) > self.limit {
+            self.exceeded = true;
+            return Err(io::Error::other("summary size limit exceeded"));
+        }
+        self.buf.extend_from_slice(data);
+        Ok(data.len())
+    }
+
+    fn flush(&mut self) -> io::Result<()> {
+        Ok(())
+    }
+}
+
+/// Renders a file list in the requested [`ListFormat`], enforcing [`MAX_SUMMARY_BYTES`] incrementally.
 pub fn render_list(items: &[SummaryItem], format: ListFormat) -> Result<String, FsError> {
+    let limit = Some(MAX_SUMMARY_BYTES);
     match format {
         ListFormat::Txt => {
             let mut out = String::new();
             for item in items {
-                out.push_str(&strip_line_breaks(&item.path));
-                out.push('\n');
+                let line = format!("{}\n", strip_line_breaks(&item.path));
+                push_bounded(&mut out, &line, limit)?;
             }
             Ok(out)
         }
@@ -281,11 +337,8 @@ pub fn render_list(items: &[SummaryItem], format: ListFormat) -> Result<String, 
                 let name = escape_csv_cell(&item.name);
                 let path = escape_csv_cell(&item.path);
                 let modified = escape_csv_cell(&format_modified_utc(item.modified_unix_seconds));
-                let _ = writeln!(
-                    out,
-                    "{name},{path},{},{modified},{}\r",
-                    item.size, item.is_dir
-                );
+                let line = format!("{name},{path},{},{modified},{}\r\n", item.size, item.is_dir);
+                push_bounded(&mut out, &line, limit)?;
             }
             Ok(out)
         }
@@ -311,14 +364,25 @@ pub fn render_list(items: &[SummaryItem], format: ListFormat) -> Result<String, 
                     }
                 })
                 .collect();
-            let mut json = serde_json::to_string_pretty(&rows).map_err(|_| {
+            let mut writer = BoundedJsonWriter::new(MAX_SUMMARY_BYTES.saturating_sub(1));
+            if serde_json::to_writer_pretty(&mut writer, &rows).is_err() {
+                if writer.exceeded {
+                    return Err(size_limit_exceeded());
+                }
+                return Err(custom_error(
+                    FsErrorKind::Verification,
+                    "summary_out.render_failed",
+                    false,
+                ));
+            }
+            let mut json = String::from_utf8(writer.buf).map_err(|_| {
                 custom_error(
                     FsErrorKind::Verification,
                     "summary_out.render_failed",
                     false,
                 )
             })?;
-            json.push('\n');
+            push_bounded(&mut json, "\n", limit)?;
             Ok(json)
         }
         ListFormat::Markdown => {
@@ -330,11 +394,11 @@ pub fn render_list(items: &[SummaryItem], format: ListFormat) -> Result<String, 
                 let path = escape_markdown_cell(&item.path);
                 let modified =
                     escape_markdown_cell(&format_modified_utc(item.modified_unix_seconds));
-                let _ = writeln!(
-                    out,
-                    "| {name} | {path} | {} | {modified} | {} |",
+                let line = format!(
+                    "| {name} | {path} | {} | {modified} | {} |\n",
                     item.size, item.is_dir
                 );
+                push_bounded(&mut out, &line, limit)?;
             }
             Ok(out)
         }
@@ -346,13 +410,13 @@ pub fn render_list(items: &[SummaryItem], format: ListFormat) -> Result<String, 
                 let name = escape_html(&item.name);
                 let path = escape_html(&item.path);
                 let modified = escape_html(&format_modified_utc(item.modified_unix_seconds));
-                let _ = writeln!(
-                    out,
-                    "<tr><td>{name}</td><td>{path}</td><td>{}</td><td>{modified}</td><td>{}</td></tr>",
+                let line = format!(
+                    "<tr><td>{name}</td><td>{path}</td><td>{}</td><td>{modified}</td><td>{}</td></tr>\n",
                     item.size, item.is_dir
                 );
+                push_bounded(&mut out, &line, limit)?;
             }
-            out.push_str("</tbody>\n</table>\n</body>\n</html>\n");
+            push_bounded(&mut out, "</tbody>\n</table>\n</body>\n</html>\n", limit)?;
             Ok(out)
         }
     }
@@ -378,17 +442,21 @@ fn playlist_display_title(item: &SummaryItem) -> String {
     }
 }
 
-/// Renders a playlist in the requested [`PlaylistFormat`] (`M3u8` or `Pls`).
-pub fn render_playlist(items: &[SummaryItem], format: PlaylistFormat) -> String {
+fn render_playlist_checked(
+    items: &[SummaryItem],
+    format: PlaylistFormat,
+    limit: Option<usize>,
+) -> Result<String, FsError> {
     match format {
         PlaylistFormat::M3u8 => {
             let mut out = String::from("#EXTM3U\n");
             for item in items {
                 let display = playlist_display_title(item);
                 let path = strip_line_breaks(&item.path);
-                let _ = writeln!(out, "#EXTINF:-1,{display}\n{path}");
+                let entry = format!("#EXTINF:-1,{display}\n{path}\n");
+                push_bounded(&mut out, &entry, limit)?;
             }
-            out
+            Ok(out)
         }
         PlaylistFormat::Pls => {
             let mut out = String::from("[playlist]\n");
@@ -396,27 +464,39 @@ pub fn render_playlist(items: &[SummaryItem], format: PlaylistFormat) -> String 
                 let n = idx + 1;
                 let path = strip_line_breaks(&item.path);
                 let title = playlist_display_title(item);
-                let _ = writeln!(out, "File{n}={path}\nTitle{n}={title}\nLength{n}=-1");
+                let entry = format!("File{n}={path}\nTitle{n}={title}\nLength{n}=-1\n");
+                push_bounded(&mut out, &entry, limit)?;
             }
-            let _ = writeln!(out, "NumberOfEntries={}\nVersion=2", items.len());
-            out
+            let footer = format!("NumberOfEntries={}\nVersion=2\n", items.len());
+            push_bounded(&mut out, &footer, limit)?;
+            Ok(out)
         }
     }
 }
 
-/// Renders a 100% offline, self-contained HTML5 static image gallery with strict HTML/attribute/URL
-/// escaping, zero `<script>`, zero inline `style=`/`<style>`, zero event handlers, and zero
-/// external URLs.
-pub fn render_gallery(gallery_target: &Path, title: &str, items: &[SummaryItem]) -> String {
+/// Renders a playlist in the requested [`PlaylistFormat`] (`M3u8` or `Pls`).
+pub fn render_playlist(items: &[SummaryItem], format: PlaylistFormat) -> String {
+    render_playlist_checked(items, format, None).unwrap_or_default()
+}
+
+fn render_gallery_checked(
+    gallery_target: &Path,
+    title: &str,
+    items: &[SummaryItem],
+    limit: Option<usize>,
+) -> Result<(String, usize), FsError> {
     let clean_title = strip_line_breaks(title);
     let safe_title = if clean_title.trim().is_empty() {
         "Gallery".to_owned()
     } else {
         escape_html(clean_title.trim())
     };
-    let mut out = format!(
+    let mut out = String::new();
+    let header = format!(
         "<!DOCTYPE html>\n<html lang=\"en\">\n<head>\n<meta charset=\"utf-8\">\n<meta http-equiv=\"Content-Security-Policy\" content=\"default-src 'none'; img-src 'self' file:; style-src 'none'; script-src 'none';\">\n<title>{safe_title}</title>\n</head>\n<body>\n<main>\n<h1>{safe_title}</h1>\n<section>\n"
     );
+    push_bounded(&mut out, &header, limit)?;
+    let mut rendered_count = 0usize;
     for item in items {
         let Some(src) = safe_gallery_src(gallery_target, &item.path) else {
             continue;
@@ -424,9 +504,8 @@ pub fn render_gallery(gallery_target: &Path, title: &str, items: &[SummaryItem])
         let safe_src = escape_html(&src);
         let safe_name = escape_html(&strip_line_breaks(&item.name));
         let safe_modified = escape_html(&format_modified_utc(item.modified_unix_seconds));
-        let _ = writeln!(
-            out,
-            "<figure><img src=\"{safe_src}\" alt=\"{safe_name}\" loading=\"lazy\"><figcaption>{safe_name} ({} bytes{})</figcaption></figure>",
+        let figure = format!(
+            "<figure><img src=\"{safe_src}\" alt=\"{safe_name}\" loading=\"lazy\"><figcaption>{safe_name} ({} bytes{})</figcaption></figure>\n",
             item.size,
             if safe_modified.is_empty() {
                 String::new()
@@ -434,9 +513,20 @@ pub fn render_gallery(gallery_target: &Path, title: &str, items: &[SummaryItem])
                 format!(", {safe_modified}")
             }
         );
+        push_bounded(&mut out, &figure, limit)?;
+        rendered_count += 1;
     }
-    out.push_str("</section>\n</main>\n</body>\n</html>\n");
-    out
+    push_bounded(&mut out, "</section>\n</main>\n</body>\n</html>\n", limit)?;
+    Ok((out, rendered_count))
+}
+
+/// Renders a 100% offline, self-contained HTML5 static image gallery with strict HTML/attribute/URL
+/// escaping, zero `<script>`, zero inline `style=`/`<style>`, zero event handlers, and zero
+/// external URLs.
+pub fn render_gallery(gallery_target: &Path, title: &str, items: &[SummaryItem]) -> String {
+    render_gallery_checked(gallery_target, title, items, None)
+        .map(|(html, _)| html)
+        .unwrap_or_default()
 }
 
 fn write_atomic_bytes(
@@ -540,7 +630,7 @@ pub fn write_playlist(
     publish_mode: &PublishMode,
     control: &mut dyn OperationControl,
 ) -> Result<SummaryOutcome, FsError> {
-    let rendered = render_playlist(items, format);
+    let rendered = render_playlist_checked(items, format, Some(MAX_SUMMARY_BYTES))?;
     write_atomic_bytes(
         platform,
         target,
@@ -560,12 +650,13 @@ pub fn write_gallery(
     publish_mode: &PublishMode,
     control: &mut dyn OperationControl,
 ) -> Result<SummaryOutcome, FsError> {
-    let rendered = render_gallery(target, title, items);
+    let (rendered, rendered_count) =
+        render_gallery_checked(target, title, items, Some(MAX_SUMMARY_BYTES))?;
     write_atomic_bytes(
         platform,
         target,
         rendered.as_bytes(),
-        items.len(),
+        rendered_count,
         publish_mode,
         control,
     )

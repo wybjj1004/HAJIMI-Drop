@@ -323,10 +323,10 @@ fn create_list_all_five_formats_and_csv_formula_injection_defense() -> TestResul
     assert_eq!(arr[1]["is_dir"], true);
     assert!(arr[1]["modified_utc"].is_null());
 
-    // Markdown: escapes |, \, <, >, line breaks.
+    // Markdown: escapes |, \, [, ], (, ), `, <, >, line breaks.
     let md = render_list(&items, ListFormat::Markdown)?;
     assert!(md.contains("\\|"));
-    assert!(md.contains("&lt;script&gt;alert(1)&lt;/script&gt;"));
+    assert!(md.contains("&lt;script&gt;alert\\(1\\)&lt;/script&gt;"));
     assert!(!md.contains("<script>"));
 
     // Html: strict entity escaping, zero script/style/event-handlers/external links.
@@ -633,5 +633,114 @@ fn s5_05_locale_keys_exist_in_en_and_zh_with_identical_placeholders() -> TestRes
             "missing zh key {key}"
         );
     }
+    Ok(())
+}
+
+#[test]
+fn s5_r3_p2_csv_bom_control_markdown_links_gallery_count_and_incremental_cap() -> TestResult {
+    // 1. CSV formula neutralization skips BOM, Unicode whitespace, and control chars
+    // and guards leading control/BOM characters.
+    assert_eq!(escape_csv_cell("\u{FEFF}=1+1"), "'\u{FEFF}=1+1");
+    assert_eq!(escape_csv_cell("\u{000B}=1+1"), "'\u{000B}=1+1");
+    assert_eq!(escape_csv_cell("\u{0007}+cmd"), "'\u{0007}+cmd");
+    assert_eq!(escape_csv_cell("\u{FEFF}hello"), "'\u{FEFF}hello");
+    assert_eq!(escape_csv_cell("\u{000B}hello"), "'\u{000B}hello");
+    assert_eq!(
+        escape_csv_cell("\u{00A0}@SUM(1,1)"),
+        "\"'\u{00A0}@SUM(1,1)\""
+    );
+    assert_eq!(escape_csv_cell("normal.txt"), "normal.txt");
+
+    // 2. Markdown cell escapes link & inline-code metacharacters.
+    let md = render_list(
+        &[SummaryItem {
+            path: "C:/dir/[a](https://evil.example)`code`.txt".into(),
+            name: "[a](https://evil.example)`code`".into(),
+            size: 10,
+            ..Default::default()
+        }],
+        ListFormat::Markdown,
+    )?;
+    assert!(md.contains("\\[a\\]\\(https://evil.example\\)\\`code\\`"));
+    assert!(!md.contains("[a](https://evil.example)"));
+
+    // 3. write_gallery skips unsafe/non-local URLs and reports exact rendered figure count.
+    let fx = Fixture::new();
+    let gallery_path = fx.p("gallery.html");
+    let mixed_items = vec![
+        SummaryItem {
+            path: fx.p("ok.png").to_string_lossy().replace('\\', "/"),
+            name: "ok.png".into(),
+            size: 42,
+            ..Default::default()
+        },
+        SummaryItem {
+            path: "https://evil.example/tracker.png".into(),
+            name: "tracker.png".into(),
+            size: 99,
+            ..Default::default()
+        },
+        SummaryItem {
+            path: "javascript:alert(1)".into(),
+            name: "xss.png".into(),
+            size: 1,
+            ..Default::default()
+        },
+    ];
+    let outcome = write_gallery(
+        &fx,
+        &gallery_path,
+        "Filtered Gallery",
+        &mixed_items,
+        &PublishMode::NoReplace,
+        &mut NoCancellation,
+    )?;
+    assert_eq!(outcome.item_count, 1);
+    let html = fs::read_to_string(&gallery_path)?;
+    assert_eq!(html.matches("<figure>").count(), 1);
+    assert!(!html.contains("https://evil.example"));
+    assert!(!html.contains("javascript:"));
+
+    // 4. Incremental MAX_SUMMARY_BYTES enforcement across list/playlist/gallery formats.
+    let big_chunk = "a".repeat(1024 * 1024);
+    let oversized_batch: Vec<SummaryItem> = (0..66)
+        .map(|i| SummaryItem {
+            path: format!("C:/img/{i}_{big_chunk}.png"),
+            name: format!("{i}.png"),
+            size: 1,
+            ..Default::default()
+        })
+        .collect();
+    for format in [
+        ListFormat::Txt,
+        ListFormat::Csv,
+        ListFormat::Json,
+        ListFormat::Markdown,
+        ListFormat::Html,
+    ] {
+        let err = render_list(&oversized_batch, format).unwrap_err();
+        assert_eq!(err.message.key, "summary_out.size_limit_exceeded");
+    }
+    let pl_err = write_playlist(
+        &fx,
+        &fx.p("huge.m3u8"),
+        &oversized_batch,
+        PlaylistFormat::M3u8,
+        &PublishMode::NoReplace,
+        &mut NoCancellation,
+    )
+    .unwrap_err();
+    assert_eq!(pl_err.message.key, "summary_out.size_limit_exceeded");
+    let gal_err = write_gallery(
+        &fx,
+        &fx.p("huge.html"),
+        "Huge",
+        &oversized_batch,
+        &PublishMode::NoReplace,
+        &mut NoCancellation,
+    )
+    .unwrap_err();
+    assert_eq!(gal_err.message.key, "summary_out.size_limit_exceeded");
+    fx.no_temps();
     Ok(())
 }

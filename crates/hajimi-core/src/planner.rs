@@ -115,6 +115,27 @@ pub struct ExecutionPlan {
     pub requires_revalidation: bool,
     pub(crate) frozen: Option<Box<VerifiedPlan>>,
 }
+impl ExecutionPlan {
+    /// Additional filesystem paths consumed by verified multi-input steps (e.g. `Join` sibling
+    /// part files and `.hajimi.parts.json` manifests) beyond `chain.source` and `step.target_paths()`.
+    pub fn extra_consumed_paths(&self) -> Vec<&str> {
+        let Some(frozen) = self.frozen.as_deref() else {
+            return Vec::new();
+        };
+        frozen
+            .join_inputs
+            .values()
+            .flat_map(|inputs| inputs.keys().map(String::as_str))
+            .collect()
+    }
+
+    /// Every source path and verified extra consumed input path referenced by this plan.
+    pub fn consumed_paths(&self) -> Vec<&str> {
+        let mut paths: Vec<&str> = self.chains.iter().map(|c| c.source.path.as_str()).collect();
+        paths.extend(self.extra_consumed_paths());
+        paths
+    }
+}
 #[derive(Debug, Clone, PartialEq)]
 pub(crate) struct VerifiedPlan {
     pub profile_id: String,
@@ -124,6 +145,12 @@ pub(crate) struct VerifiedPlan {
     pub source_audio_tags: Vec<std::collections::BTreeMap<AudioTagField, String>>,
     pub targets: Vec<Vec<std::collections::BTreeMap<String, Option<crate::fs_ops::Manifest>>>>,
     pub ancestors: Vec<Vec<(std::path::PathBuf, Vec<u8>)>>,
+    /// Frozen per-step discovered `Join` inputs (all part files + optional manifest) keyed by
+    /// `(chain_index, step_index)` -> normalized path -> verified `Manifest`.
+    pub join_inputs: std::collections::BTreeMap<
+        (usize, usize),
+        std::collections::BTreeMap<String, crate::fs_ops::Manifest>,
+    >,
 }
 pub struct Planner;
 impl Planner {
@@ -289,11 +316,30 @@ impl Planner {
             .iter()
             .map(|entry| (identity(&entry.path), entry.is_dir))
             .collect();
+        let chain_source_keys: Vec<String> = plan
+            .chains
+            .iter()
+            .map(|c| identity(&c.source.path))
+            .collect();
+        let all_planned_target_keys: Vec<String> = plan
+            .chains
+            .iter()
+            .flat_map(|c| c.steps.iter())
+            .filter(|s| matches!(s.status, StepStatus::Planned))
+            .flat_map(PlanStep::target_paths)
+            .map(identity)
+            .collect();
         let mut sources = Vec::new();
         let mut source_audio_tags = Vec::new();
         let mut targets = Vec::new();
         let mut ancestors = Vec::new();
-        for chain in &plan.chains {
+        let mut join_inputs: std::collections::BTreeMap<
+            (usize, usize),
+            std::collections::BTreeMap<String, crate::fs_ops::Manifest>,
+        > = std::collections::BTreeMap::new();
+        // Track (key, delete_parts, chain_index, step_index) across all verified Join steps.
+        let mut seen_join_keys: Vec<(String, bool, usize, usize)> = Vec::new();
+        for (chain_index, chain) in plan.chains.iter().enumerate() {
             let source = manifest(platform, Path::new(&chain.source.path))
                 .map_err(|_| CoreError::from(problem("source_authority")))?;
             let root = &source.entries[Path::new("")].metadata;
@@ -321,7 +367,8 @@ impl Planner {
                 }
             }
             let mut observed = Vec::new();
-            for step in &chain.steps {
+            let mut chain_join_paths: Vec<String> = Vec::new();
+            for (step_index, step) in chain.steps.iter().enumerate() {
                 if matches!(step.action, ActionSpec::Extract { .. })
                     && matches!(step.status, StepStatus::Planned)
                 {
@@ -334,11 +381,56 @@ impl Planner {
                             }
                         })?;
                 }
-                if matches!(step.action, ActionSpec::Join { .. })
-                    && matches!(step.status, StepStatus::Planned)
-                {
-                    crate::split_join::discover_join_parts(platform, Path::new(&step.from))
-                        .map_err(|_| CoreError::from(problem("join_parts_invalid")))?;
+                if let ActionSpec::Join { delete_parts, .. } = step.action {
+                    if matches!(step.status, StepStatus::Planned) {
+                        let discovered =
+                            crate::split_join::discover_join_parts(platform, Path::new(&step.from))
+                                .map_err(|_| CoreError::from(problem("join_parts_invalid")))?;
+                        let mut step_join_manifests = std::collections::BTreeMap::new();
+                        for part_path in discovered
+                            .part_paths
+                            .iter()
+                            .chain(discovered.manifest_path.iter())
+                        {
+                            let raw = part_path
+                                .to_str()
+                                .ok_or_else(|| CoreError::from(problem("join_parts_invalid")))?;
+                            let norm = checked_path(raw, true)
+                                .map_err(|_| CoreError::from(problem("join_parts_invalid")))?;
+                            let part_key = identity(&norm);
+                            if all_planned_target_keys
+                                .iter()
+                                .any(|target_key| related(&part_key, target_key))
+                            {
+                                return Err(problem("source_target_overlap").into());
+                            }
+                            if delete_parts
+                                && chain_source_keys
+                                    .iter()
+                                    .enumerate()
+                                    .any(|(other_idx, src)| {
+                                        other_idx != chain_index && related(&part_key, src)
+                                    })
+                            {
+                                return Err(problem("protected_source").into());
+                            }
+                            if seen_join_keys.iter().any(
+                                |(other_key, other_deletes, other_c, other_s)| {
+                                    (*other_c, *other_s) != (chain_index, step_index)
+                                        && (delete_parts || *other_deletes)
+                                        && related(&part_key, other_key)
+                                },
+                            ) {
+                                return Err(problem("protected_source").into());
+                            }
+                            let part_manifest = manifest(platform, Path::new(&norm))
+                                .map_err(|_| CoreError::from(problem("join_parts_invalid")))?;
+                            step_join_manifests.insert(norm.clone(), part_manifest);
+                            chain_join_paths.push(norm);
+                            seen_join_keys.push((part_key, delete_parts, chain_index, step_index));
+                        }
+                        join_inputs.insert((chain_index, step_index), step_join_manifests);
+                    }
                 }
                 let step_paths = step.target_paths();
                 let mut step_observed = std::collections::BTreeMap::new();
@@ -414,6 +506,7 @@ impl Planner {
             let mut bound = std::collections::BTreeMap::new();
             for path in std::iter::once(chain.source.path.as_str())
                 .chain(chain.steps.iter().flat_map(PlanStep::target_paths))
+                .chain(chain_join_paths.iter().map(String::as_str))
             {
                 for parent in Path::new(path).ancestors().skip(1) {
                     if bound.contains_key(parent) {
@@ -439,6 +532,7 @@ impl Planner {
             source_audio_tags,
             targets,
             ancestors,
+            join_inputs,
         }));
         Ok(plan)
     }
@@ -585,6 +679,8 @@ impl Planner {
             let mut evaluation = evaluator.start();
             let mut alive = true;
             let mut virtualized = false;
+            let mut modified_virtualized = false;
+            let mut chain_aggregates = std::collections::BTreeSet::new();
             while alive {
                 let context = LazyFileContext::from_observations(
                     Candidate {
@@ -592,7 +688,11 @@ impl Planner {
                         is_dir: source.snapshot.is_dir,
                         size_bytes: source.snapshot.size,
                         created: if virtualized { None } else { source.created },
-                        modified: Some(modified),
+                        modified: if modified_virtualized {
+                            None
+                        } else {
+                            Some(modified)
+                        },
                         accessed: if virtualized { None } else { source.accessed },
                         read_only: if virtualized { None } else { source.read_only },
                         hidden: if virtualized { None } else { source.hidden },
@@ -641,12 +741,19 @@ impl Planner {
                         &mut chain_namespace,
                         &protected,
                         &mut batch_resolutions,
+                        &mut chain_aggregates,
+                        virtualized,
+                        modified_virtualized,
                         verified,
                     );
                     match outcome {
                         Ok(Effect::Current(path)) => {
                             current = path;
                             virtualized = true;
+                        }
+                        Ok(Effect::PropertiesChanged { modified_changed }) => {
+                            virtualized = true;
+                            modified_virtualized |= modified_changed;
                         }
                         Ok(Effect::Gone) => alive = false,
                         Ok(Effect::Unchanged) => {}
@@ -761,6 +868,7 @@ struct Occupant {
 type Namespace = std::collections::BTreeMap<String, Occupant>;
 enum Effect {
     Current(String),
+    PropertiesChanged { modified_changed: bool },
     Gone,
     Unchanged,
 }
@@ -832,6 +940,9 @@ fn plan_action(
     namespace: &mut Namespace,
     protected: &std::collections::BTreeSet<String>,
     batch_resolutions: &mut BatchResolutions,
+    chain_aggregates: &mut std::collections::BTreeSet<String>,
+    virtualized: bool,
+    modified_virtualized: bool,
     verified: bool,
 ) -> Result<Effect, LocalizedMessage> {
     use crate::{ContinueWith, Template, TemplateContext, TemplateMode};
@@ -884,7 +995,9 @@ fn plan_action(
         } => {
             validate_change_properties(*read_only, *hidden, *modified_unix_seconds)
                 .map_err(|e| e.message)?;
-            return Ok(Effect::Unchanged);
+            return Ok(Effect::PropertiesChanged {
+                modified_changed: modified_unix_seconds.is_some(),
+            });
         }
         ActionSpec::Print { .. } => {
             if source.snapshot.is_dir {
@@ -915,6 +1028,9 @@ fn plan_action(
         {
             return Err(problem("regular_file_required"));
         }
+        ActionSpec::Join { .. } if virtualized => {
+            return Err(problem("join_parts_invalid"));
+        }
         ActionSpec::CreateShortcut {
             arguments,
             description,
@@ -935,7 +1051,11 @@ fn plan_action(
         parent: parent_path.rsplit('/').next(),
         date: source.date,
         created: source.created.and_then(datetime),
-        modified: seconds.and_then(datetime),
+        modified: if modified_virtualized {
+            None
+        } else {
+            seconds.and_then(datetime)
+        },
         counter: source.counter,
         hash: source.content.sha256.as_deref(),
         id3: (!source.content.audio_tags.is_empty()).then_some(&source.content.audio_tags),
@@ -1083,42 +1203,48 @@ fn plan_action(
             agg_key.clone(),
             conflict_policy_tag(policy),
         );
-        if let Some(existing_res) = batch_resolutions.get(&res_key).cloned() {
-            let resolved_key = identity(&existing_res.resolved_target);
-            if related(&from_key, &resolved_key) {
-                return Err(problem("source_target_overlap"));
-            }
-            if protected.iter().any(|p| related(p, &resolved_key)) {
-                return Err(problem("protected_source"));
-            }
-            check_namespace_ancestors(namespace, &resolved_key)?;
-            if let Some(occ) = namespace.get(&resolved_key) {
-                if occ.planned && occ.aggregate.as_ref() != Some(&agg_key) {
-                    return Err(problem("planned_target_protected"));
+        let same_chain_res = batch_resolutions.get(&res_key).is_some_and(|res| {
+            !res.skipped && chain_aggregates.contains(&identity(&res.resolved_target))
+        });
+        if !same_chain_res {
+            if let Some(existing_res) = batch_resolutions.get(&res_key).cloned() {
+                let resolved_key = identity(&existing_res.resolved_target);
+                if related(&from_key, &resolved_key) {
+                    return Err(problem("source_target_overlap"));
                 }
-            }
-            step.to = Some(existing_res.resolved_target.clone());
-            step.output = PlanOutput::BatchAggregate(existing_res.resolved_target.clone());
-            step.conflict = existing_res.conflict;
-            if existing_res.skipped {
-                step.status = StepStatus::Skipped;
+                if protected.iter().any(|p| related(p, &resolved_key)) {
+                    return Err(problem("protected_source"));
+                }
+                check_namespace_ancestors(namespace, &resolved_key)?;
+                if let Some(occ) = namespace.get(&resolved_key) {
+                    if occ.planned && occ.aggregate.as_ref() != Some(&agg_key) {
+                        return Err(problem("planned_target_protected"));
+                    }
+                }
+                step.to = Some(existing_res.resolved_target.clone());
+                step.output = PlanOutput::BatchAggregate(existing_res.resolved_target.clone());
+                step.conflict = existing_res.conflict;
+                if existing_res.skipped {
+                    step.status = StepStatus::Skipped;
+                    return Ok(Effect::Unchanged);
+                }
+                chain_aggregates.insert(resolved_key.clone());
+                namespace.insert(
+                    resolved_key,
+                    Occupant {
+                        is_dir: false,
+                        planned: true,
+                        source: false,
+                        aggregate: Some(agg_key),
+                        disk_conflict: step
+                            .conflict
+                            .as_ref()
+                            .filter(|c| !c.within_plan)
+                            .map(|c| c.policy),
+                    },
+                );
                 return Ok(Effect::Unchanged);
             }
-            namespace.insert(
-                resolved_key,
-                Occupant {
-                    is_dir: false,
-                    planned: true,
-                    source: false,
-                    aggregate: Some(agg_key),
-                    disk_conflict: step
-                        .conflict
-                        .as_ref()
-                        .filter(|c| !c.within_plan)
-                        .map(|c| c.policy),
-                },
-            );
-            return Ok(Effect::Unchanged);
         }
 
         let mut target = raw_target;
@@ -1126,18 +1252,21 @@ fn plan_action(
         step.output = PlanOutput::BatchAggregate(target.clone());
         check_namespace_ancestors(namespace, &raw_key)?;
         if let Some(occupied) = namespace.get(&raw_key).cloned() {
-            let compatible_planned = occupied.planned
+            let same_chain_target = same_chain_res || chain_aggregates.contains(&raw_key);
+            let compatible_planned = !same_chain_target
+                && occupied.planned
                 && occupied.aggregate.as_ref() == Some(&agg_key)
                 && occupied.disk_conflict.is_none();
             if !compatible_planned {
+                let within_plan = occupied.planned || same_chain_target;
                 step.conflict = Some(Conflict {
                     policy,
-                    within_plan: occupied.planned,
+                    within_plan,
                 });
                 match policy {
                     ConflictPolicy::Skip => {
                         step.status = StepStatus::Skipped;
-                        if !occupied.planned {
+                        if !within_plan {
                             batch_resolutions.insert(
                                 res_key,
                                 BatchResolution {
@@ -1155,7 +1284,7 @@ fn plan_action(
                         step.output = PlanOutput::BatchAggregate(target.clone());
                     }
                     ConflictPolicy::Overwrite | ConflictPolicy::TrashExisting => {
-                        if occupied.planned || occupied.source {
+                        if within_plan || occupied.source {
                             return Err(problem("planned_target_protected"));
                         }
                         if occupied.is_dir {
@@ -1166,6 +1295,7 @@ fn plan_action(
             }
         }
         let final_key = identity(&target);
+        chain_aggregates.insert(final_key.clone());
         namespace.insert(
             final_key,
             Occupant {
@@ -1591,20 +1721,51 @@ const BLOCKED_PRINT_EXTENSIONS: &[&str] = &[
     "shb", "shs", "sys", "url", "vb", "vbe", "vbs", "vhd", "vhdx", "wsc", "wsf", "wsh",
 ];
 
-const BLOCKED_OPEN_WITH_EXECUTABLES: &[&str] = &[
+/// Single authoritative blocklist of Windows shells, script hosts, interpreters, and LOLBins
+/// that MUST NOT be imported or launched through `OpenWith`.
+pub const BLOCKED_OPEN_WITH_EXECUTABLES: &[&str] = &[
     "bash.exe",
+    "certutil.exe",
     "cmd.exe",
+    "cmstp.exe",
     "conhost.exe",
+    "control.exe",
     "cscript.exe",
+    "curl.exe",
+    "explorer.exe",
+    "forfiles.exe",
+    "git-bash.exe",
+    "hh.exe",
+    "installutil.exe",
+    "mmc.exe",
+    "msbuild.exe",
     "mshta.exe",
+    "msiexec.exe",
+    "node.exe",
+    "odbcconf.exe",
+    "pcalua.exe",
     "powershell.exe",
     "pwsh.exe",
+    "py.exe",
+    "python.exe",
+    "pythonw.exe",
     "regsvr32.exe",
     "rundll32.exe",
+    "schtasks.exe",
     "sh.exe",
+    "ssh.exe",
+    "tar.exe",
+    "wmic.exe",
     "wscript.exe",
     "wsl.exe",
+    "wslhost.exe",
+    "wt.exe",
 ];
+
+const MAX_SHORTCUT_TEXT_UTF16: usize = 32_000;
+const MAX_OPEN_WITH_CMD_LINE_UTF16: usize = 32_767;
+const WINDOWS_TO_UNIX_EPOCH_SECS: i128 = 11_644_473_600;
+const WINDOWS_TICKS_PER_SECOND: i128 = 10_000_000;
 
 fn validate_change_properties(
     read_only: Option<bool>,
@@ -1613,6 +1774,16 @@ fn validate_change_properties(
 ) -> Result<(), CoreError> {
     if read_only.is_none() && hidden.is_none() && modified_unix_seconds.is_none() {
         return Err(problem("empty_properties_update").into());
+    }
+    if let Some(secs) = modified_unix_seconds {
+        let valid = i128::from(secs)
+            .checked_add(WINDOWS_TO_UNIX_EPOCH_SECS)
+            .filter(|&win_secs| win_secs > 0)
+            .and_then(|win_secs| win_secs.checked_mul(WINDOWS_TICKS_PER_SECOND))
+            .is_some_and(|ticks| ticks > 0 && ticks <= i128::from(i64::MAX));
+        if !valid {
+            return Err(problem("mtime_range").into());
+        }
     }
     Ok(())
 }
@@ -1641,19 +1812,29 @@ fn validate_open_with(executable: &str, arguments: &[String]) -> Result<(), Core
     {
         return Err(problem("invalid_executable").into());
     }
-    if arguments.iter().any(|arg| {
-        arg.chars()
-            .any(|c| matches!(c, '\0' | '\r' | '\n') || crate::template::is_bidi_control(c))
-    }) {
-        return Err(problem("invalid_arguments").into());
+    let mut cmd_utf16 = normalized.encode_utf16().count().saturating_add(3);
+    for arg in arguments {
+        if arg
+            .chars()
+            .any(|c| c.is_control() || crate::template::is_bidi_control(c))
+        {
+            return Err(problem("invalid_arguments").into());
+        }
+        cmd_utf16 = cmd_utf16
+            .saturating_add(arg.encode_utf16().count())
+            .saturating_add(3);
+        if cmd_utf16 > MAX_OPEN_WITH_CMD_LINE_UTF16 {
+            return Err(problem("invalid_arguments").into());
+        }
     }
     Ok(())
 }
 
 fn validate_shortcut_params(arguments: &str, description: &str) -> Result<(), CoreError> {
     let invalid = |s: &str| {
-        s.chars()
-            .any(|c| matches!(c, '\0' | '\r' | '\n') || crate::template::is_bidi_control(c))
+        s.encode_utf16().count() >= MAX_SHORTCUT_TEXT_UTF16
+            || s.chars()
+                .any(|c| c.is_control() || crate::template::is_bidi_control(c))
     };
     if invalid(arguments) || invalid(description) {
         return Err(problem("invalid_arguments").into());

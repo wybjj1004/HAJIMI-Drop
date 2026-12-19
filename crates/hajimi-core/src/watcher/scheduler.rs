@@ -914,6 +914,7 @@ fn rule_mutates_path(rule: &Rule) -> bool {
                     continue_with: ContinueWith::Copy,
                     ..
                 }
+                | ActionSpec::ChangeProperties { .. }
         )
     })
 }
@@ -941,6 +942,24 @@ impl WatchScheduler {
         {
             return Err(LocalizedMessage::new("watch.reserved_path"));
         }
+        // Check Join discovered sibling parts & manifest even before review gating so a crafted
+        // `.hajimi.parts.json` targeting app files is rejected immediately as reserved.
+        for step in preview.chains.iter().flat_map(|c| &c.steps).filter(|s| {
+            matches!(s.action, ActionSpec::Join { .. }) && matches!(s.status, StepStatus::Planned)
+        }) {
+            if let Ok(discovered) =
+                crate::split_join::discover_join_parts(platform, Path::new(&step.from))
+            {
+                if discovered
+                    .part_paths
+                    .iter()
+                    .chain(discovered.manifest_path.iter())
+                    .any(|p| self.is_protected(p))
+                {
+                    return Err(LocalizedMessage::new("watch.reserved_path"));
+                }
+            }
+        }
         if has_risk_or_nonplanned(&preview) {
             return Err(review_reason(&preview));
         }
@@ -963,6 +982,13 @@ impl WatchScheduler {
             }
         }
         let frozen = Planner::build_verified(input, platform).map_err(|e| e.message)?;
+        if frozen
+            .extra_consumed_paths()
+            .into_iter()
+            .any(|path| self.is_protected(Path::new(path)))
+        {
+            return Err(LocalizedMessage::new("watch.reserved_path"));
+        }
         if has_risk_or_nonplanned(&frozen) {
             return Err(review_reason(&frozen));
         }
@@ -1051,9 +1077,26 @@ impl WatchScheduler {
             if !record.committed || matches!(record.action, ActionSpec::Delete { .. }) {
                 continue;
             }
+            if matches!(record.action, ActionSpec::ChangeProperties { .. }) {
+                self_move_targets.push(PathBuf::from(&record.source.path));
+                continue;
+            }
             let Some(target) = record.target.as_deref().map(Path::new) else {
                 continue;
             };
+            // Multi-output Split commits `.part0001..N` alongside the `.hajimi.parts.json` target.
+            if let ActionSpec::Split { chunk_bytes, .. } = record.action {
+                if let Some(dest_dir) = target.parent() {
+                    if let Ok(split_plan) = crate::split_join::discover_split_targets(
+                        Path::new(&record.source.path),
+                        record.source.size,
+                        dest_dir,
+                        chunk_bytes,
+                    ) {
+                        self_move_targets.extend(split_plan.part_paths);
+                    }
+                }
+            }
             // Use only the executor's publish receipt. A post-commit directory walk
             // could accidentally suppress unrelated new arrivals.
             if let Some(tree) = &record.verification {

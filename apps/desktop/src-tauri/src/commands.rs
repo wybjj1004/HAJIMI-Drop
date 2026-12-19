@@ -656,7 +656,37 @@ impl Host {
         {
             return Err(invalid());
         }
-        Planner::build_verified(&input, &fs).map_err(io::Error::other)
+        for step in discovered
+            .chains
+            .iter()
+            .flat_map(|chain| &chain.steps)
+            .filter(|step| {
+                matches!(step.action, ActionSpec::Join { .. })
+                    && matches!(step.status, StepStatus::Planned)
+            })
+        {
+            if let Ok(join_parts) =
+                hajimi_core::split_join::discover_join_parts(&fs, Path::new(&step.from))
+            {
+                if join_parts
+                    .part_paths
+                    .iter()
+                    .chain(join_parts.manifest_path.iter())
+                    .any(|path| self.config.scheduler.is_protected(path))
+                {
+                    return Err(invalid());
+                }
+            }
+        }
+        let verified = Planner::build_verified(&input, &fs).map_err(io::Error::other)?;
+        if verified
+            .extra_consumed_paths()
+            .into_iter()
+            .any(|path| self.config.scheduler.is_protected(Path::new(path)))
+        {
+            return Err(invalid());
+        }
+        Ok(verified)
     }
     // One result per input, even when paths cannot enter the core String model.
     fn apply(&mut self, id: &str, inputs: &[PathBuf], notes: &mut Notices) -> Vec<Outcome> {

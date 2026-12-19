@@ -32,6 +32,8 @@ pub(super) fn initialize(db: &mut Connection) -> Result<()> {
                     row.get(0)?,
                     &decode(&row.get::<_, String>(1)?)?,
                     source.as_ref(),
+                    None,
+                    &[],
                 )?;
             }
             let mut queue =
@@ -45,11 +47,32 @@ pub(super) fn initialize(db: &mut Connection) -> Result<()> {
         tx.commit()?;
     }
     ensure_anti_retrigger_path_key(db)?;
+    ensure_watch_extra_intents(db)?;
     cleanup_stale_watch_intents_conn(db)?;
     db.prepare("SELECT path,fingerprint FROM watch_receipts LIMIT 0")?;
     db.prepare("SELECT record_id,path FROM watch_intents LIMIT 0")?;
+    db.prepare("SELECT record_id,path FROM watch_extra_intents LIMIT 0")?;
     db.prepare("SELECT review_id,proof,result_run FROM review_evidence LIMIT 0")?;
     db.prepare("SELECT path_key FROM anti_retrigger LIMIT 0")?;
+    Ok(())
+}
+fn ensure_watch_extra_intents(db: &mut Connection) -> Result<()> {
+    let has_table: bool = db.query_row(
+        "SELECT EXISTS(SELECT 1 FROM sqlite_schema WHERE type='table' AND name='watch_extra_intents')",
+        [],
+        |row| row.get(0),
+    )?;
+    if !has_table || !has_index(db, "watch_extra_pending_path")? {
+        let tx = db.transaction_with_behavior(TransactionBehavior::Immediate)?;
+        tx.execute_batch(
+            "CREATE TABLE IF NOT EXISTS watch_extra_intents(\
+               record_id INTEGER NOT NULL REFERENCES action_records(id),\
+               path TEXT NOT NULL,\
+               PRIMARY KEY(record_id, path));\
+             CREATE INDEX IF NOT EXISTS watch_extra_pending_path ON watch_extra_intents(path);",
+        )?;
+        tx.commit()?;
+    }
     Ok(())
 }
 fn ensure_anti_retrigger_path_key(db: &mut Connection) -> Result<()> {
@@ -99,14 +122,17 @@ fn has_index(db: &Connection, name: &str) -> Result<bool> {
     )?)
 }
 pub(super) fn cleanup_stale_watch_intents_conn(db: &mut Connection) -> Result<usize> {
-    let has_any: bool = db.query_row("SELECT EXISTS(SELECT 1 FROM watch_intents)", [], |row| {
-        row.get(0)
-    })?;
+    let has_any: bool = db.query_row(
+        "SELECT EXISTS(SELECT 1 FROM watch_intents) OR EXISTS(SELECT 1 FROM watch_extra_intents)",
+        [],
+        |row| row.get(0),
+    )?;
     if !has_any {
         return Ok(0);
     }
     let tx = db.transaction_with_behavior(TransactionBehavior::Immediate)?;
-    let removed = tx.execute("DELETE FROM watch_intents", [])?;
+    let removed = tx.execute("DELETE FROM watch_intents", [])?
+        + tx.execute("DELETE FROM watch_extra_intents", [])?;
     tx.commit()?;
     Ok(removed)
 }
@@ -164,6 +190,8 @@ pub(super) fn record_receipts(
     id: i64,
     e: &ActionRecordDraft,
     source: Option<&Manifest>,
+    post_source_receipt: Option<&Manifest>,
+    extra_targets: &[(String, Option<Manifest>)],
 ) -> Result<()> {
     let destination = match e.phase {
         RecordPhase::Undo
@@ -183,7 +211,7 @@ pub(super) fn record_receipts(
         && e.phase == RecordPhase::Execution
         && (e.committed || e.status == ActionStatus::Succeeded)
     {
-        if let Some(tree) = source {
+        if let Some(tree) = post_source_receipt.or(source) {
             guard_tree(db, &e.source.path, tree)?;
         }
     }
@@ -199,6 +227,28 @@ pub(super) fn record_receipts(
             }
             if let Some(intent_id) = e.related_record_id {
                 db.execute("DELETE FROM watch_intents WHERE record_id=?1", [intent_id])?;
+            }
+        }
+    }
+    if e.phase == RecordPhase::Execution {
+        if e.status == ActionStatus::Started {
+            for (extra_path, _) in extra_targets {
+                db.execute(
+                    "INSERT OR IGNORE INTO watch_extra_intents(record_id,path) VALUES(?1,?2)",
+                    params![id, key(Path::new(extra_path))?],
+                )?;
+            }
+        } else {
+            for (extra_path, maybe_tree) in extra_targets {
+                if let Some(tree) = maybe_tree {
+                    guard_tree(db, extra_path, tree)?;
+                }
+            }
+            if let Some(intent_id) = e.related_record_id {
+                db.execute(
+                    "DELETE FROM watch_extra_intents WHERE record_id=?1",
+                    [intent_id],
+                )?;
             }
         }
     }
@@ -236,6 +286,14 @@ impl Ledger {
     pub fn cleanup_stale_watch_intents(&mut self) -> Result<usize> {
         cleanup_stale_watch_intents_conn(&mut self.connection)
     }
+    fn has_pending_watch_intent(&self, path_key: &str) -> Result<bool> {
+        Ok(self.connection.query_row(
+            "SELECT EXISTS(SELECT 1 FROM watch_intents WHERE path=?1) \
+             OR EXISTS(SELECT 1 FROM watch_extra_intents WHERE path=?1)",
+            [path_key],
+            |row| row.get::<_, bool>(0),
+        )?)
+    }
     pub(crate) fn watch_receipt_needs_sha256(
         &self,
         path: &Path,
@@ -243,11 +301,7 @@ impl Ledger {
         mtime_nanos: i128,
     ) -> Result<bool> {
         for ancestor in path.ancestors() {
-            if self.connection.query_row(
-                "SELECT EXISTS(SELECT 1 FROM watch_intents WHERE path=?1)",
-                [key(ancestor)?],
-                |row| row.get::<_, bool>(0),
-            )? {
+            if self.has_pending_watch_intent(&key(ancestor)?)? {
                 return Ok(false);
             }
         }
@@ -271,13 +325,14 @@ impl Ledger {
             }
         }
     }
+    /// Returns whether `path` with content fingerprint `fp` is already suppressed by a pending
+    /// execution watch intent or a durable `watch_receipts` entry.
+    pub fn is_watch_suppressed(&self, path: &Path, fp: &ContentFingerprint) -> Result<bool> {
+        self.already_handled(path, fp)
+    }
     pub(crate) fn already_handled(&self, path: &Path, fp: &ContentFingerprint) -> Result<bool> {
         for ancestor in path.ancestors() {
-            if self.connection.query_row(
-                "SELECT EXISTS(SELECT 1 FROM watch_intents WHERE path=?1)",
-                [key(ancestor)?],
-                |row| row.get::<_, bool>(0),
-            )? {
+            if self.has_pending_watch_intent(&key(ancestor)?)? {
                 return Ok(true);
             }
         }

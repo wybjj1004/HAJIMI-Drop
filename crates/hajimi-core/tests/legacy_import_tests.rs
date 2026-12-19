@@ -331,3 +331,35 @@ fn legacy_import_refuses_rc4_crypto_marks_high_risk_and_maps_safe_m2_actions() -
     );
     Ok(())
 }
+
+#[test]
+fn legacy_import_rejects_sh_and_all_blocked_open_with_lolbins() -> TestResult {
+    let mut ini = String::new();
+    for (idx, exe) in hajimi_core::planner::BLOCKED_OPEN_WITH_EXECUTABLES
+        .iter()
+        .enumerate()
+    {
+        ini.push_str(&format!(
+            "[Blocked{idx}]\nRules=*.txt\nAction=Open With\nDestination=C:\\Tools\\{exe}\n"
+        ));
+    }
+    assert!(hajimi_core::planner::BLOCKED_OPEN_WITH_EXECUTABLES.contains(&"sh.exe"));
+    assert!(hajimi_core::planner::BLOCKED_OPEN_WITH_EXECUTABLES.contains(&"certutil.exe"));
+    assert!(hajimi_core::planner::BLOCKED_OPEN_WITH_EXECUTABLES.contains(&"python.exe"));
+    assert!(hajimi_core::planner::BLOCKED_OPEN_WITH_EXECUTABLES.contains(&"wt.exe"));
+
+    let imported = import_legacy_dropit_ini(&ini)?;
+    assert_eq!(
+        imported.profile.rules.len(),
+        hajimi_core::planner::BLOCKED_OPEN_WITH_EXECUTABLES.len()
+    );
+    for (idx, rule) in imported.profile.rules.iter().enumerate() {
+        assert!(!rule.enabled);
+        assert!(
+            matches!(rule.actions.as_slice(), [ActionSpec::Unknown(_)]),
+            "blocked executable {} must not import as OpenWith",
+            hajimi_core::planner::BLOCKED_OPEN_WITH_EXECUTABLES[idx]
+        );
+    }
+    Ok(())
+}

@@ -1563,3 +1563,120 @@ fn m2_preview_plan_output_high_risk_execution_and_undo_state() -> Result {
     assert!(rows.iter().any(|r| r.undo_state == UndoState::NotSupported));
     Ok(())
 }
+
+#[test]
+fn s5_r3_p0_3_host_drop_blocks_crafted_join_manifest_listing_app_files() -> Result {
+    use hajimi_core::fs_ops::manifest;
+
+    let f = Fixture::new()?;
+    let out_dir = f.0.join("out");
+    fs::create_dir(&out_dir)?;
+    let mut host = Host::open(f.1.clone())?;
+    let saved = host.profile_state()?;
+    let join_profile = json!({
+        "schema_version": 1,
+        "id": "join-guard",
+        "name": "Join Guard",
+        "rules": [
+            {
+                "id": "r-join",
+                "name": "Join",
+                "enabled": true,
+                "target_kind": "file",
+                "filter_mode": "all",
+                "conditions": [],
+                "actions": [
+                    {
+                        "type": "join",
+                        "destination": out_dir.join("joined.bin").to_string_lossy().replace('\\', "/"),
+                        "delete_parts": true,
+                        "conflict_policy": "skip",
+                        "on_error": "stop"
+                    }
+                ]
+            }
+        ]
+    });
+    let _ = host.save_profile(&join_profile.to_string(), true, saved.json.as_deref())?;
+    let fs_plat = WindowsFs::new();
+    let sha_bytes = |bytes: &[u8], tag: &str| -> Result<String> {
+        let tmp = out_dir.join(format!("{tag}.tmp"));
+        fs::write(&tmp, bytes)?;
+        let m = manifest(&fs_plat, &tmp).map_err(|k| format!("{k:?}"))?;
+        fs::remove_file(&tmp)?;
+        let digest = m.entries[Path::new("")].sha256.ok_or("missing sha256")?;
+        Ok(digest.iter().map(|x| format!("{x:02x}")).collect())
+    };
+    let profile_bytes = fs::read(&f.1.profile)?;
+    let db_bytes = fs::read(&f.1.history)?;
+    let mut combined = profile_bytes.clone();
+    combined.extend_from_slice(&db_bytes);
+    let total_sha = sha_bytes(&combined, "combined")?;
+    let profile_sha = sha_bytes(&profile_bytes, "profile")?;
+    let db_sha = sha_bytes(&db_bytes, "history")?;
+    let chunk_bytes = (profile_bytes.len().max(db_bytes.len()) as u64).max(4096);
+    let manifest_path = f.1.profile.with_file_name("evil.hajimi.parts.json");
+    let manifest_json = json!({
+        "schema_version": 1,
+        "original_filename": "joined.bin",
+        "total_bytes": combined.len(),
+        "chunk_bytes": chunk_bytes,
+        "sha256": total_sha,
+        "parts": [
+            {
+                "index": 1,
+                "filename": f.1.profile.file_name().and_then(|n| n.to_str()).unwrap_or("profile.json"),
+                "size": profile_bytes.len(),
+                "sha256": profile_sha
+            },
+            {
+                "index": 2,
+                "filename": f.1.history.file_name().and_then(|n| n.to_str()).unwrap_or("history.sqlite"),
+                "size": db_bytes.len(),
+                "sha256": db_sha
+            }
+        ]
+    });
+    fs::write(&manifest_path, manifest_json.to_string())?;
+    let mut notes = Notices::default();
+    let dropped = host.drop_paths(vec![manifest_path], true, &mut notes);
+    assert!(dropped.is_none());
+    assert!(f.1.profile.is_file());
+    assert!(f.1.history.is_file());
+    assert!(!out_dir.join("joined.bin").exists());
+
+    // Also verify an unlocked protected file (profile.json alone with a decoy sibling) is blocked.
+    let decoy_path = f.1.profile.with_file_name("decoy.part0001");
+    fs::write(&decoy_path, b"decoy-part")?;
+    let mut decoy_combined = b"decoy-part".to_vec();
+    decoy_combined.extend_from_slice(&profile_bytes);
+    let decoy_manifest = f.1.profile.with_file_name("decoy.hajimi.parts.json");
+    let decoy_json = json!({
+        "schema_version": 1,
+        "original_filename": "joined2.bin",
+        "total_bytes": decoy_combined.len(),
+        "chunk_bytes": (profile_bytes.len() as u64).max(4096),
+        "sha256": sha_bytes(&decoy_combined, "decoy_combined")?,
+        "parts": [
+            {
+                "index": 1,
+                "filename": "decoy.part0001",
+                "size": 10,
+                "sha256": sha_bytes(b"decoy-part", "decoy_part")?
+            },
+            {
+                "index": 2,
+                "filename": f.1.profile.file_name().and_then(|n| n.to_str()).unwrap_or("profile.json"),
+                "size": profile_bytes.len(),
+                "sha256": profile_sha
+            }
+        ]
+    });
+    fs::write(&decoy_manifest, decoy_json.to_string())?;
+    let dropped2 = host.drop_paths(vec![decoy_manifest], true, &mut notes);
+    assert!(dropped2.is_none());
+    assert!(f.1.profile.is_file());
+    assert!(!out_dir.join("joined.bin").exists());
+    assert!(!out_dir.join("joined2.bin").exists());
+    Ok(())
+}

@@ -45,12 +45,16 @@ impl Drop for TempDir {
 
 #[derive(Default)]
 struct TestFs {
-    receipts: RefCell<HashMap<PathBuf, Manifest>>,
+    receipts: RefCell<HashMap<String, Manifest>>,
     inject_conflict_after_first_rename: Option<PathBuf>,
     stale_first_binding: Cell<bool>,
     rename_count: Cell<usize>,
     open_read_count: Cell<usize>,
     hidden_override: Option<bool>,
+}
+
+fn testfs_key(path: &Path) -> String {
+    path.to_string_lossy().replace('\\', "/").to_lowercase()
 }
 
 impl FsPlatform for TestFs {
@@ -66,7 +70,7 @@ impl FsPlatform for TestFs {
     }
 
     fn take_publish_receipt(&self, target: &Path) -> Option<Manifest> {
-        self.receipts.borrow_mut().remove(target)
+        self.receipts.borrow_mut().remove(&testfs_key(target))
     }
 
     fn inspect(&self, path: &Path) -> io::Result<NodeMetadata> {
@@ -114,7 +118,7 @@ impl FsPlatform for TestFs {
         if let Some(root) = receipt.entries.get_mut(Path::new("")) {
             root.metadata = self.inspect(to)?;
         }
-        self.receipts.borrow_mut().insert(to.to_path_buf(), receipt);
+        self.receipts.borrow_mut().insert(testfs_key(to), receipt);
         let rename_count = self.rename_count.get() + 1;
         self.rename_count.set(rename_count);
         if rename_count == 1 {
@@ -2080,5 +2084,233 @@ fn auto_watch_executes_safe_create_list_and_extracts_id3_for_playlist(
     )?;
     assert_eq!(events2.len(), 1);
     assert!(matches!(events2[0], SchedulerEvent::ReviewQueued { .. }));
+    Ok(())
+}
+
+#[test]
+fn s5_r3_p1_8_split_into_watched_dir_suppresses_every_part_and_manifest(
+) -> Result<(), Box<dyn std::error::Error>> {
+    use hajimi_core::executor::{Executor, Selection};
+    use hajimi_core::ledger::ContentFingerprint;
+    use hajimi_core::planner::{PlanInput, Planner, SourceSnapshot};
+    use hajimi_core::watcher::scheduler::observe_source_with_platform;
+    use sha2::{Digest, Sha256};
+    use std::time::{Duration, Instant};
+
+    let dir = TempDir::new("s5-r3-split-watch")?;
+    let watch_dir = dir.path().join("watched");
+    let src_dir = dir.path().join("src");
+    fs::create_dir_all(&watch_dir)?;
+    fs::create_dir_all(&src_dir)?;
+
+    let source_path = src_dir.join("archive.bin");
+    let payload: Vec<u8> = (0u8..=255).cycle().take(10_000).collect();
+    fs::write(&source_path, &payload)?;
+
+    let mut profile = Profile::new("p-split", "Split Watch");
+    profile.rules.push(Rule {
+        id: "r-split".into(),
+        name: "Split".into(),
+        enabled: true,
+        target_kind: TargetKind::File,
+        filter_mode: FilterMode::All,
+        conditions: vec![],
+        actions: vec![ActionSpec::Split {
+            destination_dir: watch_dir.to_string_lossy().replace('\\', "/"),
+            chunk_bytes: 4096,
+            delete_source: false,
+            conflict_policy: ConflictPolicy::Skip,
+            on_error: OnError::Stop,
+        }],
+        continue_matching: false,
+    });
+
+    let platform = TestFs::default();
+    let info = platform.inspect(&source_path)?;
+    let meta = fs::symlink_metadata(&source_path)?;
+    let snapshot = SourceSnapshot {
+        path: source_path.to_string_lossy().replace('\\', "/"),
+        size: info.size,
+        mtime_nanos: info.modified.duration_since(UNIX_EPOCH)?.as_nanos() as i128,
+        is_dir: false,
+    };
+    let observed = observe_source_with_platform(
+        snapshot,
+        &meta,
+        &profile,
+        1_700_000_000_000,
+        Some(false),
+        &platform,
+        None,
+    )
+    .map_err(|m| io::Error::other(m.key))?;
+
+    let mut input = PlanInput {
+        profile: profile.clone(),
+        sources: vec![observed],
+        existing: vec![],
+    };
+    hajimi_core::discover_targets_fixed_point(&mut input, &platform)?;
+    let plan = Planner::build_verified(&input, &platform)?;
+    let mut ledger = open_ledger(&dir)?;
+    let report = Executor::execute(
+        &platform,
+        &mut ledger,
+        &plan,
+        &Selection {
+            selected_ids: vec![0],
+            approved_high_risk_ids: vec![],
+        },
+        &mut NoCancellation,
+    )?;
+    assert!(!report.uncertain);
+    assert_eq!(report.results.len(), 1);
+    assert_eq!(report.results[0].status, ActionStatus::Succeeded);
+
+    // Every `.part0001..0003` AND `.hajimi.parts.json` must be registered in watch_receipts.
+    let expected_outputs = [
+        watch_dir.join("archive.part0001"),
+        watch_dir.join("archive.part0002"),
+        watch_dir.join("archive.part0003"),
+        watch_dir.join("archive.bin.hajimi.parts.json"),
+    ];
+    for path in &expected_outputs {
+        assert!(path.is_file(), "expected output {}", path.display());
+        let m = platform.inspect(path)?;
+        let sha: [u8; 32] = Sha256::digest(fs::read(path)?).into();
+        let fp = ContentFingerprint {
+            size: m.size,
+            mtime_nanos: m.modified.duration_since(UNIX_EPOCH)?.as_nanos() as i128,
+            sha256: Some(sha),
+        };
+        assert!(
+            ledger.is_watch_suppressed(path, &fp)?,
+            "watch_receipts must suppress {}",
+            path.display()
+        );
+    }
+
+    // WatchScheduler::suppress_outputs must suppress EVERY split part + manifest in WatchEngine.
+    let folder = WatchFolder {
+        id: "watched".into(),
+        path: watch_dir.clone(),
+        profile_id: "p-split".into(),
+        mode: MonitorMode::Auto,
+        recursive: false,
+    };
+    let router = WatchRouter::new(vec![folder]);
+    let sched = WatchScheduler::new(router.clone());
+    let mut engine = WatchEngine::new(
+        router,
+        WatchConfig {
+            debounce_window: Duration::ZERO,
+            stability_window: Duration::ZERO,
+            rescan_interval: Duration::from_secs(3600),
+            self_move_ttl: Duration::from_secs(5),
+        },
+        |_: &Path| true,
+    )?;
+    let now = Instant::now();
+    sched.suppress_outputs(&mut engine, &report.results, now);
+    for path in &expected_outputs {
+        engine.push_event(path.clone(), now + Duration::from_millis(1));
+    }
+    // Even without ledger, in-memory self-move suppression covers all 3 parts + manifest.
+    let r1 = engine.poll_with_platform(now + Duration::from_millis(10), None, &platform)?;
+    let r2 = engine.poll_with_platform(now + Duration::from_millis(80), None, &platform)?;
+    assert!(r1.is_empty(), "Split outputs must be suppressed: {r1:?}");
+    assert!(
+        r2.is_empty(),
+        "Split outputs must stay suppressed in WatchEngine: {r2:?}"
+    );
+    Ok(())
+}
+
+#[test]
+fn s5_r3_p0_3_watch_scheduler_blocks_crafted_join_manifest_targeting_protected_files(
+) -> Result<(), Box<dyn std::error::Error>> {
+    use sha2::{Digest, Sha256};
+
+    let dir = TempDir::new("s5-r3-join-reserved")?;
+    let watch_dir = dir.path().join("inbox");
+    let out_dir = dir.path().join("out");
+    fs::create_dir_all(&watch_dir)?;
+    fs::create_dir_all(&out_dir)?;
+
+    let protected_file = watch_dir.join("profile.json");
+    fs::write(&protected_file, b"{\"protected\":true}")?;
+    let part1 = watch_dir.join("decoy.part0001");
+    fs::write(&part1, b"decoy-bytes")?;
+
+    let sha_hex = |bytes: &[u8]| -> String {
+        Sha256::digest(bytes)
+            .iter()
+            .map(|b| format!("{b:02x}"))
+            .collect()
+    };
+    let mut combined = b"decoy-bytes".to_vec();
+    combined.extend_from_slice(b"{\"protected\":true}");
+    let manifest_path = watch_dir.join("decoy.hajimi.parts.json");
+    let manifest_json = serde_json::json!({
+        "schema_version": 1,
+        "original_filename": "rejoined.bin",
+        "total_bytes": combined.len(),
+        "chunk_bytes": 4096,
+        "sha256": sha_hex(&combined),
+        "parts": [
+            { "index": 1, "filename": "decoy.part0001", "size": 11, "sha256": sha_hex(b"decoy-bytes") },
+            { "index": 2, "filename": "profile.json", "size": 18, "sha256": sha_hex(b"{\"protected\":true}") }
+        ]
+    });
+    fs::write(&manifest_path, manifest_json.to_string())?;
+
+    for delete_parts in [false, true] {
+        let mut p = Profile::new("profile-inbox", "Join");
+        p.rules.push(Rule {
+            id: "r-join".into(),
+            name: "Join".into(),
+            enabled: true,
+            target_kind: TargetKind::File,
+            filter_mode: FilterMode::All,
+            conditions: vec![],
+            actions: vec![ActionSpec::Join {
+                destination: out_dir
+                    .join("rejoined.bin")
+                    .to_string_lossy()
+                    .replace('\\', "/"),
+                delete_parts,
+                conflict_policy: ConflictPolicy::Skip,
+                on_error: OnError::Stop,
+            }],
+            continue_matching: false,
+        });
+        let profiles = HashMap::from([(p.id.clone(), p)]);
+        let platform = TestFs::default();
+        let mut ledger = open_ledger(&dir)?;
+        let router = WatchRouter::new(vec![WatchFolder {
+            id: "inbox".into(),
+            path: watch_dir.clone(),
+            profile_id: "profile-inbox".into(),
+            mode: MonitorMode::Auto,
+            recursive: false,
+        }]);
+        let mut sched = WatchScheduler::new(router);
+        sched.protect_paths(std::slice::from_ref(&protected_file));
+        let Err(err) = sched.schedule(
+            400,
+            &[ready(&manifest_path, MonitorMode::Auto)?],
+            ScheduleContext {
+                profiles: &profiles,
+                platform: &platform,
+                ledger: &mut ledger,
+                control: &mut NoCancellation,
+            },
+        ) else {
+            return Err("expected watch.reserved_path rejection".into());
+        };
+        assert_eq!(err.message.key, "watch.reserved_path");
+        assert!(protected_file.is_file());
+        assert!(!out_dir.join("rejoined.bin").exists());
+    }
     Ok(())
 }

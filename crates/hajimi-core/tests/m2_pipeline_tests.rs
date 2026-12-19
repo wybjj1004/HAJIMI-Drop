@@ -323,6 +323,7 @@ struct TestM2Services {
     prints: Mutex<Vec<PathBuf>>,
     open_withs: Mutex<Vec<(PathBuf, Vec<String>, PathBuf)>>,
     mutate_mtime_on_props: bool,
+    fail_shortcut: bool,
 }
 
 impl TestM2Services {
@@ -376,6 +377,16 @@ impl M2Services for TestM2Services {
         description: &str,
         _working_dir: Option<&Path>,
     ) -> Result<Vec<u8>, LocalizedMessage> {
+        if self.fail_shortcut {
+            return Err(LocalizedMessage::new("platform.operation_failed"));
+        }
+        self.shortcuts.lock().unwrap().push((
+            target.to_path_buf(),
+            PathBuf::new(),
+            arguments.to_owned(),
+            description.to_owned(),
+            false,
+        ));
         Ok(format!("LNK->{}|{}|{}", target.display(), arguments, description).into_bytes())
     }
 
@@ -1420,4 +1431,651 @@ fn undo_refuses_all_12_m2_actions_with_not_supported_and_no_fs_mutation() -> Tes
     assert!(fx.p("p.m3u8").exists());
     assert!(fx.p("g.html").exists());
     Ok(())
+}
+
+#[test]
+fn s5_r3_p0_3_join_rejects_virtualized_collisions_and_stale_part_drift() -> TestResult {
+    let fx = LocalFs::new("s5-r3-join");
+    let mut ledger = Ledger::open(fx.p("history.sqlite"))?;
+
+    // 1. Join after a virtualizing Move step (via continue_matching) is rejected in Planner.
+    let part1 = fx.write("virt.part0001", b"AAAA");
+    let _part2 = fx.write("virt.part0002", b"BBBB");
+    let mut r_move = Rule {
+        id: "r-move".into(),
+        name: "MoveFirst".into(),
+        enabled: true,
+        target_kind: TargetKind::File,
+        filter_mode: FilterMode::All,
+        conditions: vec![],
+        actions: vec![ActionSpec::Move {
+            destination: fx.s("moved/{filename}"),
+            conflict_policy: ConflictPolicy::Skip,
+            on_error: OnError::Stop,
+        }],
+        continue_matching: true,
+    };
+    let r_join = Rule {
+        id: "r-join".into(),
+        name: "JoinAfterMove".into(),
+        enabled: true,
+        target_kind: TargetKind::File,
+        filter_mode: FilterMode::All,
+        conditions: vec![],
+        actions: vec![ActionSpec::Join {
+            destination: fx.s("out/joined.bin"),
+            delete_parts: false,
+            conflict_policy: ConflictPolicy::Skip,
+            on_error: OnError::Stop,
+        }],
+        continue_matching: false,
+    };
+    let mut p_virt = Profile::new("p-virt", "Virtualized Join");
+    p_virt.rules = vec![r_move.clone(), r_join.clone()];
+    let virt_plan = Planner::build_plan(&PlanInput {
+        profile: p_virt,
+        sources: vec![fx.observe("virt.part0001", &Profile::new("p-virt", "V"))],
+        existing: vec![],
+    })?;
+    assert_eq!(virt_plan.chains[0].steps.len(), 2);
+    assert!(matches!(
+        &virt_plan.chains[0].steps[1].status,
+        StepStatus::Rejected(msg) if msg.params.get("reason").and_then(|v| v.as_str()) == Some("join_parts_invalid")
+    ));
+    let _ = (&part1, &mut r_move);
+
+    // 2. Join { delete_parts: true } whose discovered part2 is another chain's source is rejected.
+    fx.write("col.part0001", b"1111");
+    fx.write("col.part0002", b"2222");
+    fs::create_dir_all(fx.p("out"))?;
+    let mut p_col = Profile::new("p-col", "Join Source Collision");
+    p_col.rules = vec![
+        Rule {
+            id: "r-j".into(),
+            name: "JoinPart1".into(),
+            enabled: true,
+            target_kind: TargetKind::File,
+            filter_mode: FilterMode::All,
+            conditions: vec![Condition::NameGlob {
+                pattern: "*.part0001".into(),
+                case_sensitive: false,
+            }],
+            actions: vec![ActionSpec::Join {
+                destination: fx.s("out/col.bin"),
+                delete_parts: true,
+                conflict_policy: ConflictPolicy::Skip,
+                on_error: OnError::Stop,
+            }],
+            continue_matching: false,
+        },
+        Rule {
+            id: "r-c".into(),
+            name: "CopyPart2".into(),
+            enabled: true,
+            target_kind: TargetKind::File,
+            filter_mode: FilterMode::All,
+            conditions: vec![Condition::NameGlob {
+                pattern: "*.part0002".into(),
+                case_sensitive: false,
+            }],
+            actions: vec![ActionSpec::Copy {
+                destination: fx.s("out/col_copy.bin"),
+                conflict_policy: ConflictPolicy::Skip,
+                continue_with: ContinueWith::Original,
+                on_error: OnError::Stop,
+            }],
+            continue_matching: false,
+        },
+    ];
+    let mut col_input = PlanInput {
+        sources: vec![
+            fx.observe("col.part0001", &p_col),
+            fx.observe("col.part0002", &p_col),
+        ],
+        profile: p_col,
+        existing: vec![],
+    };
+    discover_targets_fixed_point(&mut col_input, &fx)?;
+    let col_err = Planner::build_verified(&col_input, &fx).unwrap_err();
+    assert_eq!(
+        col_err
+            .message
+            .params
+            .get("reason")
+            .and_then(|v| v.as_str()),
+        Some("protected_source")
+    );
+
+    // 3. Join whose planned target collides with its own discovered part0002 is rejected.
+    let p_self_target = single_rule_profile(
+        "p-self-target",
+        vec![ActionSpec::Join {
+            destination: fx.s("col.part0002"),
+            delete_parts: false,
+            conflict_policy: ConflictPolicy::Overwrite,
+            on_error: OnError::Stop,
+        }],
+    );
+    let mut self_input = PlanInput {
+        sources: vec![fx.observe("col.part0001", &p_self_target)],
+        profile: p_self_target,
+        existing: vec![],
+    };
+    discover_targets_fixed_point(&mut self_input, &fx)?;
+    let self_err = Planner::build_verified(&self_input, &fx).unwrap_err();
+    assert_eq!(
+        self_err
+            .message
+            .params
+            .get("reason")
+            .and_then(|v| v.as_str()),
+        Some("source_target_overlap")
+    );
+
+    // 4. Manifestless .part0001: mutating .part0002 between build_verified and execute -> Stale.
+    fx.write("drift.part0001", b"PART1");
+    fx.write("drift.part0002", b"PART2");
+    let p_drift = single_rule_profile(
+        "p-drift",
+        vec![ActionSpec::Join {
+            destination: fx.s("out/drift.bin"),
+            delete_parts: false,
+            conflict_policy: ConflictPolicy::Skip,
+            on_error: OnError::Stop,
+        }],
+    );
+    let drift_plan = build_plan(&fx, p_drift.clone(), &["drift.part0001"]);
+    assert!(drift_plan
+        .extra_consumed_paths()
+        .iter()
+        .any(|p| p.ends_with("drift.part0002")));
+    // Mutate part0002 bytes after preview freeze.
+    fx.write("drift.part0002", b"TAMPERED");
+    let drift_rep = Executor::execute(
+        &fx,
+        &mut ledger,
+        &drift_plan,
+        &sel(vec![0], vec![]),
+        &mut NoCancellation,
+    )?;
+    assert_eq!(drift_rep.results[0].status, ActionStatus::Stale);
+    assert!(!fx.p("out/drift.bin").exists());
+
+    // 5. Adding .part0003 after build_verified -> Stale.
+    let drift_plan2 = build_plan(&fx, p_drift.clone(), &["drift.part0001"]);
+    fx.write("drift.part0003", b"EXTRA");
+    let drift_rep2 = Executor::execute(
+        &fx,
+        &mut ledger,
+        &drift_plan2,
+        &sel(vec![0], vec![]),
+        &mut NoCancellation,
+    )?;
+    assert_eq!(drift_rep2.results[0].status, ActionStatus::Stale);
+    assert!(!fx.p("out/drift.bin").exists());
+
+    // 6. Removing .part0003 after build_verified -> Stale.
+    let drift_plan3 = build_plan(&fx, p_drift, &["drift.part0001"]);
+    fs::remove_file(fx.p("drift.part0003"))?;
+    let drift_rep3 = Executor::execute(
+        &fx,
+        &mut ledger,
+        &drift_plan3,
+        &sel(vec![0], vec![]),
+        &mut NoCancellation,
+    )?;
+    assert_eq!(drift_rep3.results[0].status, ActionStatus::Stale);
+    assert!(!fx.p("out/drift.bin").exists());
+    Ok(())
+}
+
+#[test]
+fn s5_r3_p1_4_create_shortcut_atomic_staging_failure_preserves_existing_and_records_receipts(
+) -> TestResult {
+    let fx = LocalFs::new("s5-r3-lnk");
+    let mut ledger = Ledger::open(fx.p("history.sqlite"))?;
+    fx.write("doc.txt", b"payload");
+    fs::create_dir_all(fx.p("links"))?;
+    let lnk_path = fx.write("links/doc.lnk", b"EXISTING-LNK-CONTENT");
+
+    let lnk_profile = single_rule_profile(
+        "p-lnk-fail",
+        vec![ActionSpec::CreateShortcut {
+            destination: fx.s("links/doc.lnk"),
+            arguments: "--open".into(),
+            description: "Atomic shortcut".into(),
+            conflict_policy: ConflictPolicy::TrashExisting,
+            on_error: OnError::Stop,
+        }],
+    );
+
+    // 1. Failing render_shortcut_bytes under TrashExisting must NOT trash existing .lnk.
+    let failing_svc = TestM2Services {
+        fail_shortcut: true,
+        ..Default::default()
+    };
+    let fail_plan = build_plan(&fx, lnk_profile.clone(), &["doc.txt"]);
+    let fail_rep = Executor::execute_with_services(
+        &fx,
+        Some(&failing_svc),
+        &mut ledger,
+        &fail_plan,
+        &sel(vec![0], vec![0]),
+        &mut NoCancellation,
+    )?;
+    assert_eq!(fail_rep.results[0].status, ActionStatus::Failed);
+    assert!(!fail_rep.results[0].committed);
+    assert!(fx.trashed.lock().unwrap().is_empty());
+    assert_eq!(fs::read(&lnk_path)?, b"EXISTING-LNK-CONTENT");
+
+    // 2. Successful CreateShortcut populates verification receipt and ledger watch_receipts.
+    let ok_svc = TestM2Services::default();
+    let ok_plan = build_plan(&fx, lnk_profile, &["doc.txt"]);
+    let ok_rep = Executor::execute_with_services(
+        &fx,
+        Some(&ok_svc),
+        &mut ledger,
+        &ok_plan,
+        &sel(vec![0], vec![0]),
+        &mut NoCancellation,
+    )?;
+    assert_eq!(ok_rep.results[0].status, ActionStatus::Succeeded);
+    assert!(ok_rep.results[0].committed);
+    let receipt = ok_rep.results[0]
+        .verification
+        .as_ref()
+        .expect("CreateShortcut must capture publish receipt");
+    let root_entry = &receipt.entries[Path::new("")];
+    let fp = hajimi_core::ledger::ContentFingerprint {
+        size: root_entry.metadata.size,
+        mtime_nanos: root_entry
+            .metadata
+            .modified
+            .duration_since(UNIX_EPOCH)?
+            .as_nanos() as i128,
+        sha256: root_entry.sha256,
+    };
+    assert!(ledger.is_watch_suppressed(&lnk_path, &fp)?);
+    assert_eq!(fx.trashed.lock().unwrap().len(), 1);
+    assert!(fs::read_to_string(&lnk_path)?.starts_with("LNK->"));
+    Ok(())
+}
+
+#[test]
+fn s5_r3_p1_7_unequal_depth_aggregate_coalesces_and_same_chain_duplicate_is_detected() -> TestResult
+{
+    let fx = LocalFs::new("s5-r3-batch");
+    let mut ledger = Ledger::open(fx.p("history.sqlite"))?;
+    let svc = TestM2Services::default();
+    fx.write("alpha.txt", b"a");
+    fx.write("beta.txt", b"b");
+
+    // 1. Unequal-depth chains: alpha matches [CopyToClipboard, CreateList], beta matches [CreateList].
+    let mut p_unequal = Profile::new("p-unequal", "Unequal Depth Batch");
+    p_unequal.rules = vec![
+        Rule {
+            id: "r-clip-alpha".into(),
+            name: "ClipAlpha".into(),
+            enabled: true,
+            target_kind: TargetKind::File,
+            filter_mode: FilterMode::All,
+            conditions: vec![Condition::NameGlob {
+                pattern: "alpha.txt".into(),
+                case_sensitive: false,
+            }],
+            actions: vec![ActionSpec::CopyToClipboard {
+                mode: ClipboardMode::Names,
+                on_error: OnError::Stop,
+            }],
+            continue_matching: true,
+        },
+        Rule {
+            id: "r-list-all".into(),
+            name: "ListAll".into(),
+            enabled: true,
+            target_kind: TargetKind::File,
+            filter_mode: FilterMode::All,
+            conditions: vec![],
+            actions: vec![ActionSpec::CreateList {
+                destination: fx.s("out.csv"),
+                format: ListFormat::Csv,
+                conflict_policy: ConflictPolicy::Skip,
+                on_error: OnError::Stop,
+            }],
+            continue_matching: false,
+        },
+    ];
+    let unequal_plan = build_plan(&fx, p_unequal, &["alpha.txt", "beta.txt"]);
+    let rep = Executor::execute_with_services(
+        &fx,
+        Some(&svc),
+        &mut ledger,
+        &unequal_plan,
+        &sel(vec![0, 1], vec![]),
+        &mut NoCancellation,
+    )?;
+    assert!(!rep.uncertain);
+    assert!(rep
+        .results
+        .iter()
+        .all(|r| r.status == ActionStatus::Succeeded));
+    let csv = fs::read_to_string(fx.p("out.csv"))?;
+    assert!(csv.contains("alpha.txt"));
+    assert!(csv.contains("beta.txt"));
+    assert_eq!(csv.lines().count(), 3); // header + 2 rows in one single CSV
+
+    // 2. Same-chain duplicate CreateList via continue_matching is detected in Planner.
+    for (policy, expect_rejected) in [
+        (ConflictPolicy::Skip, false),
+        (ConflictPolicy::Overwrite, true),
+        (ConflictPolicy::RenameNew, false),
+    ] {
+        let mut p_dup = Profile::new("p-dup", "Same Chain Duplicate Aggregate");
+        p_dup.rules = vec![
+            Rule {
+                id: "r-1".into(),
+                name: "First".into(),
+                enabled: true,
+                target_kind: TargetKind::File,
+                filter_mode: FilterMode::All,
+                conditions: vec![],
+                actions: vec![ActionSpec::CreateList {
+                    destination: fx.s("dup.csv"),
+                    format: ListFormat::Csv,
+                    conflict_policy: policy,
+                    on_error: OnError::Stop,
+                }],
+                continue_matching: true,
+            },
+            Rule {
+                id: "r-2".into(),
+                name: "Second".into(),
+                enabled: true,
+                target_kind: TargetKind::File,
+                filter_mode: FilterMode::All,
+                conditions: vec![],
+                actions: vec![ActionSpec::CreateList {
+                    destination: fx.s("dup.csv"),
+                    format: ListFormat::Csv,
+                    conflict_policy: policy,
+                    on_error: OnError::Stop,
+                }],
+                continue_matching: false,
+            },
+        ];
+        let plan = Planner::build_plan(&PlanInput {
+            sources: vec![fx.observe("alpha.txt", &p_dup)],
+            profile: p_dup,
+            existing: vec![],
+        })?;
+        let step1 = &plan.chains[0].steps[1];
+        if expect_rejected {
+            assert!(matches!(
+                &step1.status,
+                StepStatus::Rejected(msg) if msg.params.get("reason").and_then(|v| v.as_str()) == Some("planned_target_protected")
+            ));
+        } else {
+            let conflict = step1
+                .conflict
+                .as_ref()
+                .expect("duplicate same-chain aggregate must record conflict");
+            assert!(conflict.within_plan);
+            if policy == ConflictPolicy::Skip {
+                assert_eq!(step1.status, StepStatus::Skipped);
+            } else {
+                assert_eq!(step1.status, StepStatus::Planned);
+                assert_ne!(step1.to, plan.chains[0].steps[0].to);
+            }
+        }
+    }
+    Ok(())
+}
+
+#[test]
+fn s5_r3_p1_9_change_properties_suppresses_new_mtime_and_virtualizes_followup_rules() -> TestResult
+{
+    let fx = LocalFs::new("s5-r3-props");
+    let mut ledger = Ledger::open(fx.p("history.sqlite"))?;
+    let svc = TestM2Services {
+        mutate_mtime_on_props: true,
+        ..Default::default()
+    };
+    let doc = fx.write("doc.txt", b"property-target");
+    let old_meta = fx.inspect(&doc)?;
+    let old_nanos = old_meta.modified.duration_since(UNIX_EPOCH)?.as_nanos() as i128;
+    let new_unix_secs: i64 = 1_700_000_555;
+    let new_nanos: i128 = i128::from(new_unix_secs) * 1_000_000_000;
+    assert_ne!(old_nanos, new_nanos);
+
+    let prop_profile = single_rule_profile(
+        "p-props-mtime",
+        vec![ActionSpec::ChangeProperties {
+            read_only: None,
+            hidden: None,
+            modified_unix_seconds: Some(new_unix_secs),
+            on_error: OnError::Stop,
+        }],
+    );
+    let plan = build_plan(&fx, prop_profile, &["doc.txt"]);
+    let rep = Executor::execute_with_services(
+        &fx,
+        Some(&svc),
+        &mut ledger,
+        &plan,
+        &sel(vec![0], vec![]),
+        &mut NoCancellation,
+    )?;
+    assert_eq!(rep.results[0].status, ActionStatus::Succeeded);
+
+    let new_meta = fx.inspect(&doc)?;
+    let actual_new_nanos = new_meta.modified.duration_since(UNIX_EPOCH)?.as_nanos() as i128;
+    let sha: [u8; 32] = Sha256::digest(b"property-target").into();
+    let new_fp = hajimi_core::ledger::ContentFingerprint {
+        size: new_meta.size,
+        mtime_nanos: actual_new_nanos,
+        sha256: Some(sha),
+    };
+    let unrelated_fp = hajimi_core::ledger::ContentFingerprint {
+        size: new_meta.size,
+        mtime_nanos: actual_new_nanos + 5_000_000_000,
+        sha256: Some(sha),
+    };
+    // New mtime is suppressed in watch_receipts; unrelated future mtime is NOT suppressed.
+    assert!(ledger.is_watch_suppressed(&doc, &new_fp)?);
+    assert!(!ledger.is_watch_suppressed(&doc, &unrelated_fp)?);
+
+    // Planner virtualizes follow-up continue_matching rules after ChangeProperties so stale
+    // pre-mutation read_only/hidden/modified conditions cannot falsely match.
+    let mut p_virt = Profile::new("p-props-virt", "Props Virtualize");
+    p_virt.rules = vec![
+        Rule {
+            id: "r-props".into(),
+            name: "Props".into(),
+            enabled: true,
+            target_kind: TargetKind::File,
+            filter_mode: FilterMode::All,
+            conditions: vec![],
+            actions: vec![ActionSpec::ChangeProperties {
+                read_only: Some(false),
+                hidden: Some(false),
+                modified_unix_seconds: Some(1_700_000_999),
+                on_error: OnError::Stop,
+            }],
+            continue_matching: true,
+        },
+        Rule {
+            id: "r-stale-attr".into(),
+            name: "StaleAttr".into(),
+            enabled: true,
+            target_kind: TargetKind::File,
+            filter_mode: FilterMode::All,
+            conditions: vec![Condition::Attribute {
+                attribute: FileAttribute::ReadOnly,
+                value: true,
+            }],
+            actions: vec![ActionSpec::Rename {
+                template: "should_not_match.txt".into(),
+                conflict_policy: ConflictPolicy::Skip,
+                on_error: OnError::Stop,
+            }],
+            continue_matching: true,
+        },
+        Rule {
+            id: "r-stale-date".into(),
+            name: "StaleDate".into(),
+            enabled: true,
+            target_kind: TargetKind::File,
+            filter_mode: FilterMode::All,
+            conditions: vec![Condition::Date {
+                field: DateField::Modified,
+                comparison: Comparison::Greater,
+                unix_seconds: 1_000_000_000,
+            }],
+            actions: vec![ActionSpec::Rename {
+                template: "should_not_match_date.txt".into(),
+                conflict_policy: ConflictPolicy::Skip,
+                on_error: OnError::Stop,
+            }],
+            continue_matching: false,
+        },
+    ];
+    let mut src = fx.observe("doc.txt", &p_virt);
+    src.read_only = Some(true);
+    let virt_plan = Planner::build_plan(&PlanInput {
+        profile: p_virt,
+        sources: vec![src],
+        existing: vec![],
+    })?;
+    assert_eq!(virt_plan.chains[0].steps.len(), 1);
+    Ok(())
+}
+
+#[test]
+fn s5_r3_p2_validate_profile_bounds_filetime_controls_and_utf16_limits() {
+    // 1. Out-of-range modified_unix_seconds rejected by validate_profile (and exact bounds accepted).
+    for bad_secs in [i64::MIN, -11_644_473_600, 910_692_730_086, i64::MAX] {
+        let p = single_rule_profile(
+            "p-bad-time",
+            vec![ActionSpec::ChangeProperties {
+                read_only: None,
+                hidden: None,
+                modified_unix_seconds: Some(bad_secs),
+                on_error: OnError::Stop,
+            }],
+        );
+        let err = Planner::validate_profile(&p).unwrap_err();
+        assert_eq!(
+            err.message.params.get("reason").and_then(|v| v.as_str()),
+            Some("mtime_range"),
+            "expected mtime_range for {bad_secs}"
+        );
+    }
+    for ok_secs in [-11_644_473_599, 0, 910_692_730_085] {
+        let p = single_rule_profile(
+            "p-ok-time",
+            vec![ActionSpec::ChangeProperties {
+                read_only: None,
+                hidden: None,
+                modified_unix_seconds: Some(ok_secs),
+                on_error: OnError::Stop,
+            }],
+        );
+        Planner::validate_profile(&p).unwrap();
+    }
+
+    // 2. ASCII control chars and oversized UTF-16 rejected in OpenWith and CreateShortcut.
+    let bad_open_ctrl = single_rule_profile(
+        "p-ow-ctrl",
+        vec![ActionSpec::OpenWith {
+            executable: "C:/Tools/viewer.exe".into(),
+            arguments: vec!["--flag\tbad".into()],
+            on_error: OnError::Stop,
+        }],
+    );
+    assert_eq!(
+        Planner::validate_profile(&bad_open_ctrl)
+            .unwrap_err()
+            .message
+            .params
+            .get("reason")
+            .and_then(|v| v.as_str()),
+        Some("invalid_arguments")
+    );
+
+    let bad_open_len = single_rule_profile(
+        "p-ow-len",
+        vec![ActionSpec::OpenWith {
+            executable: "C:/Tools/viewer.exe".into(),
+            arguments: vec!["a".repeat(33_000)],
+            on_error: OnError::Stop,
+        }],
+    );
+    assert_eq!(
+        Planner::validate_profile(&bad_open_len)
+            .unwrap_err()
+            .message
+            .params
+            .get("reason")
+            .and_then(|v| v.as_str()),
+        Some("invalid_arguments")
+    );
+
+    // Blocked LOLBin in OpenWith (from unified 36-entry list).
+    let bad_lolbin = single_rule_profile(
+        "p-ow-lolbin",
+        vec![ActionSpec::OpenWith {
+            executable: "C:/Windows/System32/certutil.exe".into(),
+            arguments: vec![],
+            on_error: OnError::Stop,
+        }],
+    );
+    assert_eq!(
+        Planner::validate_profile(&bad_lolbin)
+            .unwrap_err()
+            .message
+            .params
+            .get("reason")
+            .and_then(|v| v.as_str()),
+        Some("invalid_executable")
+    );
+
+    let bad_lnk_ctrl = single_rule_profile(
+        "p-lnk-ctrl",
+        vec![ActionSpec::CreateShortcut {
+            destination: "C:/Links/{name}.lnk".into(),
+            arguments: "ok".into(),
+            description: "desc\x07bell".into(),
+            conflict_policy: ConflictPolicy::Skip,
+            on_error: OnError::Stop,
+        }],
+    );
+    assert_eq!(
+        Planner::validate_profile(&bad_lnk_ctrl)
+            .unwrap_err()
+            .message
+            .params
+            .get("reason")
+            .and_then(|v| v.as_str()),
+        Some("invalid_arguments")
+    );
+
+    let bad_lnk_len = single_rule_profile(
+        "p-lnk-len",
+        vec![ActionSpec::CreateShortcut {
+            destination: "C:/Links/{name}.lnk".into(),
+            arguments: "x".repeat(32_000),
+            description: String::new(),
+            conflict_policy: ConflictPolicy::Skip,
+            on_error: OnError::Stop,
+        }],
+    );
+    assert_eq!(
+        Planner::validate_profile(&bad_lnk_len)
+            .unwrap_err()
+            .message
+            .params
+            .get("reason")
+            .and_then(|v| v.as_str()),
+        Some("invalid_arguments")
+    );
 }

@@ -845,3 +845,101 @@ fn cli_m2_blocks_high_risk_actions_on_apply() {
     assert_eq!(fs::read(&existing).unwrap(), b"keep-me");
     c.untouched();
 }
+
+#[test]
+fn s5_r3_cli_blocks_crafted_join_manifest_listing_app_files() {
+    use hajimi_core::fs_ops::manifest;
+    use hajimi_platform::windows_fs::WindowsFs;
+    use std::path::Path;
+
+    let c = Case::new();
+    let out_dir = c.root.join("out");
+    fs::create_dir(&out_dir).unwrap();
+    // Create a real history.sqlite beside p.json in c.root.
+    let db_path = c.ledger();
+    drop(Ledger::open(&db_path).unwrap());
+
+    let fs_plat = WindowsFs::new();
+    let sha_file = |path: &Path| -> String {
+        let m = manifest(&fs_plat, path).unwrap();
+        m.entries[Path::new("")]
+            .sha256
+            .unwrap()
+            .iter()
+            .map(|x| format!("{x:02x}"))
+            .collect()
+    };
+
+    for delete_parts in [true, false] {
+        c.profile(json!({
+            "type": "join",
+            "destination": out_dir.join("joined.bin").to_string_lossy().replace('\\', "/"),
+            "delete_parts": delete_parts,
+            "conflict_policy": "skip"
+        }));
+        let profile_path = c.root.join("p.json");
+        let profile_bytes = fs::read(&profile_path).unwrap();
+        let db_bytes = fs::read(&db_path).unwrap();
+        let mut total = profile_bytes.clone();
+        total.extend_from_slice(&db_bytes);
+        let combined_tmp = out_dir.join("combined.tmp");
+        fs::write(&combined_tmp, &total).unwrap();
+        let total_sha = sha_file(&combined_tmp);
+        fs::remove_file(&combined_tmp).unwrap();
+        let chunk_bytes = (profile_bytes.len().max(db_bytes.len()) as u64).max(4096);
+        let crafted = json!({
+            "schema_version": 1,
+            "original_filename": "joined.bin",
+            "total_bytes": total.len(),
+            "chunk_bytes": chunk_bytes,
+            "sha256": total_sha,
+            "parts": [
+                { "index": 1, "filename": "p.json", "size": profile_bytes.len(), "sha256": sha_file(&profile_path) },
+                { "index": 2, "filename": "history.sqlite", "size": db_bytes.len(), "sha256": sha_file(&db_path) }
+            ]
+        });
+        c.write("evil.hajimi.parts.json", &crafted.to_string());
+        let out = c.invoke(
+            &[
+                "run",
+                "--config",
+                "p.json",
+                "--apply",
+                "evil.hajimi.parts.json",
+            ],
+            1,
+        );
+        contains(&out, &["cli.reserved_path"]);
+        assert!(profile_path.is_file());
+        assert!(db_path.is_file());
+        assert!(!out_dir.join("joined.bin").exists());
+    }
+}
+
+#[test]
+fn s5_r3_cli_ipc_outcome_length_mismatch_fails_closed() {
+    let c = Case::new();
+    c.write("second.txt", "another");
+    let server = c
+        .pipe()
+        .serve(Duration::from_secs(5), |_| Response::RunPaths {
+            // Only 1 outcome returned for 2 input paths -> must fail closed with exit 3.
+            outcomes: vec![Outcome::Applied { run_id: 42 }],
+        })
+        .unwrap();
+    let out = c.invoke(
+        &[
+            "run",
+            "--config",
+            "p.json",
+            "--apply",
+            "in.txt",
+            "second.txt",
+        ],
+        3,
+    );
+    server.shutdown().unwrap();
+    contains(&out, &["ipc.outcome_unknown"]);
+    assert_eq!(fs::read(c.root.join("in.txt")).unwrap(), b"sample");
+    assert_eq!(fs::read(c.root.join("second.txt")).unwrap(), b"another");
+}
