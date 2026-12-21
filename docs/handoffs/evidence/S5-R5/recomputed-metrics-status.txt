@@ -1,1 +1,1 @@
-s404_points=41; s403_points=19; s404_maxima=5; mismatches=0
+manual_equivalent_s404_points=41; manual_equivalent_s403_points=19; manual_equivalent_s404_maxima=5; manual_equivalent_maxima_mismatches=0

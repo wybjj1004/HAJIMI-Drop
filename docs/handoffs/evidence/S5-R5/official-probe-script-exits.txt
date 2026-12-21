@@ -1,0 +1,3 @@
+provenance=project master reports parent PowerShell exit codes after running original checked-in scripts with the controlled shim
+s404-probe.ps1=0; target/s404-2ef0f85bf8804406a0fff5f47d1876b3/exit.txt records host exit 0
+s403-probe.ps1=0; target/s403-7faa1d1c07c44dc2b64d1c8755ecb7a9/cli.txt records host exit 0 and second-instance exit 0
