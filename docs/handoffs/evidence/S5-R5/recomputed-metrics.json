@@ -1,0 +1,82 @@
+[
+  {
+    "probe": "s404",
+    "state": "tray_hidden",
+    "count": 5,
+    "maxPrivateBytes": 4177920.0,
+    "maxPrivateMB": 4.17792,
+    "maxPrivateMiB": 3.984375,
+    "maxWorkingSetBytes": 17567744.0,
+    "mismatch": false
+  },
+  {
+    "probe": "s404",
+    "state": "floating_visible",
+    "count": 5,
+    "maxPrivateBytes": 4091904.0,
+    "maxPrivateMB": 4.091904,
+    "maxPrivateMiB": 3.902344,
+    "maxWorkingSetBytes": 17563648.0,
+    "mismatch": false
+  },
+  {
+    "probe": "s404",
+    "state": "floating_destroyed",
+    "count": 5,
+    "maxPrivateBytes": 3997696.0,
+    "maxPrivateMB": 3.997696,
+    "maxPrivateMiB": 3.8125,
+    "maxWorkingSetBytes": 17711104.0,
+    "mismatch": false
+  },
+  {
+    "probe": "s404",
+    "state": "settings_open",
+    "count": 5,
+    "maxPrivateBytes": 195354624.0,
+    "maxPrivateMB": 195.354624,
+    "maxPrivateMiB": 186.304688,
+    "maxWorkingSetBytes": 409088000.0,
+    "mismatch": false
+  },
+  {
+    "probe": "s404",
+    "state": "settings_closed",
+    "count": 5,
+    "maxPrivateBytes": 7647232.0,
+    "maxPrivateMB": 7.647232,
+    "maxPrivateMiB": 7.292969,
+    "maxWorkingSetBytes": 31158272.0,
+    "mismatch": false
+  },
+  {
+    "probe": "s403",
+    "state": "tray_initial",
+    "count": 5,
+    "maxPrivateBytes": 4161536.0,
+    "maxPrivateMB": 4.161536,
+    "maxPrivateMiB": 3.96875,
+    "maxWorkingSetBytes": 17092608.0,
+    "mismatch": false
+  },
+  {
+    "probe": "s403",
+    "state": "tray_after_close",
+    "count": 5,
+    "maxPrivateBytes": 8048640.0,
+    "maxPrivateMB": 8.04864,
+    "maxPrivateMiB": 7.675781,
+    "maxWorkingSetBytes": 31608832.0,
+    "mismatch": false
+  },
+  {
+    "probe": "s403",
+    "state": "tray_after_minimize",
+    "count": 5,
+    "maxPrivateBytes": 8699904.0,
+    "maxPrivateMB": 8.699904,
+    "maxPrivateMiB": 8.296875,
+    "maxWorkingSetBytes": 31989760.0,
+    "mismatch": false
+  }
+]

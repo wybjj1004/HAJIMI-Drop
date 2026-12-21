@@ -1,0 +1,5 @@
+generated=E:\hajimi-s4-stage04-target\s403-manual-equivalent.ps1
+source=apps/desktop/scripts/s403-probe.ps1
+removed=official pnpm build and cargo build/copy block only
+frontend=existing node_modules/.bin/tsc.cmd --noEmit + vite.cmd build (exit 0)
+release=lifecycle probe exact cargo build exit 0; custom protocol exact cargo build exit 0

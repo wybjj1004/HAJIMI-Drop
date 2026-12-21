@@ -105,3 +105,30 @@
 1. **公开发行更新公钥与生产清单元地址轮换**：当前 `updater_cmd.rs` 内置的 `DEFAULT_RELEASE_PUBLIC_KEY_B64` 与 `DEFAULT_UPDATE_MANIFEST_URL`（`https://updates.hajimi-drop.example/v1/windows-x64.json`）为安全占位配置，公开发布前须切换为正式发布签名公钥与生产 HTTPS 端点并做一次真机外联演练。
 2. **高危动作与无人值守监控策略**：`OpenWith`、`Print` 及启用 `delete_source` / `delete_parts` / `Overwrite` 的 M2 动作在 `Auto` 监控下按设计强制转入 `Review` 待审队列；无头 CI 未触发真实物理打印机出纸与系统文件对话框交互，相关逻辑均经隔离单测与平台实测覆盖，建议在人工验收时抽验 GUI 交互（密钥弹窗、`.exe` 选择器、预览卡片与手动更新按钮）。
 3. **跨系统 / 多屏 DPI 真机矩阵与历史遗留并发临时目录测试**：沿用 M1/S4.5 登记策略，跨系统/多屏 DPI 真机矩阵留待 1.0 发行前补测；历史遗留测试 `undo_tests.rs` / `executor_windows_tests.rs` 中基于 `SystemTime` 纳秒的临时目录命名可在后续维护补充原子序号以消除极低概率 Windows 并发碰撞。
+
+## S5-R5 current status (2026-12-22)
+
+S5-R5 revalidated formatting, workspace strict Clippy, both Desktop feature-specific strict Clippy variants, the offline locked test set excluding `hajimi-platform`, and all 86 frontend tests plus TypeScript/Vite. `Cargo.lock` has zero drift since `397dcfa`; recursive locale parity is 828 keys with zero key/placeholder mismatches. See [S5-R5 handoff](S5-R5.md) and [raw evidence](evidence/S5-R5/).
+
+Static hygiene is classified: the exact production-source `.unwrap()` / `.expect()` scan has zero matches; 13 of the 16 textual `panic!` matches are test-only, and the other three are pre-existing guards for compiled-in locale resources. The frontend suite's CSP/XSS test passes, a separate production TypeScript sink scan found no unsafe HTML/eval sinks, and the release CSP allows only same-origin script/style. Details: [panic scan](evidence/S5-R5/prod-panic-scan.txt), [frontend security scan](evidence/S5-R5/frontend-security-scan.txt).
+
+Both S403 and S404 lifecycle protocols were run as serial **manual-equivalent** probes, not by their official scripts: their pnpm build prelude is unsafe/unavailable on this host. Manual-equivalent S404: 41 samples, all five steady-state maxima independently recomputed with zero discrepancies; tray 4.178 MB, visible 4.092 MB, destroyed 3.998 MB, settings open 195.355 MB across its 7-process WebView tree, settings closed 7.647 MB; zero stderr, GDI/USER lifecycle returned to baseline, zero process residual after 5s. S403: 19 samples; tray initial/after-close/after-minimize 4.162/8.049/8.700 MB; zero stderr, zero residual, host and second instance exited 0. Decimal MB = bytes/1,000,000; full metrics and raw samples are in the evidence archive. S403's script emits no maxima file; its three maxima are derived from its 19 raw samples.
+
+**Acceptance remains blocked/incomplete.** `windows-ci.ps1`, the complete `cargo test --workspace`, and the official `s403-probe.ps1` / `s404-probe.ps1` were not run. The full workspace includes two platform tests that mutate real current-user Startup/Run registry values; they remain outside the authorized boundary. The official probes invoke pnpm, whose installed 11.25.0 path attempts no-TTY `node_modules` purge while the repo pins 10.26.2, and the stored 10.26.2 executable was unavailable. Do not characterize the manual probes as official script success or Stage 5 release readiness. The stage master owns resolving these gates or revising the verification protocol with proper authorization.
+
+### S5-R5 audit traceability ledger
+
+The four P0 and eleven P1 finding IDs below refer to the plan’s original numbered audit findings. R1–R4 handoffs contain implementation and targeted regression evidence; repeated P1 labels in the plan are split-scope portions of the same finding.
+
+| Finding IDs | Remediation evidence | R5 result |
+|---|---|---|
+| P0-1 | R2 sealed core manifest; R4 desktop IPC/launch seal, see [`S5-R2.md`](S5-R2.md), [`S5-R4.md`](S5-R4.md) | Safe workspace tests and workspace/feature Clippy pass; cross-step full test gate blocked as above |
+| P0-2 | R1 bounded CMap/PDF budgets, [`S5-R1.md`](S5-R1.md) | Same safe core suite passed; audit’s full CI gate blocked |
+| P0-3 | R3 protected Join discovery and source ordering, [`S5-R3.md`](S5-R3.md) | Same safe suite passed; audit’s full CI gate blocked |
+| P0-4 | R4 atomic online batch planning/execution, [`S5-R4.md`](S5-R4.md) | Desktop 113 tests and S403 manual protocol passed; official CI/probe scripts not run |
+| P1-1, P1-3 (core HTTP), P1-4 (platform), P1-5, P1-10 (URL) | R2 updater/WinHTTP/platform evidence, [`S5-R2.md`](S5-R2.md) | Safe suites/Clippy pass; excluded platform integration tests leave whole-package gate unmet |
+| P1-2, P1-6 | R1 split/join, crypto and extractor evidence, [`S5-R1.md`](S5-R1.md) | Safe core suite passed; no workspace-wide Windows CI claim |
+| P1-4 (executor/ledger), P1-5 (core alignment), P1-7, P1-8, P1-9 | R3 planner/executor/ledger/scheduler evidence, [`S5-R3.md`](S5-R3.md) | Safe tests pass; complete workflow remains blocked by omitted platform package |
+| P1-3 (desktop launch), P1-10 (IPC removal), P1-11 | R4 updater and UI regression evidence, [`S5-R4.md`](S5-R4.md) | 86 frontend tests, tsc, Vite, and S403 manual-equivalent passed; official full gate remains unmet |
+
+This ledger records the historical repair mapping and current evidence; it does not declare all 4 P0 / 11 P1 exit gates closed. Stage 5 remains incomplete until the official validation boundary is resolved.

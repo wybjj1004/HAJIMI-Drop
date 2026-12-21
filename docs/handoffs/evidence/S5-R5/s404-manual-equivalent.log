@@ -1,0 +1,77 @@
+Evidence: D:\Program_code\cloudflare_worker\HAJIMI-Drop\target\s404-499858840ecd4eb38f4e71d401c80adf
+startup n=1 Private=4050944 WS=16912384
+tray_hidden n=1 Private=4177920 WS=17567744
+tray_hidden n=1 Private=4165632 WS=17567744
+tray_hidden n=1 Private=4165632 WS=17567744
+tray_hidden n=1 Private=4165632 WS=17567744
+tray_hidden n=1 Private=4165632 WS=17567744
+transition_0 n=1 Private=4165632 WS=17567744
+floating_visible n=1 Private=4091904 WS=17563648
+floating_visible n=1 Private=4091904 WS=17563648
+floating_visible n=1 Private=4091904 WS=17563648
+floating_visible n=1 Private=4091904 WS=17563648
+floating_visible n=1 Private=4091904 WS=17563648
+transition_1 n=1 Private=4091904 WS=17629184
+transition_2 n=1 Private=4100096 WS=17723392
+transition_3 n=1 Private=4055040 WS=17735680
+floating_destroyed n=1 Private=3997696 WS=17711104
+floating_destroyed n=1 Private=3997696 WS=17711104
+floating_destroyed n=1 Private=3997696 WS=17711104
+floating_destroyed n=1 Private=3997696 WS=17711104
+floating_destroyed n=1 Private=3997696 WS=17711104
+transition_4 n=1 Private=4030464 WS=17731584
+transition_5 n=1 Private=4120576 WS=18411520
+transition_6 n=1 Private=4993024 WS=22384640
+transition_7 n=7 Private=191909888 WS=392785920
+transition_8 n=7 Private=229072896 WS=429531136
+settings_open n=7 Private=195346432 WS=409014272
+settings_open n=7 Private=195346432 WS=409014272
+settings_open n=7 Private=195354624 WS=409034752
+settings_open n=7 Private=195334144 WS=409088000
+settings_open n=7 Private=195334144 WS=409088000
+transition_9 n=6 Private=162717696 WS=336531456
+settings_closed n=1 Private=7647232 WS=31158272
+settings_closed n=1 Private=7647232 WS=31158272
+settings_closed n=1 Private=7647232 WS=31158272
+settings_closed n=1 Private=7647232 WS=31158272
+settings_closed n=1 Private=7647232 WS=31158272
+transition_10 n=2 Private=8695808 WS=34926592
+transition_11 n=6 Private=185589760 WS=358666240
+minimized n=1 Private=8294400 WS=32038912
+transition_12 n=0 Private=0 WS=0
+after_exit n=0 Private=0 WS=0
+floating_initially_hidden
+ready
+notice 3 0 true
+floating_show hwnd=2363054 dpi=120 width=130 height=130 x=1758 y=886 visible=true gdi=8 user=9
+floating_moved x=321 y=246
+floating_saved visible=false x=321 y=246 opacity=54
+floating_paint center=ffcd60 beside=6d583f alpha=224
+floating_saved visible=true x=321 y=246 opacity=88
+floating_hide hwnd=2363054 dpi=120 width=130 height=130 x=321 y=246 visible=false gdi=8 user=9
+floating_destroyed gdi=8 user=8
+floating_rebuilt hwnd=3738446 dpi=120 width=130 height=130 x=321 y=246 visible=true gdi=8 user=9
+route_auto submitted paths=2 preview=false
+native_drop paths=2 preview=false
+pending_previews count=0
+route_preview submitted paths=1 preview=true
+native_drop paths=1 preview=true
+pending_previews count=1
+preview_window_open id=drop-36064-1 label=settings
+notice 1 0 true
+route_risk submitted paths=1 preview=true
+native_drop paths=1 preview=true
+pending_previews count=2
+preview_window_open id=drop-36064-2 label=settings
+notice 1 0 true
+open 5573744
+close 5573744
+destroyed
+settings_closed floating_visible=true
+open 3017436
+minimize 3017436
+destroyed
+settings_closed floating_visible=true
+floating_destroyed gdi=13 user=13
+shutdown true true
+Host exit=0; evidence retained at D:\Program_code\cloudflare_worker\HAJIMI-Drop\target\s404-499858840ecd4eb38f4e71d401c80adf

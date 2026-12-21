@@ -1,0 +1,6 @@
+generated=E:\hajimi-s4-stage04-target\s404-manual-equivalent.ps1
+source=apps/desktop/scripts/s404-probe.ps1
+removed=official pnpm build and cargo build block only
+frontend=existing node_modules/.bin/tsc.cmd --noEmit + vite.cmd build (exit 0)
+release=lifecycle probe exact cargo build exit 0; custom protocol exact cargo build exit 0
+retry=generated equivalent uses explicit authorized repo root because target is on E: and source script derives root from PSScriptRoot
