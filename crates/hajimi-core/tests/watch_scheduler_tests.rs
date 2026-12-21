@@ -254,6 +254,7 @@ fn poll_output_is_scheduled_and_self_moves_are_suppressed() -> Result<(), Box<dy
             profiles: &profiles,
             platform: &platform,
             ledger: &mut ledger,
+            services: None,
             control: &mut control,
         },
     )?;
@@ -299,6 +300,7 @@ fn auto_queues_deceptive_executable_and_review_survives_restart(
             profiles: &profiles,
             platform: &platform,
             ledger: &mut ledger,
+            services: None,
             control: &mut control,
         },
     )?;
@@ -350,6 +352,7 @@ fn review_mode_always_queues_and_paused_has_zero_ledger_side_effects(
             profiles: &review_profiles,
             platform: &platform,
             ledger: &mut ledger,
+            services: None,
             control: &mut control,
         },
     )?;
@@ -370,6 +373,7 @@ fn review_mode_always_queues_and_paused_has_zero_ledger_side_effects(
             profiles: &profiles,
             platform: &platform,
             ledger: &mut ledger,
+            services: None,
             control: &mut control,
         },
     )?;
@@ -399,6 +403,7 @@ fn permanent_delete_and_unknown_script_actions_fail_closed_to_review(
             profiles: &delete_profile,
             platform: &TestFs::default(),
             ledger: &mut ledger,
+            services: None,
             control: &mut control,
         },
     )?;
@@ -419,6 +424,7 @@ fn permanent_delete_and_unknown_script_actions_fail_closed_to_review(
             profiles: &script_profile,
             platform: &TestFs::default(),
             ledger: &mut ledger,
+            services: None,
             control: &mut control,
         },
     )?;
@@ -470,6 +476,7 @@ fn missing_hidden_observation_cannot_fall_through_to_a_move(
             profiles: &profiles,
             platform: &TestFs::default(),
             ledger: &mut ledger,
+            services: None,
             control: &mut NoCancellation,
         },
     )?;
@@ -509,6 +516,7 @@ fn mixed_batch_reports_each_error_and_keeps_events_on_both_sides(
                 profiles: &profiles,
                 platform: &TestFs::default(),
                 ledger: &mut ledger,
+                services: None,
                 control: &mut NoCancellation,
             },
         )
@@ -559,6 +567,7 @@ fn review_commit_still_emits_an_event_if_run_finalization_fails(
                 profiles: &HashMap::new(),
                 platform: &TestFs::default(),
                 ledger: &mut ledger,
+                services: None,
                 control: &mut NoCancellation,
             },
         )
@@ -594,6 +603,7 @@ fn uncertain_run_summary_does_not_hide_a_stale_review_or_retry_the_chain(
                     ..Default::default()
                 },
                 ledger: &mut ledger,
+                services: None,
                 control: &mut NoCancellation,
             },
         )
@@ -634,6 +644,7 @@ fn mismatched_ready_file_is_rejected_before_any_ledger_write(
                 profiles: &profile,
                 platform: &platform,
                 ledger: &mut ledger,
+                services: None,
                 control: &mut control,
             },
         )
@@ -668,6 +679,7 @@ fn auto_executes_a_low_risk_plan_through_the_verified_executor(
             profiles: &profile,
             platform: &platform,
             ledger: &mut ledger,
+            services: None,
             control: &mut control,
         },
     )?;
@@ -703,6 +715,7 @@ fn auto_date_template_uses_the_scheduler_clock() -> Result<(), Box<dyn std::erro
             profiles: &profiles,
             platform: &platform,
             ledger: &mut ledger,
+            services: None,
             control: &mut control,
         },
     )?;
@@ -755,6 +768,7 @@ fn explicit_submission_uses_own_profile_and_suppresses_output_in_watched_folder(
             profiles: &profiles,
             platform: &TestFs::default(),
             ledger: &mut ledger,
+            services: None,
             control: &mut NoCancellation,
         },
         &mut engine,
@@ -801,6 +815,7 @@ fn auto_cannot_publish_into_application_data() -> Result<(), Box<dyn std::error:
             }]),
             platform: &TestFs::default(),
             ledger: &mut ledger,
+            services: None,
             control: &mut NoCancellation,
         },
     );
@@ -833,6 +848,7 @@ fn auto_queues_an_observed_plan_conflict() -> Result<(), Box<dyn std::error::Err
             profiles: &profile,
             platform: &platform,
             ledger: &mut ledger,
+            services: None,
             control: &mut control,
         },
     )?;
@@ -862,6 +878,7 @@ fn auto_queues_verified_snapshot_rejection_without_executing(
             profiles: &profiles,
             platform: &TestFs::default(),
             ledger: &mut ledger,
+            services: None,
             control: &mut NoCancellation,
         },
     )?;
@@ -911,6 +928,7 @@ fn stale_with_skip_stops_auto_but_manual_execution_can_continue(
             profiles: &profiles,
             platform: &platform,
             ledger: &mut ledger,
+            services: None,
             control: &mut NoCancellation,
         },
     )?;
@@ -1000,6 +1018,7 @@ fn new_execution_conflict_with_on_error_skip_blocks_later_side_effects(
             profiles: &profile,
             platform: &fs_platform,
             ledger: &mut ledger,
+            services: None,
             control: &mut control,
         },
     )?;
@@ -1053,6 +1072,7 @@ fn uncertain_execution_survives_queue_and_summary_failure() -> Result<(), Box<dy
                 ..Default::default()
             },
             ledger: &mut ledger,
+            services: None,
             control: &mut NoCancellation,
         },
     );
@@ -1094,6 +1114,7 @@ fn copy_then_late_conflict_cannot_reenter_after_restart() -> Result<(), Box<dyn 
             profiles: &profiles,
             platform: &platform,
             ledger: &mut ledger,
+            services: None,
             control: &mut NoCancellation,
         },
     )?;
@@ -1178,6 +1199,7 @@ fn non_matching_bin_file_does_zero_content_or_exif_or_hash_reads(
             profiles: &profiles,
             platform: &platform,
             ledger: &mut ledger,
+            services: None,
             control: &mut NoCancellation,
         },
     )?;
@@ -1285,6 +1307,7 @@ fn hidden_attribute_rule_executes_in_auto_mode_via_node_metadata_hidden(
             profiles: &profiles,
             platform: &platform,
             ledger: &mut ledger,
+            services: None,
             control: &mut NoCancellation,
         },
     )?;
@@ -1332,6 +1355,7 @@ fn pre_commit_cancelled_execution_does_not_write_watch_receipt_and_allows_reproc
             profiles: &profiles,
             platform: &platform,
             ledger: &mut ledger,
+            services: None,
             control: &mut cancel_before_publish,
         },
     )?;
@@ -1550,6 +1574,7 @@ fn non_matching_docx_pdf_mp3_and_escaped_templates_perform_zero_reads(
             profiles: &profiles,
             platform: &platform,
             ledger: &mut ledger,
+            services: None,
             control: &mut NoCancellation,
         },
     )?;
@@ -1874,6 +1899,7 @@ fn watch_scheduler_auto_executes_docx_and_pdf_text_contains_rules(
             profiles: &profiles,
             platform: &platform,
             ledger: &mut ledger,
+            services: None,
             control: &mut NoCancellation,
         },
     )?;
@@ -1983,6 +2009,7 @@ fn auto_watch_forces_review_for_high_risk_m2_actions() -> Result<(), Box<dyn std
                 profiles: &profiles,
                 platform: &platform,
                 ledger: &mut ledger,
+                services: None,
                 control: &mut NoCancellation,
             },
         )?;
@@ -2056,6 +2083,7 @@ fn auto_watch_executes_safe_create_list_and_extracts_id3_for_playlist(
             profiles: &profiles,
             platform: &platform,
             ledger: &mut ledger,
+            services: None,
             control: &mut NoCancellation,
         },
     )?;
@@ -2079,6 +2107,7 @@ fn auto_watch_executes_safe_create_list_and_extracts_id3_for_playlist(
             profiles: &profiles,
             platform: &platform,
             ledger: &mut ledger,
+            services: None,
             control: &mut NoCancellation,
         },
     )?;
@@ -2303,6 +2332,7 @@ fn s5_r3_p0_3_watch_scheduler_blocks_crafted_join_manifest_targeting_protected_f
                 profiles: &profiles,
                 platform: &platform,
                 ledger: &mut ledger,
+                services: None,
                 control: &mut NoCancellation,
             },
         ) else {

@@ -229,6 +229,26 @@ export function applyStagedInstaller(
   };
 }
 
+export function reconcileUpdaterInfo(state: UpdaterUiState, info: UpdaterInfo): UpdaterUiState {
+  return { ...state, info, staged: info.staged_installer };
+}
+
+export function reconcileUpdaterCheck(state: UpdaterUiState, result: UpdateCheckResult): UpdaterUiState {
+  return {
+    ...state,
+    checking: false,
+    checkResult: result,
+    staged: result.update_available && result.manifest?.installer_sha256 === state.staged?.sha256
+      ? state.staged
+      : null,
+    errorKey: null,
+  };
+}
+
+export function failUpdaterLaunch(state: UpdaterUiState): UpdaterUiState {
+  return { ...state, launching: false, staged: null, confirmLaunch: false };
+}
+
 export function buildUpdaterCardModel(state: UpdaterUiState): UpdaterCardModel {
   const mode: UpdateMode = state.checkResult?.mode ?? state.info?.mode ?? "installed";
   const version = state.checkResult?.current_version ?? state.info?.current_version ?? "";

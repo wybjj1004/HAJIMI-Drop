@@ -399,10 +399,9 @@ impl Host {
             selected_ids: vec![0],
             approved_high_risk_ids: if high_risk { vec![0] } else { vec![] },
         };
-        let services = current_m2_services();
         let execution = Executor::execute_with_services(
             &WindowsFs::new(),
-            services.as_ref().map(|s| s as &dyn M2Services),
+            Some(self.services.as_ref()),
             &mut self.ledger.review_writer(id, &proof),
             &pending.plan,
             &selection,

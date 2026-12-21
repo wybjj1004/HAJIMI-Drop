@@ -83,7 +83,7 @@ pub(crate) fn is_unsafe_local_path(path: &Path) -> bool {
             }
             Ok(_) => {}
             Err(err) if err.kind() == ErrorKind::NotFound => {}
-            Err(_) => {}
+            Err(_) => return true,
         }
     }
     false
@@ -166,6 +166,15 @@ mod tests {
             Ok(result) => result,
             Err(panic) => std::panic::resume_unwind(panic),
         }
+    }
+
+    #[test]
+    fn s5_r4_local_metadata_errors_are_unsafe() -> io::Result<()> {
+        fixture(|dir, _| {
+            assert!(!is_unsafe_local_path(&dir.join("not-created.json")));
+            assert!(is_unsafe_local_path(&dir.join("invalid\0name")));
+            Ok(())
+        })
     }
 
     #[test]

@@ -1,5 +1,5 @@
 import { listen } from "@tauri-apps/api/event";
-import { loadWatches, renderWatches } from "./views/WatchesView";
+import { isWatchesDirty, loadWatches, renderWatches } from "./views/WatchesView";
 import { loadHistory, renderHistory } from "./views/HistoryView";
 import builtin from "../../../locales/zh-CN.json";
 import { listLocales, loadLocale, type Locale, type LocaleMeta, translator } from "./i18n";
@@ -13,8 +13,11 @@ import {
   applyStagedInstaller,
   buildUpdaterCardModel,
   createUpdaterUiState,
+  failUpdaterLaunch,
   formatBackupRestoreMessage,
   nextRadioIndex,
+  reconcileUpdaterCheck,
+  reconcileUpdaterInfo,
   syncRadioCards,
   syncTooltip,
   type UpdaterUiState,
@@ -71,6 +74,8 @@ let activePage = "rules";
 let reviewCount = 0;
 let portableMode = false;
 let updaterState: UpdaterUiState = createUpdaterUiState();
+let updaterInfoRequest = 0;
+let importingBackup = false;
 let updaterErrorMessage: LocalizedMessage | null = null;
 let themeMode: ThemeMode = applyThemeToDocument(loadTheme());
 
@@ -219,13 +224,10 @@ function renderUpdaterCard(locale?: Locale) {
 
 async function loadUpdaterInfo() {
   // Strictly offline local metadata read; never contacts the network.
+  const request = ++updaterInfoRequest;
   try {
     const info = await updaterApi.info();
-    updaterState = {
-      ...updaterState,
-      info,
-      staged: updaterState.staged ?? info.staged_installer,
-    };
+    if (request === updaterInfoRequest) updaterState = reconcileUpdaterInfo(updaterState, info);
   } catch {
     // Keep UI functional even if updater metadata command is unavailable.
   }
@@ -285,7 +287,7 @@ function show(page: string, run?: number) {
     tab.setAttribute("aria-pressed", String(id === page));
   }
   updatePageTitle(renderedLocale);
-  if (page === "watches" || page === "review") loadWatches(page);
+  if ((page === "watches" && !isWatchesDirty()) || page === "review") loadWatches(page);
   if (page === "history") loadHistory(run);
   if (page === "preferences") {
     void refreshFloatingProfiles();
@@ -395,6 +397,7 @@ backupImportBtn.addEventListener("click", async () => {
   backupExportBtn.disabled = true;
   backupImportBtn.disabled = true;
   integrationStatus.textContent = "";
+  importingBackup = true;
   try {
     const summary = await backupApi.importAll();
     if (!summary) return;
@@ -418,12 +421,14 @@ backupImportBtn.addEventListener("click", async () => {
   } catch (error) {
     showIntegrationError(error, "backup.restore_failed");
   } finally {
+    importingBackup = false;
     backupExportBtn.disabled = false;
     backupImportBtn.disabled = false;
   }
 });
 
 updaterCheckBtn.addEventListener("click", async () => {
+  ++updaterInfoRequest;
   updaterErrorMessage = null;
   updaterState = {
     ...updaterState,
@@ -434,12 +439,7 @@ updaterCheckBtn.addEventListener("click", async () => {
   renderUpdaterCard();
   try {
     const result = await updaterApi.check();
-    updaterState = {
-      ...updaterState,
-      checking: false,
-      checkResult: result,
-      errorKey: null,
-    };
+    updaterState = reconcileUpdaterCheck(updaterState, result);
   } catch (error) {
     updaterState = { ...updaterState, checking: false };
     captureUpdaterError(error, "updater.network_error");
@@ -448,8 +448,8 @@ updaterCheckBtn.addEventListener("click", async () => {
 });
 
 updaterDownloadBtn.addEventListener("click", async () => {
-  const manifest = updaterState.checkResult?.manifest;
-  if (!manifest) return;
+  if (!updaterState.checkResult?.manifest) return;
+  ++updaterInfoRequest;
   updaterErrorMessage = null;
   updaterState = {
     ...updaterState,
@@ -459,7 +459,7 @@ updaterDownloadBtn.addEventListener("click", async () => {
   };
   renderUpdaterCard();
   try {
-    const verified = await updaterApi.download(manifest);
+    const verified = await updaterApi.download();
     updaterState = applyStagedInstaller({ ...updaterState, downloading: false }, verified);
   } catch (error) {
     updaterState = { ...updaterState, downloading: false };
@@ -482,6 +482,7 @@ updaterLaunchCancelBtn.addEventListener("click", () => {
 updaterLaunchConfirmBtn.addEventListener("click", async () => {
   const staged = updaterState.staged;
   if (!staged) return;
+  ++updaterInfoRequest;
   updaterErrorMessage = null;
   updaterState = { ...updaterState, launching: true, errorKey: null };
   renderUpdaterCard();
@@ -495,8 +496,9 @@ updaterLaunchConfirmBtn.addEventListener("click", async () => {
       errorKey: "settings.updater_launched",
     };
   } catch (error) {
-    updaterState = { ...updaterState, launching: false, confirmLaunch: false };
+    updaterState = failUpdaterLaunch(updaterState);
     captureUpdaterError(error, "updater.launch_failed");
+    await loadUpdaterInfo();
   }
   renderUpdaterCard();
 });
@@ -508,18 +510,19 @@ async function subscribeHostStateSync() {
       if (kind === "profiles") {
         if (!isRulesDirty()) void loadRules();
         void refreshFloatingProfiles();
-        if (activePage === "watches") void loadWatches("watches");
+        if (activePage === "watches" && !isWatchesDirty()) void loadWatches("watches");
       } else if (kind === "watches") {
-        if (activePage === "watches") void loadWatches("watches");
+        if (activePage === "watches" && !isWatchesDirty()) void loadWatches("watches");
       } else if (kind === "reviews") {
         void refreshReviewBadge();
         if (activePage === "review") void loadWatches("review");
       } else if (kind === "backup") {
+        if (importingBackup) return;
         if (!isRulesDirty()) void loadRules();
         void loadStartupSettings();
         void loadIntegrationSettings();
         void loadFloatingTarget();
-        if (activePage === "watches" || activePage === "review") void loadWatches(activePage);
+        if ((activePage === "watches" && !isWatchesDirty()) || activePage === "review") void loadWatches(activePage);
         void refreshReviewBadge();
       }
     });

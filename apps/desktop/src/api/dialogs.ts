@@ -94,12 +94,8 @@ export type UpdaterInfo = {
 /** Strictly manual updater IPC — never called automatically on startup or in background. */
 export const updaterApi = {
   info: () => invoke<UpdaterInfo>("get_updater_info"),
-  check: (manifestUrl?: string | null) =>
-    invoke<UpdateCheckResult>("check_for_updates", {
-      manifestUrl: manifestUrl?.trim() || null,
-    }),
-  download: (manifest: UpdateManifest) =>
-    invoke<VerifiedInstaller>("download_verified_installer", { manifest }),
+  check: () => invoke<UpdateCheckResult>("check_for_updates"),
+  download: () => invoke<VerifiedInstaller>("download_verified_installer"),
   launch: (expectedSha256: string) =>
     invoke<void>("launch_verified_installer", { expectedSha256 }),
 };

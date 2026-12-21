@@ -445,9 +445,12 @@ function openSecretRefDialog(secretRef: string, onStatusChange: (present: boolea
   confirmInput.spellcheck = false;
   confirmInput.placeholder = r("secret_dialog_confirm_placeholder");
 
-  const closeDialog = () => {
+  const clearInputs = () => {
     passInput.value = "";
     confirmInput.value = "";
+  };
+  const closeDialog = () => {
+    clearInputs();
     if (dialog.open) dialog.close();
     dialog.remove();
   };
@@ -456,6 +459,7 @@ function openSecretRefDialog(secretRef: string, onStatusChange: (present: boolea
     void (async () => {
       const value = passInput.value;
       const confirm = confirmInput.value;
+      clearInputs();
       if (!value) {
         statusLine.textContent = t("crypto.empty_passphrase");
         return;
@@ -468,8 +472,6 @@ function openSecretRefDialog(secretRef: string, onStatusChange: (present: boolea
       deleteBtn.disabled = true;
       try {
         await secretRefApi.set(ref, value);
-        passInput.value = "";
-        confirmInput.value = "";
         onStatusChange(true);
         statusLine.textContent = r("secret_dialog_saved");
         closeDialog();
@@ -486,6 +488,7 @@ function openSecretRefDialog(secretRef: string, onStatusChange: (present: boolea
   }, "primary");
 
   const deleteBtn = button(r("secret_dialog_delete"), () => {
+    clearInputs();
     void (async () => {
       saveBtn.disabled = true;
       deleteBtn.disabled = true;
@@ -510,6 +513,10 @@ function openSecretRefDialog(secretRef: string, onStatusChange: (present: boolea
     event.preventDefault();
     closeDialog();
   });
+  dialog.addEventListener("close", () => {
+    clearInputs();
+    dialog.remove();
+  });
 
   dialog.append(
     title,
@@ -528,42 +535,69 @@ function openSecretRefDialog(secretRef: string, onStatusChange: (present: boolea
 function secretRefField(item: Item, hooks: SyncHooks) {
   const box = el("div", "", "template-field");
   const statusBadge = badge(r("secret_status_unchecked"), "neutral");
+  let statusSequence = 0;
+  const validRef = /^[A-Za-z0-9._-]{1,128}$/;
   const refreshStatus = (ref: string) => {
+    const sequence = ++statusSequence;
     const cleaned = ref.trim();
-    if (!cleaned) {
-      statusBadge.textContent = r("secret_status_missing");
-      statusBadge.dataset.tone = "caution";
+    if (!validRef.test(cleaned)) {
+      statusBadge.textContent = t("action.secret_ref_invalid");
+      statusBadge.dataset.tone = "error";
       return;
     }
     void secretRefApi
       .has(cleaned)
       .then((present) => {
+        if (sequence !== statusSequence) return;
         statusBadge.textContent = r(present ? "secret_status_saved" : "secret_status_missing");
         statusBadge.dataset.tone = present ? "ok" : "caution";
       })
-      .catch(() => {
-        statusBadge.textContent = r("secret_status_invalid");
+      .catch((error) => {
+        if (sequence !== statusSequence) return;
+        statusBadge.textContent = t(error?.key === "action.secret_ref_invalid"
+          ? "action.secret_ref_invalid" : "crypto.store_unavailable");
         statusBadge.dataset.tone = "error";
       });
   };
 
   const text = input(String(item.secret_ref ?? ""), (v) => {
-    item.secret_ref = v;
+    item.secret_ref = v.trim();
+    ++statusSequence;
+    statusBadge.textContent = r("secret_status_unchecked");
+    statusBadge.dataset.tone = "neutral";
     hooks.syncSummary();
   });
   text.classList.add("mono-input");
   text.placeholder = "vault-key-1";
-  text.addEventListener("blur", () => refreshStatus(text.value));
+  text.addEventListener("input", () => {
+    const original = text.value;
+    const leading = original.length - original.trimStart().length;
+    const cleaned = original.trim();
+    if (cleaned !== original) {
+      text.value = cleaned;
+      const start = Math.max(0, (text.selectionStart ?? cleaned.length) - leading);
+      const end = Math.max(0, (text.selectionEnd ?? cleaned.length) - leading);
+      text.setSelectionRange(Math.min(start, cleaned.length), Math.min(end, cleaned.length));
+    }
+    item.secret_ref = text.value;
+  });
+  text.addEventListener("blur", () => {
+    text.value = text.value.trim();
+    item.secret_ref = text.value;
+    refreshStatus(text.value);
+  });
 
   const setKeyBtn = button(r("secret_set_key"), () => {
     const currentRef = String(item.secret_ref ?? "").trim();
-    if (!currentRef) {
+    if (!validRef.test(currentRef)) {
       statusBadge.textContent = t("action.secret_ref_invalid");
       statusBadge.dataset.tone = "error";
       text.focus();
       return;
     }
     openSecretRefDialog(currentRef, (present) => {
+      if (item.secret_ref !== currentRef) return;
+      ++statusSequence;
       statusBadge.textContent = r(present ? "secret_status_saved" : "secret_status_missing");
       statusBadge.dataset.tone = present ? "ok" : "caution";
     });
@@ -1552,6 +1586,7 @@ export async function loadRules(options: { discardDraft?: boolean } = {}) {
   }
   try {
     const state = await getProfiles();
+    if (isRulesDirty()) return;
     const loaded = loadProfileEditorWithDraft(state, localStorage, options);
     editor = loaded.editor;
     storageFailed = loaded.storageFailed;

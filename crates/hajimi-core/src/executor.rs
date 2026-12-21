@@ -73,6 +73,9 @@ pub struct Selection {
 pub struct ExecutionReport {
     pub run_id: i64,
     pub results: Vec<ActionRecordDraft>,
+    /// Includes failed intent writes, which have no terminal record. Aborted waves may
+    /// leave selected chains untouched; callers must not mark those as executed.
+    pub attempted_chains: BTreeSet<usize>,
     pub uncertain: bool,
     pub cleanup_failures: Vec<CleanupFailure>,
 }
@@ -388,6 +391,7 @@ impl Executor {
         let mut report = ExecutionReport {
             run_id,
             results: Vec::new(),
+            attempted_chains: BTreeSet::new(),
             uncertain: false,
             cleanup_failures: Vec::new(),
         };
@@ -577,6 +581,7 @@ fn execute_single_step(
         .map(|path| (path.clone(), None))
         .collect();
     let binding = platform.bind_ancestors(&frozen.ancestors[id]);
+    report.attempted_chains.insert(id);
     let intent = match ledger.append(&ExecutionEvent {
         record: event.clone(),
         source: expected.cloned(),
@@ -847,6 +852,7 @@ fn execute_batch_group(
             related_record_id: None,
         };
         let binding = platform.bind_ancestors(&frozen.ancestors[chain_id]).ok();
+        report.attempted_chains.insert(chain_id);
         let intent_id = match ledger.append(&ExecutionEvent {
             record: event.clone(),
             source: expected_source.clone(),

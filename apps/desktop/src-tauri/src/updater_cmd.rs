@@ -4,8 +4,8 @@
 use crate::paths::{DataPaths, Mode};
 use hajimi_core::{
     updater::{
-        self, decode_public_key_b64, parse_sha256_hex, verify_staged_installer_file,
-        UpdateCheckResult, UpdateManifest, UpdateMode, VerifiedInstaller, VerifiedUpdateManifest,
+        self, decode_public_key_b64, lock_and_verify_staged_installer_file, parse_sha256_hex,
+        UpdateCheckResult, UpdateMode, VerifiedInstaller, VerifiedUpdateManifest,
         DEFAULT_RELEASE_PUBLIC_KEY_B64, DEFAULT_UPDATE_MANIFEST_URL,
     },
     validate_secret_ref, LocalizedMessage, Zeroizing,
@@ -92,11 +92,7 @@ impl UpdaterState {
         Ok(())
     }
 
-    fn matching_verified_manifest(
-        &self,
-        requested: &UpdateManifest,
-    ) -> Result<VerifiedUpdateManifest, LocalizedMessage> {
-        let req_sha = parse_sha256_hex(&requested.installer_sha256).map_err(|e| e.message)?;
+    fn verified_manifest(&self) -> Result<VerifiedUpdateManifest, LocalizedMessage> {
         let guard = self
             .0
             .lock()
@@ -104,11 +100,6 @@ impl UpdaterState {
         let Some(cached) = guard.verified_manifest.as_ref() else {
             return Err(LocalizedMessage::new("updater.signature_invalid"));
         };
-        let cached_sha =
-            parse_sha256_hex(&cached.manifest().installer_sha256).map_err(|e| e.message)?;
-        if cached.manifest().version != requested.version || cached_sha != req_sha {
-            return Err(LocalizedMessage::new("updater.signature_invalid"));
-        }
         Ok(cached.clone())
     }
 
@@ -117,6 +108,16 @@ impl UpdaterState {
             .0
             .lock()
             .map_err(|_| LocalizedMessage::new("updater.io_error"))?;
+        // A newer check can finish while the download is off the UI thread.
+        if !guard.verified_manifest.as_ref().is_some_and(|cached| {
+            let manifest = cached.manifest();
+            manifest.version == verified.version
+                && manifest
+                    .installer_sha256
+                    .eq_ignore_ascii_case(&verified.sha256)
+        }) {
+            return Err(LocalizedMessage::new("updater.signature_invalid"));
+        }
         guard.staged_installer = Some(verified);
         Ok(())
     }
@@ -255,13 +256,9 @@ pub fn get_updater_info(
 pub async fn check_for_updates(
     paths: State<'_, DataPaths>,
     state: State<'_, UpdaterState>,
-    manifest_url: Option<String>,
 ) -> Result<UpdateCheckResult, LocalizedMessage> {
     let mode = update_mode_for(&paths.mode);
-    let url = manifest_url
-        .map(|s| s.trim().to_owned())
-        .filter(|s| !s.is_empty())
-        .unwrap_or_else(|| DEFAULT_UPDATE_MANIFEST_URL.to_owned());
+    let url = DEFAULT_UPDATE_MANIFEST_URL.to_owned();
     let result = tauri::async_runtime::spawn_blocking(move || {
         let key = decode_public_key_b64(DEFAULT_RELEASE_PUBLIC_KEY_B64).map_err(|e| e.message)?;
         let client = WindowsHttpsClient::new();
@@ -281,14 +278,20 @@ pub async fn check_for_updates(
 pub async fn download_verified_installer(
     paths: State<'_, DataPaths>,
     state: State<'_, UpdaterState>,
-    manifest: UpdateManifest,
+) -> Result<VerifiedInstaller, LocalizedMessage> {
+    download_cached(&paths, &state).await
+}
+
+async fn download_cached(
+    paths: &DataPaths,
+    state: &UpdaterState,
 ) -> Result<VerifiedInstaller, LocalizedMessage> {
     let mode = update_mode_for(&paths.mode);
     if mode == UpdateMode::Portable {
         return Err(LocalizedMessage::new("updater.portable_download_forbidden"));
     }
-    let verified_manifest = state.matching_verified_manifest(&manifest)?;
-    let staging = staging_dir_for(&paths);
+    let verified_manifest = state.verified_manifest()?;
+    let staging = staging_dir_for(paths);
     let verified = tauri::async_runtime::spawn_blocking(move || {
         let client = WindowsHttpsClient::new();
         updater::download_verified_installer(&client, &verified_manifest, mode, &staging)
@@ -300,19 +303,23 @@ pub async fn download_verified_installer(
     Ok(verified)
 }
 
-#[cfg(test)]
-pub(crate) fn verify_and_launch_staged_with(
+fn take_for_launch(
     mode: &Mode,
-    staging_dir: &Path,
     state: &UpdaterState,
     expected_sha256: &str,
-    launcher: impl FnOnce(&Path) -> Result<(), LocalizedMessage>,
-) -> Result<(), LocalizedMessage> {
+) -> Result<VerifiedInstaller, LocalizedMessage> {
     if update_mode_for(mode) == UpdateMode::Portable {
         return Err(LocalizedMessage::new("updater.portable_download_forbidden"));
     }
-    let staged = state.take_matching(expected_sha256)?;
-    verify_staged_installer_file(staging_dir, &staged.path, &staged.sha256)
+    state.take_matching(expected_sha256)
+}
+
+fn launch_locked(
+    staging_dir: &Path,
+    staged: VerifiedInstaller,
+    launcher: impl FnOnce(&Path) -> Result<(), LocalizedMessage>,
+) -> Result<(), LocalizedMessage> {
+    let _lock = lock_and_verify_staged_installer_file(staging_dir, &staged.path, &staged.sha256)
         .map_err(|e| e.message)?;
     launcher(&staged.path)
 }
@@ -340,15 +347,12 @@ pub async fn launch_verified_installer(
     state: State<'_, UpdaterState>,
     expected_sha256: String,
 ) -> Result<(), LocalizedMessage> {
-    if update_mode_for(&paths.mode) == UpdateMode::Portable {
-        return Err(LocalizedMessage::new("updater.portable_download_forbidden"));
-    }
-    let staged = state.take_matching(&expected_sha256)?;
+    // Once consumed, even a failed launch requires a fresh download. Never restore a
+    // tampered file or overwrite the result of a concurrent manifest check.
+    let staged = take_for_launch(&paths.mode, &state, &expected_sha256)?;
     let staging = staging_dir_for(&paths);
     tauri::async_runtime::spawn_blocking(move || {
-        verify_staged_installer_file(&staging, &staged.path, &staged.sha256)
-            .map_err(|e| e.message)?;
-        spawn_verified_installer_direct(&staged.path)
+        launch_locked(&staging, staged, spawn_verified_installer_direct)
     })
     .await
     .map_err(|_| LocalizedMessage::new("updater.launch_failed"))?
@@ -357,10 +361,38 @@ pub async fn launch_verified_installer(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use hajimi_core::updater::UpdateManifest;
     use hajimi_core::updater::{HttpsClient, UpdaterError};
     use hajimi_platform::mock::MockPlatform;
     use std::fs;
     use std::sync::atomic::{AtomicBool, Ordering};
+
+    fn verify_and_launch_staged_with(
+        mode: &Mode,
+        staging: &Path,
+        state: &UpdaterState,
+        digest: &str,
+        launcher: impl FnOnce(&Path) -> Result<(), LocalizedMessage>,
+    ) -> Result<(), LocalizedMessage> {
+        launch_locked(staging, take_for_launch(mode, state, digest)?, launcher)
+    }
+
+    #[test]
+    fn s5_r4_ipc_only_accepts_host_state_and_requires_signed_check() -> std::io::Result<()> {
+        let _: fn(State<'static, DataPaths>, State<'static, UpdaterState>) -> _ = check_for_updates;
+        let _: fn(State<'static, DataPaths>, State<'static, UpdaterState>) -> _ =
+            download_verified_installer;
+        let dir = TempDir::new("no-check")?;
+        let paths = DataPaths::new(Mode::Installed, dir.0.clone())?;
+        let state = UpdaterState::default();
+        let result = tauri::async_runtime::block_on(download_cached(&paths, &state));
+        assert_eq!(
+            result.err().map(|e| e.key),
+            Some("updater.signature_invalid".into())
+        );
+        assert!(!staging_dir_for(&paths).exists());
+        Ok(())
+    }
 
     struct TempDir(PathBuf);
     impl TempDir {
@@ -502,26 +534,14 @@ mod tests {
         // UpdaterState refuses download requests when no verified manifest is cached or mismatched.
         let state = UpdaterState::default();
         assert_eq!(
-            state
-                .matching_verified_manifest(&manifest)
-                .err()
-                .map(|e| e.key),
+            state.verified_manifest().err().map(|e| e.key),
             Some("updater.signature_invalid".to_owned())
         );
         state
             .record_check_result(&check)
             .map_err(|e| std::io::Error::other(e.key))?;
-        let mut forged = manifest.clone();
-        forged.version = "9.9.9".to_owned();
-        assert_eq!(
-            state
-                .matching_verified_manifest(&forged)
-                .err()
-                .map(|e| e.key),
-            Some("updater.signature_invalid".to_owned())
-        );
         let cached = state
-            .matching_verified_manifest(&manifest)
+            .verified_manifest()
             .map_err(|e| std::io::Error::other(e.key))?;
         assert_eq!(cached, verified_manifest);
 
@@ -574,15 +594,42 @@ mod tests {
         };
         assert_eq!(tamper_err.key, "updater.checksum_mismatch");
         assert!(!launched.load(Ordering::SeqCst));
+        assert!(state.summary().is_none());
 
         // Re-stage authentic payload and verify clean launch + single-use consumption.
         fs::write(&verified.path, payload)?;
         state
             .set_staged(verified.clone())
             .map_err(|e| std::io::Error::other(e.key))?;
+        let failed =
+            verify_and_launch_staged_with(&Mode::Installed, &staging, &state, digest, |_| {
+                Err(LocalizedMessage::new("updater.launch_failed"))
+            });
+        assert_eq!(
+            failed.err().map(|e| e.key),
+            Some("updater.launch_failed".to_owned())
+        );
+        assert!(state.summary().is_none());
+        let cached = state
+            .verified_manifest()
+            .map_err(|e| std::io::Error::other(e.key))?;
+        let verified = updater::download_verified_installer(
+            &client,
+            &cached,
+            UpdateMode::Installed,
+            &staging,
+        )?;
+        state
+            .set_staged(verified.clone())
+            .map_err(|e| std::io::Error::other(e.key))?;
         let mut launched_path = None;
         verify_and_launch_staged_with(&Mode::Installed, &staging, &state, digest, |p| {
             launched_path = Some(p.to_path_buf());
+            let concurrent_write = fs::OpenOptions::new().write(true).open(p);
+            assert!(
+                concurrent_write.is_err(),
+                "verified read lock must block writes throughout launcher callback"
+            );
             Ok(())
         })
         .map_err(|e| std::io::Error::other(e.key))?;
@@ -595,6 +642,21 @@ mod tests {
             return Err("second launch without restaging must fail".into());
         };
         assert_eq!(replay.key, "updater.no_staged_installer");
+        state
+            .set_staged(verified.clone())
+            .map_err(|e| std::io::Error::other(e.key))?;
+        let (_, newer, _) = verify_sample_manifest(
+            &sample_manifest(wrong_digest),
+            payload,
+            UpdateMode::Installed,
+        )?;
+        assert_eq!(state.record_check_result(&newer), Ok(()));
+        assert!(state.summary().is_none());
+        assert!(state.set_staged(verified).is_err());
+        let mut unavailable = newer;
+        unavailable.update_available = false;
+        assert_eq!(state.record_check_result(&unavailable), Ok(()));
+        assert!(state.verified_manifest().is_err());
         Ok(())
     }
 

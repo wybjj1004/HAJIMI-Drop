@@ -16,6 +16,16 @@ export type IgnoreDrawerState = {
   error?: unknown;
 };
 
+export function hasUnsavedIgnoreEdits(drawers: Iterable<IgnoreDrawerState>): boolean {
+  return [...drawers].some((drawer) =>
+    drawer.loaded && drawer.text !== (drawer.before ?? ""),
+  );
+}
+
+export function shouldReloadWatches(hasDraft: boolean, drawers: Iterable<IgnoreDrawerState>): boolean {
+  return !hasDraft && !hasUnsavedIgnoreEdits(drawers);
+}
+
 export type UndoCapsule = {
   key: string;
   tone: Tone;

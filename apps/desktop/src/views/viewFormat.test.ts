@@ -5,6 +5,8 @@ import { test } from "node:test";
 import type { Folder } from "../api/operations.ts";
 import type { Rule } from "../api/profiles.ts";
 import {
+  hasUnsavedIgnoreEdits,
+  shouldReloadWatches,
   applyWatchMode,
   cancelIgnoreDrawer,
   createIgnoreDrawerState,
@@ -253,6 +255,13 @@ test("ignore drawer state helpers reset unsaved edits on cancel and prune remove
     text: "*.tmp\n*.bak\n",
     error: new Error("boom"),
   };
+  assert.equal(hasUnsavedIgnoreEdits([dirty]), true);
+  assert.equal(hasUnsavedIgnoreEdits([initial]), false);
+  assert.equal(hasUnsavedIgnoreEdits([{ ...initial, loaded: true, text: "*.new" }]), true);
+  assert.equal(shouldReloadWatches(false, [initial]), true);
+  assert.equal(shouldReloadWatches(true, []), false);
+  assert.equal(shouldReloadWatches(false, [dirty]), false);
+  assert.equal(shouldReloadWatches(false, [{ ...initial, loaded: true, text: "*.new" }]), false);
   const cancelled = cancelIgnoreDrawer(dirty);
   assert.equal(cancelled.open, false);
   assert.equal(cancelled.text, "*.tmp\n");

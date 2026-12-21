@@ -210,20 +210,22 @@ export function readQuickAction(rule: Rule): QuickActionState {
 }
 
 /**
- * Replaces only action[0] while preserving action[1..] and carrying over compatible
- * destination/conflict/error settings when switching between similar action types.
+ * Replaces only action[0], preserving action[1..], safe policies and compatible move/copy targets.
  */
 export function setQuickActionType(rule: Rule, nextType: string): void {
   const current = rule.actions[0];
   if (current?.type === nextType) return;
   const next = action(nextType);
   if (current) {
-    if ("destination" in next && typeof current.destination === "string" && current.destination.trim()) {
+    const sameTargetKind = (current.type === "move" && nextType === "copy")
+      || (current.type === "copy" && nextType === "move");
+    if (sameTargetKind && "destination" in next && typeof current.destination === "string" && current.destination.trim()) {
       next.destination = current.destination;
     }
     if (
       "conflict_policy" in next
       && typeof current.conflict_policy === "string"
+      && !["overwrite", "trash_existing"].includes(current.conflict_policy)
       && !(nextType === "split" && current.conflict_policy === "rename_new")
     ) {
       next.conflict_policy = current.conflict_policy;
@@ -261,7 +263,10 @@ export function hasAdvancedConfig(rule: Rule): boolean {
   const primaryIdx = findPrimaryMatchIndex(rule);
   const extraConditions = rule.conditions.filter((_, i) => i !== primaryIdx).length;
   return (
-    extraConditions > 0
+    rule.actions.some((item) => item.delete_source === true || item.delete_parts === true
+      || item.conflict_policy === "overwrite" || item.conflict_policy === "trash_existing"
+      || ["encrypt", "decrypt", "split", "copy_to_clipboard", "change_properties", "open_with"].includes(item.type))
+    || extraConditions > 0
     || rule.actions.length > 1
     || rule.filter_mode !== "all"
     || rule.target_kind !== "file"
@@ -306,7 +311,7 @@ export function applyPickedFolder(
   format?: string | null,
 ): string {
   const trimmed = pickedDir.trim();
-  if (!trimmed) return currentValue;
+  if (!trimmed || (!DESTINATION_ACTIONS.has(actionType) && actionType !== "split")) return currentValue;
   const isDriveRoot = /^[A-Za-z]:[\\/]?$/.test(trimmed);
   const cleanDir = isDriveRoot
     ? `${trimmed.slice(0, 2)}\\`
@@ -319,26 +324,27 @@ export function applyPickedFolder(
   const sep = Math.max(cur.lastIndexOf("\\"), cur.lastIndexOf("/"));
   const existingLeaf = sep >= 0 ? cur.slice(sep + 1) : "";
   if (actionType === "compress") {
-    if (existingLeaf && /\.(zip|7z|tar\.gz)$/i.test(existingLeaf)) {
+    if (existingLeaf.toLowerCase().endsWith(`.${archiveExtension(format)}`)) {
       return join(existingLeaf);
     }
     return join(`{name}.${archiveExtension(format)}`);
   }
-  if (actionType === "encrypt") {
-    return join(existingLeaf && existingLeaf.includes("{") ? existingLeaf : "{filename}.hajimi.enc");
-  }
-  if (actionType === "create_shortcut") {
-    return join(existingLeaf && existingLeaf.includes("{") ? existingLeaf : "{name}.lnk");
-  }
   if (actionType === "create_list") {
     const ext = format === "markdown" ? "md" : (format || "txt");
-    return join(existingLeaf || `list.${ext}`);
+    return join(existingLeaf && existingLeaf.toLowerCase().endsWith(`.${ext}`) ? existingLeaf : `list.${ext}`);
   }
   if (actionType === "create_playlist") {
-    return join(existingLeaf || `playlist.${format || "m3u8"}`);
+    const ext = format === "pls" ? "pls" : "m3u8";
+    return join(existingLeaf && existingLeaf.toLowerCase().endsWith(`.${ext}`) ? existingLeaf : `playlist.${ext}`);
   }
   if (actionType === "create_gallery") {
-    return join(existingLeaf || "gallery.html");
+    return join(existingLeaf?.toLowerCase().endsWith(".html") ? existingLeaf : "gallery.html");
+  }
+  if (actionType === "encrypt") {
+    return join(/\.enc$/i.test(existingLeaf) ? existingLeaf : "{filename}.hajimi.enc");
+  }
+  if (actionType === "create_shortcut") {
+    return join(/\.lnk$/i.test(existingLeaf) ? existingLeaf : "{name}.lnk");
   }
   if (existingLeaf && existingLeaf.includes("{")) {
     return join(existingLeaf);

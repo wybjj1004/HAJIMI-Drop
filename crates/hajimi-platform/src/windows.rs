@@ -165,6 +165,12 @@ impl Drop for OwnedHandle {
 
 impl FileLockProbe for WindowsPlatform {
     fn is_available(&self, path: &Path) -> Result<bool, PlatformError> {
+        WindowsM2Services::new().is_available(path)
+    }
+}
+
+impl FileLockProbe for WindowsM2Services {
+    fn is_available(&self, path: &Path) -> Result<bool, PlatformError> {
         let op = Op::LockProbe;
         let path_wide = wide(path.as_os_str(), op)?;
         // SAFETY: path_wide is NUL-terminated UTF-16 and lives for the call.

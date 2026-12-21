@@ -19,9 +19,12 @@ use serde::{
     de::{self, DeserializeSeed, MapAccess, SeqAccess, Visitor},
     Deserialize, Deserializer, Serialize,
 };
+#[cfg(windows)]
+use std::os::windows::fs::{MetadataExt, OpenOptionsExt};
 use std::{
     collections::HashSet,
     fmt, fs,
+    io::Read,
     path::Path,
     time::{SystemTime, UNIX_EPOCH},
 };
@@ -545,7 +548,29 @@ pub fn restore_backup_file(
     if !meta.is_file() || meta.len() > MAX_BACKUP_BYTES {
         return Err("backup.invalid_file");
     }
-    let bytes = fs::read(source).map_err(|_| "backup.invalid_file")?;
+    let mut options = fs::OpenOptions::new();
+    options.read(true);
+    #[cfg(windows)]
+    options.custom_flags(windows_sys::Win32::Storage::FileSystem::FILE_FLAG_OPEN_REPARSE_POINT);
+    let file = options.open(source).map_err(|_| "backup.invalid_file")?;
+    let opened = file.metadata().map_err(|_| "backup.invalid_file")?;
+    if !opened.is_file() || opened.len() > MAX_BACKUP_BYTES {
+        return Err("backup.invalid_file");
+    }
+    #[cfg(windows)]
+    if opened.file_attributes()
+        & windows_sys::Win32::Storage::FileSystem::FILE_ATTRIBUTE_REPARSE_POINT
+        != 0
+    {
+        return Err("backup.invalid_file");
+    }
+    let mut bytes = Vec::new();
+    file.take(MAX_BACKUP_BYTES + 1)
+        .read_to_end(&mut bytes)
+        .map_err(|_| "backup.invalid_file")?;
+    if bytes.len() as u64 > MAX_BACKUP_BYTES {
+        return Err("backup.invalid_file");
+    }
     let bundle = validate_backup_bundle(&bytes)?;
 
     let outcome = host.replace_full_backup_state(bundle)?;
@@ -792,6 +817,12 @@ mod tests {
         };
         drop_window::save_settings(&data.root.join("floating.json"), &before_floating)?;
 
+        let oversized = dir.0.join("oversized.json");
+        fs::File::create(&oversized)?.set_len(MAX_BACKUP_BYTES + 1)?;
+        assert_eq!(
+            restore_backup_file(&mut host, &data, None, &oversized),
+            Err("backup.invalid_file")
+        );
         // 1. Corrupt JSON
         let corrupt = dir.0.join("corrupt.json");
         fs::write(&corrupt, "{not json")?;

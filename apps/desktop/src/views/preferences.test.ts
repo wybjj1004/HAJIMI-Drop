@@ -18,6 +18,7 @@ import {
   browseImagePath,
   buildUpdaterCardModel,
   createUpdaterUiState,
+  failUpdaterLaunch,
   FLOATING_SIZES,
   FLOATING_STYLES,
   formatBackupRestoreMessage,
@@ -26,6 +27,8 @@ import {
   normalizeFloatingStyle,
   normalizeProfileImages,
   pruneProfileImages,
+  reconcileUpdaterCheck,
+  reconcileUpdaterInfo,
   resolveScopedImage,
   syncRadioCards,
   syncTooltip,
@@ -523,7 +526,7 @@ test("M2 secretRefApi, pickExecutableFile, and updaterApi invoke exact commands 
   assert.equal(info.mode, "installed");
   const checked = await updaterApi.check();
   assert.equal(checked.update_available, true);
-  const staged = await updaterApi.download(checked.manifest!);
+  const staged = await updaterApi.download();
   assert.equal(staged.sha256, "a".repeat(64));
   await updaterApi.launch(staged.sha256);
 
@@ -540,6 +543,8 @@ test("M2 secretRefApi, pickExecutableFile, and updaterApi invoke exact commands 
       "launch_verified_installer",
     ],
   );
+  const downloadCall = calls.find(([cmd]) => cmd === "download_verified_installer");
+  assert.deepEqual(downloadCall?.[1], {}, "IPC download must not submit an untrusted manifest");
 });
 
 test("buildUpdaterCardModel enforces offline-by-default idle state, Portable manual-only gating, and Installed staged launch", () => {
@@ -613,4 +618,12 @@ test("buildUpdaterCardModel enforces offline-by-default idle state, Portable man
   assert.equal(afterDownload.canLaunch, true);
   assert.equal(afterDownload.statusKey, "settings.updater_staged_ready");
   assert.equal(afterDownload.installerSha256, manifest.installer_sha256);
+});
+test("updater state clears stale installer on changed manifest and failed launch", () => {
+  const state = createUpdaterUiState({ current_version:"0.1.0", mode:"installed", manifest_url:"https://updates.example.invalid", staged_installer:{version:"0.2.0",sha256:"a",size_bytes:1} });
+  const info = reconcileUpdaterInfo(state, {...state.info!, staged_installer:null});
+  assert.equal(info.staged, null);
+  const result:any = {current_version:"0.1.0",mode:"installed",update_available:true,signature_verified:true,manifest:{installer_sha256:"b"}};
+  assert.equal(reconcileUpdaterCheck(state,result).staged,null);
+  assert.equal(failUpdaterLaunch(state).staged,null);
 });

@@ -42,6 +42,7 @@ pub struct ScheduleContext<'a> {
     pub platform: &'a dyn FsPlatform,
     pub ledger: &'a mut Ledger,
     pub control: &'a mut dyn crate::fs_ops::OperationControl,
+    pub services: Option<&'a dyn crate::executor::M2Services>,
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -179,6 +180,50 @@ impl WatchScheduler {
                 e.events = events;
                 Err(e)
             }
+        }
+    }
+
+    /// Queue only: a batch conflict must never be replanned as a fresh single-file execution.
+    /// A runtime conflict remains bound to the original run and cannot grant replay authority.
+    pub fn review_explicit(
+        &self,
+        now_ms: i64,
+        profile_id: &str,
+        source: &PlanSource,
+        reason: LocalizedMessage,
+        existing_run: Option<(i64, u32, SourceSnapshot)>,
+        mut context: ScheduleContext<'_>,
+    ) -> Result<Vec<SchedulerEvent>, SchedulerError> {
+        if self.is_protected(Path::new(&source.snapshot.path)) {
+            return Err(reserved());
+        }
+        let item = Submission {
+            folder_id: "",
+            profile_id,
+            snapshot: source.snapshot.clone(),
+            counter: source.counter,
+            prefilled_sha256: None,
+        };
+        let mut events = Vec::new();
+        match queue_review(
+            &mut context,
+            &mut events,
+            &item,
+            now_ms,
+            existing_run,
+            reason,
+        ) {
+            Ok(()) => Ok(events),
+            Err(mut e) => {
+                e.events = events;
+                Err(e)
+            }
+        }
+    }
+
+    pub fn suppress_submission(&self, engine: &mut WatchEngine, source: &SourceSnapshot) {
+        if !source.is_dir {
+            engine.record_submission(Path::new(&source.path), source.size, source.mtime_nanos);
         }
     }
 
@@ -390,8 +435,9 @@ impl WatchScheduler {
 
         // `discover_and_freeze` rejects all risks and non-Planned steps before this
         // selection is built. Auto mode never approves a risk on behalf of the user.
-        let report = Executor::execute_auto(
+        let report = Executor::execute_auto_with_services(
             context.platform,
+            context.services,
             &mut *context.ledger,
             &plan,
             selected_ids,
@@ -1011,7 +1057,7 @@ fn has_risk_or_nonplanned(plan: &ExecutionPlan) -> bool {
 /// be reviewed until its risk and verification contract are deliberately assessed here.
 /// Extraction remains Review-only because it can publish a tree that the current one-file
 /// self-move suppression table cannot completely identify.
-fn auto_action_allowed(action: &ActionSpec) -> bool {
+pub fn auto_action_allowed(action: &ActionSpec) -> bool {
     matches!(
         action,
         ActionSpec::Move { .. }
@@ -1023,6 +1069,21 @@ fn auto_action_allowed(action: &ActionSpec) -> bool {
             }
             | ActionSpec::Ignore { .. }
             | ActionSpec::Compress { .. }
+            | ActionSpec::CopyToClipboard { .. }
+            | ActionSpec::ChangeProperties { .. }
+            | ActionSpec::CreateShortcut { .. }
+            | ActionSpec::Encrypt {
+                delete_source: false,
+                ..
+            }
+            | ActionSpec::Decrypt {
+                delete_source: false,
+                ..
+            }
+            | ActionSpec::Split {
+                delete_source: false,
+                ..
+            }
             | ActionSpec::Join {
                 delete_parts: false,
                 ..

@@ -152,6 +152,14 @@ pub(crate) struct VerifiedPlan {
         std::collections::BTreeMap<String, crate::fs_ops::Manifest>,
     >,
 }
+/// Keep the same reservation order during fixed-point discovery and sealing. Explicit
+/// RunPaths gives the first submitted input priority; previews retain lexical order.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum SourceOrder {
+    Lexical,
+    Submitted,
+}
+
 pub struct Planner;
 impl Planner {
     /// Shared preflight for profile editors and CLI checks, without candidate IO.
@@ -272,7 +280,7 @@ impl Planner {
     /// Discover destination leaves using the same directory/extraction semantics as
     /// build_verified. This intermediate plan has no seal and cannot authorize execution.
     pub fn discover_targets(input: &PlanInput) -> Result<ExecutionPlan, CoreError> {
-        Self::build(input, true)
+        Self::build(input, true, SourceOrder::Lexical)
     }
 
     /// Iteratively discover occupied destination leaves (including `RenameNew` suffixes
@@ -290,9 +298,17 @@ impl Planner {
         input: &PlanInput,
         platform: &dyn crate::fs_ops::FsPlatform,
     ) -> Result<ExecutionPlan, CoreError> {
+        Self::build_verified_in_order(input, platform, SourceOrder::Lexical)
+    }
+
+    pub fn build_verified_in_order(
+        input: &PlanInput,
+        platform: &dyn crate::fs_ops::FsPlatform,
+        order: SourceOrder,
+    ) -> Result<ExecutionPlan, CoreError> {
         use crate::fs_ops::{manifest, NodeKind};
         use std::path::Path;
-        let mut plan = Self::build(input, true)?;
+        let mut plan = Self::build(input, true, order)?;
         let source_sha256: std::collections::BTreeMap<String, &str> = input
             .sources
             .iter()
@@ -545,10 +561,14 @@ impl Planner {
     /// All observations, including namespace completeness, must be provided explicitly.
     /// Execution must revalidate the snapshot AND actual filesystem identity/authority.
     pub fn build_plan(input: &PlanInput) -> Result<ExecutionPlan, CoreError> {
-        Self::build(input, false)
+        Self::build(input, false, SourceOrder::Lexical)
     }
 
-    fn build(input: &PlanInput, verified: bool) -> Result<ExecutionPlan, CoreError> {
+    fn build(
+        input: &PlanInput,
+        verified: bool,
+        order: SourceOrder,
+    ) -> Result<ExecutionPlan, CoreError> {
         use crate::matcher::{Candidate, Evaluator, LazyFileContext};
         let action_count = input
             .profile
@@ -584,7 +604,9 @@ impl Planner {
         let evaluator = Evaluator::compile(&input.profile)?;
         let mut namespace = std::collections::BTreeMap::new();
         let mut sources: Vec<_> = input.sources.iter().collect();
-        sources.sort_by_key(|s| identity(&s.snapshot.path));
+        if order == SourceOrder::Lexical {
+            sources.sort_by_key(|s| identity(&s.snapshot.path));
+        }
         let mut protected = std::collections::BTreeSet::new();
         for source in &sources {
             let content = &source.content;
@@ -1532,6 +1554,14 @@ pub fn discover_targets_fixed_point(
     input: &mut PlanInput,
     platform: &dyn crate::fs_ops::FsPlatform,
 ) -> Result<ExecutionPlan, CoreError> {
+    discover_targets_fixed_point_in_order(input, platform, SourceOrder::Lexical)
+}
+
+pub fn discover_targets_fixed_point_in_order(
+    input: &mut PlanInput,
+    platform: &dyn crate::fs_ops::FsPlatform,
+    order: SourceOrder,
+) -> Result<ExecutionPlan, CoreError> {
     use crate::fs_ops::NodeKind;
     use std::collections::HashSet;
     use std::io;
@@ -1545,7 +1575,7 @@ pub fn discover_targets_fixed_point(
         .collect();
     let mut probed: HashSet<String> = seen.clone();
     loop {
-        let preview = Planner::discover_targets(input)?;
+        let preview = Planner::build(input, true, order)?;
         let mut changed = false;
         for target in preview
             .chains

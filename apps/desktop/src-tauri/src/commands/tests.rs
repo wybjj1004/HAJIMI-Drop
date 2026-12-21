@@ -141,6 +141,121 @@ fn mixed_inputs_preserve_order_and_durable_conflicts() -> Result {
 }
 
 #[test]
+fn s5_r4_online_collision_keeps_first_input_and_one_batch() -> Result {
+    let f = Fixture::new()?;
+    let first = f.0.join("z.txt");
+    let conflict = f.0.join("a.txt");
+    let other = f.0.join("inbox/y.txt");
+    for p in [&first, &conflict, &other] {
+        fs::write(p, p.to_string_lossy().as_bytes())?;
+    }
+    let mut host = Host::open(f.1.clone())?;
+    let mut notes = Notices::default();
+    assert_eq!(
+        host.request(f.request(&[&first, &conflict, &other]), &mut notes),
+        Response::RunPaths {
+            outcomes: vec![
+                Outcome::Applied { run_id: 1 },
+                Outcome::NeedsReview,
+                Outcome::Applied { run_id: 1 }
+            ]
+        }
+    );
+    assert_eq!(
+        fs::read_to_string(f.0.join("sorted.txt"))?,
+        first.to_string_lossy()
+    );
+    assert!(conflict.exists());
+    assert_eq!(notes.reviews, 1);
+    Ok(())
+}
+
+#[test]
+fn s5_r4_uncertain_intent_skips_unattempted_chains() -> Result {
+    let f = Fixture::new()?;
+    f.profile(json!({"type":"rename","template":"out-{filename}"}))?;
+    let first = f.0.join("z.txt");
+    let second = f.0.join("a.txt");
+    for p in [&first, &second] {
+        fs::write(p, b"keep")?;
+    }
+    let mut host = Host::open(f.1.clone())?;
+    let db = rusqlite::Connection::open(&f.1.history)?;
+    db.execute_batch("CREATE TRIGGER stop_intent BEFORE INSERT ON action_records BEGIN SELECT RAISE(ABORT,'test'); END;")?;
+    assert_eq!(
+        host.request(f.request(&[&first, &second]), &mut Notices::default()),
+        Response::RunPaths {
+            outcomes: vec![Outcome::Uncertain, Outcome::Skipped]
+        }
+    );
+    assert!(first.exists() && second.exists());
+    Ok(())
+}
+
+#[test]
+fn s5_r4_desktop_drop_and_online_run_paths_execute_one_three_file_aggregate() -> Result {
+    for online in [false, true] {
+        let f = Fixture::new()?;
+        let target = f.0.join(if online {
+            "online-list.txt"
+        } else {
+            "drop-list.txt"
+        });
+        f.profile(json!({
+            "type": "create_list", "destination": target, "format": "txt",
+            "conflict_policy": "rename_new", "on_error": "stop"
+        }))?;
+        let mut host = Host::open(f.1.clone())?;
+        let inputs = ["one.txt", "two.txt", "three.txt"].map(|name| f.0.join(name));
+        for path in &inputs {
+            fs::write(path, b"batch input")?;
+        }
+        let mut notes = Notices::default();
+        if online {
+            let paths = inputs
+                .iter()
+                .map(|path| WirePath::from_path(path))
+                .collect();
+            let response = host.request(
+                Request::RunPaths {
+                    config: WirePath::from_path(&f.1.profile),
+                    profile_id: "docs".into(),
+                    paths,
+                },
+                &mut notes,
+            );
+            let Response::RunPaths { outcomes } = response else {
+                return Err("online batch rejected".into());
+            };
+            assert_eq!(outcomes.len(), 3);
+            assert!(outcomes
+                .iter()
+                .all(|outcome| matches!(outcome, Outcome::Applied { .. })));
+        } else {
+            assert!(host
+                .drop_paths(inputs.to_vec(), false, &mut notes)
+                .is_none());
+        }
+        assert_eq!(notes.reviews, 0);
+        assert_eq!(notes.failures, 0);
+        assert_eq!(host.ledger.pending_review_count()?, 0);
+        assert_eq!(
+            fs::read_dir(&f.0)?
+                .filter_map(|e| e.ok())
+                .filter(|e| e.file_name().to_string_lossy().contains("-list"))
+                .count(),
+            1
+        );
+        let content = fs::read_to_string(target)?;
+        assert_eq!(content.lines().count(), 3);
+        for path in &inputs {
+            assert!(content.contains(&path.to_string_lossy().replace('\\', "/")));
+        }
+    }
+    Ok(())
+}
+
+#[test]
 fn floating_rejects_the_whole_batch_without_replacing_unpaired_utf16() -> Result {
     use std::{ffi::OsString, os::windows::ffi::OsStringExt};
 
@@ -888,6 +1003,7 @@ fn scan(host: &mut Host) -> Result {
                 profiles: &c.catalog.profiles,
                 platform: &WindowsFs::new(),
                 ledger: &mut host.ledger,
+                services: Some(host.services.as_ref()),
                 control: &mut NoCancellation,
             },
         )?;
@@ -1210,6 +1326,7 @@ fn partial_copy_pending_never_replays_via_host_or_rescan() -> Result {
                 profiles: &c.catalog.profiles,
                 platform: &WindowsFs::new(),
                 ledger: &mut host.ledger,
+                services: Some(host.services.as_ref()),
                 control: &mut |point, _: &Path, _: &Path| {
                     if point == Checkpoint::BeforePublish && !occupied.exists() {
                         fs::write(&occupied, "external")
@@ -1535,7 +1652,8 @@ fn m2_preview_plan_output_high_risk_execution_and_undo_state() -> Result {
     assert!(out_dir.join("files.txt").is_file());
     assert!(fs::metadata(&note)?.permissions().readonly());
     // Clear read-only via Windows FilePropertiesProvider before TempDir cleanup.
-    if let Some(platform) = current_m2_services() {
+    {
+        let platform = WindowsM2Services::new();
         hajimi_platform::FilePropertiesProvider::change_properties(
             &platform,
             &note,
@@ -1673,10 +1791,90 @@ fn s5_r3_p0_3_host_drop_blocks_crafted_join_manifest_listing_app_files() -> Resu
         ]
     });
     fs::write(&decoy_manifest, decoy_json.to_string())?;
+    assert_eq!(
+        host.apply(
+            "join-guard",
+            std::slice::from_ref(&decoy_manifest),
+            &mut notes
+        ),
+        vec![Outcome::Failed]
+    );
     let dropped2 = host.drop_paths(vec![decoy_manifest], true, &mut notes);
     assert!(dropped2.is_none());
     assert!(f.1.profile.is_file());
     assert!(!out_dir.join("joined.bin").exists());
     assert!(!out_dir.join("joined2.bin").exists());
+    Ok(())
+}
+#[test]
+fn s5_r4_safe_services_and_risk_gate() -> Result {
+    use hajimi_platform::{mock::MockPlatform, SecretStore};
+    for mode in ["watch", "drop", "online"] {
+        let f = Fixture::new()?;
+        let input = f.0.join("inbox/note.txt");
+        let link = f.0.join("note.lnk");
+        let encrypted = f.0.join("note.enc");
+        fs::write(&input, b"safe input")?;
+        let profile = json!({"schema_version":1,"id":"docs","name":"Docs","rules":[
+            {"id":"safe","name":"Safe","conditions":[{"type":"name_glob","pattern":"*.txt"}],"actions":[
+            {"type":"copy_to_clipboard","mode":"paths"},
+            {"type":"create_shortcut","destination":link,"arguments":"","description":""},
+            {"type":"encrypt","destination":encrypted,"secret_ref":"test-only","delete_source":false}]},
+            {"id":"print","name":"Print","conditions":[{"type":"name_glob","pattern":"*.pdf"}],"actions":[{"type":"print"}]}]});
+        fs::write(&f.1.profile, profile.to_string())?;
+        let mut host = Host::open(f.1.clone())?;
+        let mut mock = MockPlatform::default();
+        mock.set_secret("test-only", b"isolated-test")?;
+        let services = std::sync::Arc::new(mock);
+        host.with_test_m2_services(services.clone());
+        let risk = f.0.join("inbox/print.pdf");
+        fs::write(&risk, b"test")?;
+        let mut notes = Notices::default();
+        match mode {
+            "watch" => {
+                host.save_watches(
+                    vec![],
+                    vec![WatchFolder {
+                        id: "inbox".into(),
+                        profile_id: "docs".into(),
+                        path: f.0.join("inbox"),
+                        mode: hajimi_core::MonitorMode::Auto,
+                        recursive: false,
+                    }],
+                )?;
+                scan(&mut host)?;
+                assert_eq!(host.ledger.pending_review_count()?, 1);
+            }
+            "drop" => {
+                assert!(host
+                    .drop_paths(vec![input.clone()], false, &mut notes)
+                    .is_none());
+                assert_eq!(notes.reviews, 0);
+                let preview = host
+                    .drop_paths(vec![risk.clone()], false, &mut notes)
+                    .ok_or("print preview")?;
+                assert!(preview.chains[0].requires_high_risk_approval);
+                assert_eq!(
+                    host.approve_pending_drop(&preview.id, vec![0], vec![], &mut notes)
+                        .err(),
+                    Some("drop.approval_required")
+                );
+            }
+            _ => {
+                let Response::RunPaths { outcomes } =
+                    host.request(f.request(&[&risk, &input]), &mut notes)
+                else {
+                    return Err("rejected".into());
+                };
+                assert_eq!(outcomes[0], Outcome::NeedsReview);
+                assert!(matches!(outcomes[1], Outcome::Applied { .. }));
+            }
+        }
+        assert_eq!(services.recorded_clipboard().len(), 1, "{mode}");
+        assert!(services.recorded_prints().is_empty());
+        assert!(fs::read(link)?.windows(8).any(|v| v == b"MOCK-LNK"));
+        assert!(fs::read(encrypted)?.starts_with(b"HJENC"));
+        assert_eq!(fs::read(input)?, b"safe input");
+    }
     Ok(())
 }
