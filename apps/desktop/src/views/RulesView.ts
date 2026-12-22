@@ -25,16 +25,23 @@ import { badge, banner, icon } from "./panel";
 import { formatLocalizedMessage, summarizeActions, summarizeConditions, summarizeRuleNatural } from "./viewFormat";
 import {
   applyPickedFolder,
+  buildPresetDestination,
   classifyRulesShortcut,
+  createBuiltinPresetRules,
+  createFileTypePresetRule,
   createRuleForPattern,
   createStarterRule,
+  DEFAULT_PRESET_ROOT_DIR,
   duplicateRule,
   extractInitialDir,
+  FILE_TYPE_PRESETS,
   findPrimaryMatchIndex,
   hasAdvancedConfig,
   insertPlaceholderAt,
   isCtrlToggleClick,
   isEditableTarget,
+  mergePatternPreset,
+  normalizePresetRootDir,
   PLACEHOLDER_GROUPS,
   QUICK_ACTIONS,
   readQuickAction,
@@ -58,6 +65,8 @@ let busy = false;
 let notice: LocalizedMessage | undefined;
 let storageFailed = false;
 let cancelDrag: (() => void) | undefined;
+// 修改点(内置预设): 记录本次会话中用户选择的预设整理根目录，默认 C:\Sorted
+let presetRootDir = DEFAULT_PRESET_ROOT_DIR;
 const advancedOpen = new WeakSet<Rule>();
 const r = (key: string, params?: Record<string, unknown>) => t(`rules.${key}`, params);
 
@@ -373,6 +382,171 @@ function placeholderMenu(
   }
   details.append(popover);
   return details;
+}
+
+// 修改点(内置预设): 规则匹配输入框旁的 DropIt 风格文件类型预设下拉菜单（支持替换或追加后缀）
+function fileTypePresetMenu(
+  getCurrent: () => string,
+  applyPattern: (next: string) => void,
+) {
+  const details = el("details", "", "placeholder-menu");
+  details.append(el("summary", r("preset_pattern_menu"), "secondary placeholder-trigger"));
+
+  const popover = el("div", "", "placeholder-popover");
+  const section = el("div", "", "placeholder-group");
+  section.append(el("div", r("preset_pattern_title"), "placeholder-group-title"));
+
+  const items = el("div", "", "placeholder-items");
+  for (const preset of FILE_TYPE_PRESETS) {
+    const label = t(preset.labelKey);
+    const rowWrap = el("div", "", "preset-item-row");
+    const fillBtn = el("button", "", "placeholder-item preset-fill-btn");
+    fillBtn.type = "button";
+    fillBtn.append(
+      el("span", label, "placeholder-label"),
+      el("code", preset.pattern, "placeholder-token preset-pattern-code"),
+    );
+    fillBtn.onclick = () => {
+      applyPattern(mergePatternPreset(getCurrent(), preset.pattern, "replace"));
+      details.open = false;
+    };
+
+    const appendBtn = el("button", "+", "secondary preset-append-btn");
+    appendBtn.type = "button";
+    const appendLabel = r("preset_append_aria", { name: label });
+    appendBtn.setAttribute("aria-label", appendLabel);
+    appendBtn.title = appendLabel;
+    appendBtn.onclick = () => {
+      applyPattern(mergePatternPreset(getCurrent(), preset.pattern, "append"));
+      details.open = false;
+    };
+
+    rowWrap.append(fillBtn, appendBtn);
+    items.append(rowWrap);
+  }
+
+  section.append(items);
+  popover.append(section);
+  details.append(popover);
+  return details;
+}
+
+// 修改点(内置预设): 向当前配置一键添加单条或全部 8 类 DropIt 预设规则的下拉菜单
+function addPresetRuleMenu(profile: NonNullable<ProfileEditor["draft"]>) {
+  const details = el("details", "", "placeholder-menu");
+  details.append(el("summary", r("preset_add_menu"), "secondary placeholder-trigger"));
+
+  const popover = el("div", "", "placeholder-popover");
+  const allBtn = button(r("preset_add_all"), () => {
+    const created = createBuiltinPresetRules(profile.rules.map((item) => item.id), t, presetRootDir);
+    profile.rules.push(...created);
+    active = created[0];
+    selectedRule = created[0];
+    details.open = false;
+    redraw();
+  }, "primary");
+  popover.append(allBtn);
+
+  const items = el("div", "", "placeholder-items");
+  for (const preset of FILE_TYPE_PRESETS) {
+    const btn = el("button", "", "placeholder-item preset-fill-btn");
+    btn.type = "button";
+    btn.append(
+      el("span", t(preset.labelKey), "placeholder-label"),
+      el("code", preset.pattern, "placeholder-token preset-pattern-code"),
+    );
+    btn.onclick = () => {
+      const created = createFileTypePresetRule(profile.rules.map((item) => item.id), preset.id, t, presetRootDir);
+      profile.rules.push(created);
+      active = created;
+      selectedRule = created;
+      details.open = false;
+      redraw();
+    };
+    items.append(btn);
+  }
+  popover.append(items);
+  details.append(popover);
+  return details;
+}
+
+// 修改点(内置预设): 一键载入内置 8 大文件分类预设配置草稿（经标准创建与保存校验链路）
+function loadBuiltinPresetProfile(e: ProfileEditor) {
+  const rootDir = normalizePresetRootDir(presetRootDir);
+  presetRootDir = rootDir;
+  const rules = createBuiltinPresetRules([], t, rootDir);
+  e.create(r("builtin_preset_profile_name"), {
+    idPrefix: "builtin-preset",
+    rules,
+  });
+  active = undefined;
+  selectedRule = e.draft?.rules[0];
+  copyTargetRule = undefined;
+  note("builtin_preset_loaded", { count: rules.length });
+  remember();
+  render();
+}
+
+// 修改点(内置预设): 零配置空状态下的内置预设总览与一键创建引导卡片
+function builtinPresetProfileSection(e: ProfileEditor) {
+  const wrap = el("section", "", "starter-templates fluent-card");
+  wrap.append(
+    el("h4", r("builtin_preset_card_title")),
+    el("p", r("builtin_preset_card_desc"), "section-hint"),
+  );
+
+  const rootInput = el("input");
+  rootInput.type = "text";
+  rootInput.className = "mono-input";
+  rootInput.value = presetRootDir;
+  rootInput.spellcheck = false;
+  rootInput.autocomplete = "off";
+  rootInput.oninput = () => {
+    presetRootDir = rootInput.value;
+    syncPreviews();
+  };
+
+  const browseBtn = button(r("browse_folder"), () => {
+    void (async () => {
+      try {
+        const picked = await pickFolder(normalizePresetRootDir(rootInput.value));
+        if (!picked) return;
+        presetRootDir = normalizePresetRootDir(picked);
+        rootInput.value = presetRootDir;
+        syncPreviews();
+      } catch { /* Ignore native dialog cancel/error cleanly */ }
+    })();
+  }, "secondary");
+
+  const loadBtn = button(r("builtin_preset_load_all"), () => {
+    loadBuiltinPresetProfile(e);
+  }, "primary requires-clean");
+
+  const rootBar = el("div", "", "target-input-bar preset-root-bar");
+  rootBar.append(rootInput, browseBtn, loadBtn);
+  wrap.append(field(r("builtin_preset_root_label"), rootBar));
+
+  const grid = el("div", "", "preset-preview-grid");
+  const destNodes: Array<{ folder: string; node: HTMLElement }> = [];
+  for (const preset of FILE_TYPE_PRESETS) {
+    const card = el("article", "", "starter-card preset-preview-card");
+    const destCode = el("code", buildPresetDestination(presetRootDir, preset.folder), "starter-card-preview");
+    destNodes.push({ folder: preset.folder, node: destCode });
+    card.append(
+      el("strong", t(preset.labelKey), "starter-card-title"),
+      el("code", preset.pattern, "preset-ext-list"),
+      destCode,
+    );
+    grid.append(card);
+  }
+  function syncPreviews() {
+    const normalized = normalizePresetRootDir(presetRootDir);
+    for (const entry of destNodes) {
+      entry.node.textContent = buildPresetDestination(normalized, entry.folder);
+    }
+  }
+  wrap.append(grid);
+  return wrap;
 }
 
 function browseFolderButton(
@@ -1061,10 +1235,36 @@ function ruleForm(rule: Rule, title: HTMLElement, syncSummary: () => void, ancho
     el("span", r("quick_match_label"), "quick-field-label"),
     regexSwitch,
   );
+  // 修改点(内置预设): 在快速匹配框右侧增加 DropIt 风格「类型预设」下拉菜单，填入时自动切回通配符模式
+  const matchBar = el("div", "", "target-input-bar");
+  matchBar.append(
+    matchInput,
+    fileTypePresetMenu(
+      () => matchInput.value,
+      (next) => {
+        if (isRegex) {
+          isRegex = false;
+          regexBox.checked = false;
+          matchInput.placeholder = r("quick_match_placeholder");
+          matchHint.textContent = r("quick_match_hint");
+        }
+        matchInput.value = next;
+        const change = writeQuickMatch(rule, next, false);
+        if (change === "inserted" || change === "removed") {
+          hooks.syncAdvancedConditions?.();
+        } else if (change === "updated") {
+          hooks.onQuickPatternInput?.(next);
+        }
+        syncSummary();
+        changed();
+        matchInput.focus();
+      },
+    ),
+  );
   const matchWrap = el("div", "", "quick-field");
   matchWrap.append(
     matchHead,
-    matchInput,
+    matchBar,
     matchHint,
   );
 
@@ -1411,7 +1611,10 @@ function ruleList(e: ProfileEditor) {
   add.prepend(icon("add"));
 
   const listHead = el("div", "", "section-head");
-  listHead.append(el("h3", r("rule_count", { count: rules.length })), add);
+  // 修改点(内置预设): 规则列表顶部并排展示「预设规则 ▾」与「+ 添加规则」
+  const listActions = el("div", "", "rule-list-actions");
+  listActions.append(addPresetRuleMenu(profile), add);
+  listHead.append(el("h3", r("rule_count", { count: rules.length })), listActions);
   section.append(listHead, el("p", r(rules.length ? "order" : "no_rules"), "section-hint"));
   if (rules.length) {
     section.append(el("p", r("shortcuts_hint"), "section-hint shortcuts-hint"));
@@ -1594,6 +1797,10 @@ function render() {
       name?.focus();
       name?.select();
     }, "secondary requires-clean"),
+    // 修改点(内置预设): 工具栏提供一键载入 APP 内置分类预设配置入口
+    button(r("builtin_preset_btn"), () => {
+      loadBuiltinPresetProfile(e);
+    }, "secondary requires-clean"),
     importButton(false),
     importButton(true),
   );
@@ -1639,6 +1846,9 @@ function render() {
   // Keep .rule-footer immediately after .rule-list so bindRuleDrag's list.nextElementSibling works!
   if (p) {
     root.append(e.importing ? importReview(e) : ruleList(e));
+  } else {
+    // 修改点(内置预设): 首次使用或无配置时直接展示内置文件类型预设总览与一键创建入口
+    root.append(builtinPresetProfileSection(e));
   }
   root.append(el("div", "", "rule-footer"));
   updateStatus();
