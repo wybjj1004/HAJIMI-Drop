@@ -13,8 +13,8 @@
 | **Stage 3** | 目录监控引擎（防误路由/去抖/补扫/待审队列）、`hajimi-ipc`、`hajimi-cli` | `stage/s3-watcher-ipc-cli` | 5 (`S3-01`~`S3-05`) | [stage-03-watcher-ipc-cli.md](stage-03-watcher-ipc-cli.md) | `complete` (`stage-03-done`) |
 | **Stage 4** | `apps/desktop` Tauri v2 壳、可插拔多语言（`zh-CN`/`en-US`）、Fluent UI & 悬浮框视觉精修、预览/规则/监控/历史撤销与 M1 验收（`v0.1.0-m1`） | `stage/s4-desktop-mvp` | 10 (`S4-01`~`S4-10`) | [stage-04-desktop-mvp.md](stage-04-desktop-mvp.md) | `complete` (`stage-04-done`, `v0.1.0-m1`) |
 | **Stage 4.5** | 经典 DropIt 高频手势 & 4 字段极速规则 × PecoFence 预览卡片/实时预览/视觉减噪 + 原生目录选择/开机自启/SendTo + 全仓审计 9 P0 / 14 P1 清零 | `stage/s4.5-ux-polish` | 4 + 6 (`S4.5-01`~`S4.5-04`, `S4.5-R1`~`S4.5-R6`) | [stage-04.5-ux-polish.md](stage-04.5-ux-polish.md) / [stage-04.5-audit-remediation.md](stage-04.5-audit-remediation.md) | `complete` (`stage-04.5-done`) |
-| **Stage 5 (M2)** | 架构地基演进（A-1~A-6）+ 12 个本地特色动作（AEAD 加解密、二进制 Split/Join、快捷方式/剪贴板/属性/打印/外部打开、列表/播放列表/图库）+ PDF/Office/ID3 扩展元数据 + HTTPS/Ed25519 签名更新 | `stage/s5-local-actions` | 8 (`S5-01`~`S5-08`) | [stage-05-local-actions.md](stage-05-local-actions.md) | `in_progress` |
-| **Stage 6 (M3)** | FTP/SFTP 上传（主机密钥校验 + 系统凭据库）+ SMTP/TLS 邮件 + 压测回归 + 1.0 发行打包 | `stage/s6-network-release` | Stage 5 验收后细化 | 待创建 | `planned` |
+| **Stage 5 (M2)** | 架构地基演进（A-1~A-6）+ 12 个本地特色动作（AEAD 加解密、二进制 Split/Join、快捷方式/剪贴板/属性/打印/外部打开、列表/播放列表/图库）+ PDF/Office/ID3 扩展元数据 + HTTPS/Ed25519 签名更新 | `stage/s5-local-actions` | 8 + 6 (`S5-01`~`S5-08`, `S5-R1`~`S5-R6`) | [stage-05-local-actions.md](stage-05-local-actions.md) | `complete`（`S5-R6` 收口已随 Stage 6 合并归档） |
+| **Stage 6 (M3)** | 强制加密网络动作（SFTP/FTPS 上传 + SMTPS/STARTTLS 邮件）+ 21 动作迁移与批量压测回归 + 离线签名工具链 + 1.0 NSIS/Portable 打包 + 发行前全仓审计 | `stage/s6-network-release` | 8 (`S6-01`~`S6-08`) | [stage-06-network-release.md](stage-06-network-release.md) | `verifying`（60 点双探针与 732 项双遍全测已过，待 NSIS 打包与 `v1.0.0` 合入） |
 | **Stage 7 (Post-1.0)** | 规则云/P2P 同步、AI 对接（必须走 ExecutionPlan 审批）、精确去重/入门包/暂存篮、macOS/Linux 正式适配 | `stage/s7-extensions` | 1.0 稳定后按需拆分 | 待创建 | `planned` |
 
 ## 阶段推进门禁
