@@ -1,0 +1,17 @@
+[
+  {
+    "run": "first direct workspace test",
+    "start": "2026-12-22T12:49:05+08:00",
+    "end": "2026-12-22T12:50:44+08:00",
+    "exit": 101,
+    "log": "cargo-workspace-full-followup.log"
+  },
+  {
+    "run": "original windows-ci.ps1 with exact controlled pnpm shim",
+    "start": "2026-12-22T13:10:38+08:00",
+    "end": "2026-12-22T13:11:59+08:00",
+    "outerExit": 1,
+    "innerCargoTestExit": 101,
+    "log": "windows-ci-local.log"
+  }
+]

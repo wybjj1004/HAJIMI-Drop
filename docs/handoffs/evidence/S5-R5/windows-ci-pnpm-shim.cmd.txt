@@ -1,0 +1,25 @@
+@echo off
+setlocal EnableExtensions DisableDelayedExpansion
+if not "%CD%"=="D:\Program_code\cloudflare_worker\HAJIMI-Drop" exit /b 2
+>>"D:\Program_code\cloudflare_worker\HAJIMI-Drop\target\r5-ci-51cd414\pnpm-invocations.txt" echo %DATE% %TIME% ^| %*
+if "%*"=="--dir apps/desktop test" goto tests
+if "%*"=="--dir apps/desktop build" goto build
+exit /b 2
+:tests
+cd /d apps\desktop || exit /b 2
+echo [shim] pnpm --dir apps/desktop test: node --test "src/**/*.test.ts"
+node.exe --test "src/**/*.test.ts"
+set "rc=%errorlevel%"
+echo [shim] node exit=%rc%
+exit /b %rc%
+:build
+cd /d apps\desktop || exit /b 2
+echo [shim] pnpm --dir apps/desktop build: tsc --noEmit ^&^& vite build
+call node_modules\.bin\tsc.cmd --noEmit
+set "rc=%errorlevel%"
+echo [shim] tsc exit=%rc%
+if not "%rc%"=="0" exit /b %rc%
+call node_modules\.bin\vite.cmd build
+set "rc=%errorlevel%"
+echo [shim] vite exit=%rc%
+exit /b %rc%
