@@ -14,19 +14,23 @@ use std::collections::HashMap;
 use std::fs::{self, File};
 use std::io;
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{SystemTime, UNIX_EPOCH};
 
+// 修改点(S6-05): 加入原子递增序号避免并发测试同纳秒目录碰撞
+static WATCH_DIR_SEQ: AtomicU64 = AtomicU64::new(0);
 struct TempDir(PathBuf);
 
 impl TempDir {
     fn new(name: &str) -> io::Result<Self> {
         let path = std::env::temp_dir().join(format!(
-            "hajimi_s3_03_{name}_{}_{}",
+            "hajimi_s3_03_{name}_{}_{}_{}",
             std::process::id(),
             SystemTime::now()
                 .duration_since(UNIX_EPOCH)
                 .map_err(io::Error::other)?
-                .as_nanos()
+                .as_nanos(),
+            WATCH_DIR_SEQ.fetch_add(1, Ordering::Relaxed)
         ));
         fs::create_dir_all(&path)?;
         Ok(Self(path))

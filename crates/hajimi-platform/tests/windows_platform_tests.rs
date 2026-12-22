@@ -24,14 +24,17 @@ type TestResult = Result<(), Box<dyn Error>>;
 const RUN: PCWSTR = w!("Software\\Microsoft\\Windows\\CurrentVersion\\Run");
 // Registry transactions lock the Run key, not just our unique value; serialize only these fixtures.
 static RUN_TEST_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
+// 修改点(S6-05): 加入原子递增序号避免同纳秒注册表值名/凭据名碰撞
+static UNIQUE_SEQ: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
 fn unique() -> String {
     format!(
-        "HAJIMI-Drop-S2-02-test-{}-{}",
+        "HAJIMI-Drop-S2-02-test-{}-{}-{}",
         std::process::id(),
         SystemTime::now()
             .duration_since(UNIX_EPOCH)
             .unwrap_or_default()
-            .as_nanos()
+            .as_nanos(),
+        UNIQUE_SEQ.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
     )
 }
 fn wide(s: &str) -> Vec<u16> {
@@ -364,9 +367,12 @@ fn autostart_is_exact_owned_command_and_cleans_on_unwind() -> TestResult {
         if enabled {
             let (kind, bytes) = run_read(&name).ok_or("missing Run value")?;
             assert_eq!(kind, REG_SZ);
+            // 修改点(S6-02): 按 rust 1.93 Clippy 要求改为 as_chunks::<2>()
             let actual = String::from_utf16(
                 &bytes
-                    .chunks_exact(2)
+                    .as_chunks::<2>()
+                    .0
+                    .iter()
                     .map(|c| u16::from_le_bytes([c[0], c[1]]))
                     .collect::<Vec<_>>(),
             )?;
@@ -398,7 +404,9 @@ fn autostart_refuses_foreign_values_without_overwriting_or_deleting() -> TestRes
     let (_, owned_bytes) = run_read(&name).ok_or("missing owned fixture")?;
     let owned = String::from_utf16(
         &owned_bytes
-            .chunks_exact(2)
+            .as_chunks::<2>()
+            .0
+            .iter()
             .map(|c| u16::from_le_bytes([c[0], c[1]]))
             .collect::<Vec<_>>(),
     )?;

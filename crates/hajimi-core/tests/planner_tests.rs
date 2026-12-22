@@ -938,12 +938,15 @@ impl hajimi_core::fs_ops::FsPlatform for PlannerTestFs {
 struct PlannerTempDir(std::path::PathBuf);
 impl PlannerTempDir {
     fn new(tag: &str) -> std::io::Result<Self> {
+        // 修改点(S6-05): 加入原子递增序号避免并发测试同纳秒目录碰撞
+        static PLANNER_DIR_SEQ: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
         let nanos = std::time::SystemTime::now()
             .duration_since(std::time::UNIX_EPOCH)
             .unwrap_or_default()
             .as_nanos();
+        let seq = PLANNER_DIR_SEQ.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
         let path = std::env::temp_dir().join(format!(
-            "hajimi_s45_r2_planner_{tag}_{}_{nanos}",
+            "hajimi_s45_r2_planner_{tag}_{}_{nanos}_{seq}",
             std::process::id()
         ));
         std::fs::create_dir_all(&path)?;

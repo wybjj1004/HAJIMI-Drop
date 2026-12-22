@@ -14,9 +14,15 @@ use std::{
     os::windows::{ffi::OsStringExt, fs::OpenOptionsExt},
     path::PathBuf,
     process::{Command, Output, Stdio},
-    sync::mpsc,
+    sync::{
+        atomic::{AtomicU64, Ordering},
+        mpsc,
+    },
     time::{Duration, SystemTime, UNIX_EPOCH},
 };
+
+// 修改点(S6-05): 加入原子递增序号避免并发测试同纳秒管道/目录碰撞
+static CASE_SEQ: AtomicU64 = AtomicU64::new(0);
 
 struct Case {
     root: PathBuf,
@@ -26,12 +32,13 @@ struct Case {
 impl Case {
     fn new() -> Self {
         let pipe = format!(
-            "hajimi-cli-test-{}-{}",
+            "hajimi-cli-test-{}-{}-{}",
             std::process::id(),
             SystemTime::now()
                 .duration_since(UNIX_EPOCH)
                 .unwrap()
-                .as_nanos()
+                .as_nanos(),
+            CASE_SEQ.fetch_add(1, Ordering::Relaxed)
         );
         let root = std::path::absolute(
             PathBuf::from(env!("CARGO_MANIFEST_DIR"))
