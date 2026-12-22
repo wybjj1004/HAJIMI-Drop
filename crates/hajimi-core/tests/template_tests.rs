@@ -14,6 +14,8 @@ fn context() -> TemplateContext<'static> {
         created: chrono::NaiveDate::from_ymd_opt(2000, 2, 29)
             .and_then(|d| d.and_hms_opt(23, 59, 58)),
         modified: chrono::NaiveDate::from_ymd_opt(2024, 1, 2).and_then(|d| d.and_hms_opt(0, 4, 5)),
+        id3: None,
+        exif: None,
     }
 }
 
@@ -518,6 +520,99 @@ fn bidi_and_rtlo_control_characters_are_rejected_as_literals_and_sanitized_in_in
         assert_eq!(expanded.value, "invoice__fdp.exe");
         assert_eq!(expanded.warnings.len(), 1);
         assert_eq!(expanded.warnings[0].key, "template.value_sanitized");
+    }
+    Ok(())
+}
+
+#[test]
+fn id3_and_exif_placeholders_parse_inspect_sanitize_and_reject_unknown_subkeys() -> TestResult {
+    use hajimi_core::AudioTagField;
+    use std::collections::BTreeMap;
+
+    let id3 = BTreeMap::from([
+        (AudioTagField::Title, "Song/1".to_owned()),
+        (AudioTagField::Artist, "AC:DC".to_owned()),
+        (AudioTagField::Album, "CON".to_owned()),
+        (AudioTagField::Year, "2026".to_owned()),
+        (AudioTagField::Genre, "Rock\u{202E}exe".to_owned()),
+        (AudioTagField::Track, "03".to_owned()),
+    ]);
+    let exif = BTreeMap::from([
+        ("Make".to_owned(), "Canon".to_owned()),
+        ("Model".to_owned(), "EOS/R5".to_owned()),
+        (
+            "DateTimeOriginal".to_owned(),
+            "2026:04:15 12:30:00".to_owned(),
+        ),
+    ]);
+
+    let tpl = Template::parse(
+        "C:\\Media\\{id3:artist}\\{id3:album}\\{id3:year}\\{id3:genre}\\{id3:track}-{id3:title}.{ext}",
+    )?;
+    assert!(tpl.uses_id3());
+    assert!(!tpl.uses_exif());
+    assert!(!tpl.uses_hash());
+
+    let escaped = Template::parse("{{id3:artist}}_{{exif:make}}_{name}.{ext}")?;
+    assert!(!escaped.uses_id3());
+    assert!(!escaped.uses_exif());
+
+    let ctx = TemplateContext {
+        filename: "track.mp3",
+        id3: Some(&id3),
+        exif: Some(&exif),
+        ..context()
+    };
+    let out = tpl.expand(&ctx, TemplateMode::Destination)?;
+    assert_eq!(
+        out.value,
+        "C:\\Media\\AC_DC\\_CON\\2026\\Rock_exe\\03-Song_1.mp3"
+    );
+    assert_eq!(out.warnings.len(), 4);
+    assert!(out
+        .warnings
+        .iter()
+        .all(|w| w.key == "template.value_sanitized"));
+
+    let exif_tpl =
+        Template::parse("C:\\Photos\\{exif:make}\\{exif:model}\\{exif:date}_{filename}")?;
+    assert!(exif_tpl.uses_exif());
+    assert!(!exif_tpl.uses_id3());
+    let photo_out = exif_tpl.expand(&ctx, TemplateMode::Destination)?;
+    assert_eq!(
+        photo_out.value,
+        "C:\\Photos\\Canon\\EOS_R5\\2026_04_15 12_30_00_track.mp3"
+    );
+    assert_eq!(photo_out.warnings.len(), 2);
+
+    // Missing metadata fails with template.metadata_missing.
+    let err = Template::parse("{id3:artist}")?
+        .expand(&context(), TemplateMode::Rename)
+        .err()
+        .ok_or("missing id3 accepted")?;
+    assert_eq!(err.message.key, "template.metadata_missing");
+    assert_eq!(err.message.params["field"], json!("id3:artist"));
+
+    let err = Template::parse("{exif:make}")?
+        .expand(&context(), TemplateMode::Rename)
+        .err()
+        .ok_or("missing exif accepted")?;
+    assert_eq!(err.message.key, "template.metadata_missing");
+    assert_eq!(err.message.params["field"], json!("exif:make"));
+
+    // Invalid subkeys fail with template.placeholder_unknown.
+    for invalid in [
+        "{id3}",
+        "{id3:}",
+        "{id3:composer}",
+        "{exif}",
+        "{exif:}",
+        "{exif:iso}",
+    ] {
+        let err = Template::parse(invalid)
+            .err()
+            .ok_or("invalid subkey accepted")?;
+        assert_eq!(err.message.key, "template.placeholder_unknown", "{invalid}");
     }
     Ok(())
 }

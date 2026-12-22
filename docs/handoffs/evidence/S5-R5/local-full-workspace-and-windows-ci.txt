@@ -1,0 +1,31 @@
+branch=stage/s5-local-actions
+head=51cd414a2bb2f0df86408258f43e8e820a457c5f
+product_candidate=c12743a0ee2eacb249e9ff157fbfd30a41590eaf
+cargo_target=E:\hajimi-s4-stage04-target
+cargo_net_offline=true
+pnpm=repo-pinned pnpm 10.26.2 unavailable due registry DNS ENOTFOUND; no package install/network retry
+shim=ignored target/r5-ci-51cd414/pnpm.cmd; exact cwd and exact argv allowlist only `--dir apps/desktop test` and `--dir apps/desktop build`; all other calls exit 2
+shim_calls=exactly 2: test then build; see windows-ci-pnpm-invocations.txt
+frontend=86 passed, 0 failed/skipped; tsc and Vite build passed through existing node_modules
+cargo_fmt=0
+cargo_workspace_build=0
+cargo_clippy_workspace=0
+cargo_clippy_lifecycle_probe=0
+cargo_clippy_custom_protocol=0
+direct_full_workspace_cargo_test_exit=101; recorded_test_result_blocks=35; passed=623; failed=2; ignored=0
+failed_tests=autostart_refuses_foreign_values_without_overwriting_or_deleting; autostart_is_exact_owned_command_and_cleans_on_unwind
+failed_operation=AutostartWrite;kind=Io
+windows_ci_original_script=ran with the exact controlled shim; outer wrapper exit 1; inner cargo test exit 101
+windows_ci_test_result_blocks=32; passed=597;failed=1;ignored=0; it stopped at windows_actions_tests before windows_platform_tests
+windows_ci_failed_test=windows_tests::clipboard_roundtrips_unicode_text_and_file_drop_list_and_rejects_unsafe_paths
+windows_ci_failure=ClipboardWrite;PermissionDenied
+run_cleanup=post-run query of unique HKCU Run test-name prefixes returned zero residual values; no other value names or contents emitted
+credential_cleanup=cmdkey list filtered in memory for the direct-workspace test-process credential target prefix; zero matches; Windows CI stopped before these platform credential tests; no unrelated names or values emitted
+recycle_bin=real disposable fixture entries were sent to current-user Recycle Bin by passing tests; recycle bin was not emptied; entries may remain
+clipboard=initial user-use state not observed; test reads/changes system clipboard; only Unicode text can be restored; second CI run failed during ClipboardWrite and restoration status could not be established; no clipboard values were inspected or logged
+sort=system sort.exe exists; open_with test reported pass in the complete direct workspace run and used only its isolated temp input/output fixture
+process_cleanup=post-run process query found no remaining HAJIMI workspace/target test/build process
+node_modules_inventory=1084 files before and after; full path/size/last-write-tick inventory comparison had zero differences
+manifests=package.json, apps/desktop/package.json, apps/desktop/pnpm-lock.yaml, and Cargo.lock unchanged in worktree; Cargo.lock has zero drift since 397dcfa
+scope=only docs/handoffs and docs/handoffs/evidence/S5-R5 were changed for this follow-up; apps/desktop/r4-test-profile remains untouched and unstaged
+acceptance=Stage 5 blocked/incomplete; full workspace and original windows-ci gates were attempted but failed; no bypass or code change applied

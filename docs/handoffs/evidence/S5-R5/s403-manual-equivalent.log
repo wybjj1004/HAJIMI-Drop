@@ -1,0 +1,14 @@
+D:\Program_code\cloudflare_worker\HAJIMI-Drop\target\s403-faa6025819084f758c206cd7d66e634a
+startup n=1 Private=4038656 WS=16977920
+tray_initial n=1 Private=4096000 WS=17059840
+tray_initial n=1 Private=4096000 WS=17059840
+tray_initial n=1 Private=4096000 WS=17059840
+tray_initial n=1 Private=4096000 WS=17059840
+tray_initial n=1 Private=4096000 WS=17059840
+settings_1 n=7 Private=184897536 WS=385925120
+Exception: E:\hajimi-s4-stage04-target\s403-manual-equivalent.ps1:47
+Line |
+  47 |  …  -or $output -notmatch $Pattern) {throw "apply exit=$actual $output"}
+     |                                      ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+     | apply exit=0
+     | {"chain":0,"default_selected":true,"matches":[{"name":"Sort","reason":{"key":"evaluator.all_matched","params":{"condition_count":0},"text":"全部 0 个条件均求值为真（空 All 为真）"},"rule_id":"r"}],"message":{"key":"cli.offline","params":{},"text":"桌面端未运行，以下为本地计划"},"notice":null,"profile_id":"docs","requires_revalidation":true,"risks":[],"source":{"is_dir":false,"mtime_nanos":1797878264248985200,"path":"D:/Program_code/cloudflare_worker/HAJIMI-Drop/target/s403-faa6025819084f758c206cd7d66e634a/中文 文件.txt","size":8},"steps":[{"action":{"conflict_policy":"rename_new","on_error":"stop","template":"sorted.txt","type":"rename"},"action_index":0,"conflict":null,"from":"D:/Program_code/cloudflare_worker/HAJIMI-Drop/target/s403-faa6025819084f758c206cd7d66e634a/中文 文件.txt","label":{"key":"action.rename","params":{},"text":"重命名"},"output":{"kind":"local_file","value":"D:/Program_code/cloudflare_worker/HAJIMI-Drop/target/s403-faa6025819084f758c206cd7d66e634a/sorted.txt"},"reason":null,"rule_id":"r","status":{"key":"cli.planned","params":{},"text":"已规划"},"to":"D:/Program_code/cloudflare_worker/HAJIMI-Drop/target/s403-faa6025819084f758c206cd7d66e634a/sorted.txt","warnings":[]}]} {"chain":0,"committed":true,"from":"D:/Program_code/cloudflare_worker/HAJIMI-Drop/target/s403-faa6025819084f758c206cd7d66e634a/中文 文件.txt","label":{"key":"status.success","params":{},"text":"成功"},"message":{"key":"executor.result","params":{"reason":"succeeded"},"text":"执行结果：succeeded"},"rule_id":"r","run_id":1,"status":"succeeded","step":0,"to":"D:/Program_code/cloudflare_worker/HAJIMI-Drop/target/s403-faa6025819084f758c206cd7d66e634a/sorted.txt","uncertain":false}

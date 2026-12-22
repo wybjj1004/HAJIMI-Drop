@@ -20,6 +20,8 @@ import {
   pruneIgnoreDrawers,
   WATCH_MODES,
   type IgnoreDrawerState,
+  hasUnsavedIgnoreEdits,
+  shouldReloadWatches,
   type WatchMode,
 } from "./viewFormat";
 
@@ -165,6 +167,7 @@ function watchForm(form: HTMLElement) {
   add.disabled = !watches.profiles.length || !!draft || !!removing;
 
   const refresh = button(t("monitor.refresh"), () => loadWatches("watches"));
+  refresh.disabled = isWatchesDirty();
   refresh.prepend(icon("refresh"));
 
   const toolbar = node("div", "", "fluent-card view-toolbar");
@@ -351,6 +354,7 @@ function watchForm(form: HTMLElement) {
         area.oninput = () => {
           const current = ignoreDrawers.get(w.id);
           if (current) current.text = area.value;
+          refresh.disabled = isWatchesDirty();
         };
         body.append(
           area,
@@ -618,9 +622,15 @@ export function loadWatches(page: Page): Promise<void> {
     });
   }
   return perform(page, async () => {
-    watches = await api.watches();
+    const next = await api.watches();
+    if (isWatchesDirty()) return;
+    watches = next;
     draft = undefined;
     removing = undefined;
     ignoreDrawers.clear();
   });
+}
+
+export function isWatchesDirty(): boolean {
+  return !shouldReloadWatches(draft !== undefined, ignoreDrawers.values());
 }

@@ -16,6 +16,16 @@ export type IgnoreDrawerState = {
   error?: unknown;
 };
 
+export function hasUnsavedIgnoreEdits(drawers: Iterable<IgnoreDrawerState>): boolean {
+  return [...drawers].some((drawer) =>
+    drawer.loaded && drawer.text !== (drawer.before ?? ""),
+  );
+}
+
+export function shouldReloadWatches(hasDraft: boolean, drawers: Iterable<IgnoreDrawerState>): boolean {
+  return !hasDraft && !hasUnsavedIgnoreEdits(drawers);
+}
+
 export type UndoCapsule = {
   key: string;
   tone: Tone;
@@ -119,6 +129,12 @@ export function summarizeCondition(item: Item, t: TranslateFn): string {
       const val = typeof item.value === "string" ? compactText(item.value, 18) : "";
       return tag ? (val ? `${tag}: ${val}` : tag) : label;
     }
+    case "audio_tag": {
+      const tagKey = typeof item.tag === "string" ? item.tag.trim() : "";
+      const tagLabel = tagKey ? t(`rules.enum.${tagKey}`) : label;
+      const val = typeof item.value === "string" ? compactText(item.value, 18) : "";
+      return val ? `${tagLabel}: ${val}` : tagLabel;
+    }
     default:
       return label;
   }
@@ -134,18 +150,47 @@ export function summarizeConditions(rule: Rule, t: TranslateFn): { modeTag: stri
   return { modeTag, detail: parts.join(" · ") };
 }
 
+export function isHighRiskAction(a: Item): boolean {
+  return (
+    (a.type === "delete" && a.permanent === true)
+    || a.type === "open_with"
+    || a.type === "print"
+    || ((a.type === "encrypt" || a.type === "decrypt" || a.type === "split") && a.delete_source === true)
+    || (a.type === "join" && a.delete_parts === true)
+    // 修改点(S6-04): 远程上传与加密发信均视为高危动作，需人工二次确认
+    || a.type === "upload"
+    || a.type === "send_mail"
+  );
+}
+
 export function summarizeActions(
   rule: Rule,
   actionName: (kind: string, permanent?: boolean) => string,
-): { label: string; destination?: string; permanentDelete: boolean } {
+): { label: string; destination?: string; permanentDelete: boolean; highRisk: boolean } {
   const label = rule.actions.map((a) => actionName(a.type, a.permanent === true)).join(" → ");
   let destination: string | undefined;
   for (let i = rule.actions.length - 1; i >= 0; i--) {
     const a = rule.actions[i];
-    const target = typeof a.destination === "string"
+    const target = a.type === "upload"
+      ? (typeof a.host === "string" && a.host.trim()
+        ? `${String(a.protocol ?? "sftp")}://${a.host.trim()}${typeof a.remote_path === "string" ? a.remote_path.trim() : ""}`
+        : typeof a.remote_path === "string"
+        ? a.remote_path.trim()
+        : "")
+      : a.type === "send_mail"
+      ? (Array.isArray(a.to) && a.to.length > 0
+        ? `${String(a.to[0])}${a.to.length > 1 ? ` (+${a.to.length - 1})` : ""}`
+        : typeof a.host === "string"
+        ? a.host.trim()
+        : "")
+      : typeof a.destination === "string"
       ? a.destination.trim()
+      : typeof a.destination_dir === "string"
+      ? a.destination_dir.trim()
       : typeof a.template === "string"
       ? a.template.trim()
+      : typeof a.executable === "string"
+      ? a.executable.trim()
       : "";
     if (target) {
       destination = target;
@@ -153,7 +198,8 @@ export function summarizeActions(
     }
   }
   const permanentDelete = rule.actions.some((a) => a.type === "delete" && a.permanent === true);
-  return { label, destination, permanentDelete };
+  const highRisk = rule.actions.some(isHighRiskAction);
+  return { label, destination, permanentDelete, highRisk };
 }
 
 export function summarizeRuleNatural(
@@ -242,29 +288,26 @@ export function pruneIgnoreDrawers(
 }
 
 /**
- * Classifies a history row into a semantic undo-status capsule.
- * Mirrors `undoHint` strictly so unsupported or unverified rows never look undoable.
+ * Classifies a history row into a semantic undo-status capsule directly from
+ * the backend-authoritative `row.undo_state` (single source of truth).
  */
 export function undoStatusCapsule(
-  row: Pick<Row, "action" | "phase" | "status" | "committed" | "uncertain" | "claimed">,
+  row: Pick<Row, "undo_state">,
 ): UndoCapsule {
-  if (row.uncertain) {
-    return { key: "journal.undo_capsule_recovery", tone: "error", canUndo: false, needsRecovery: true };
+  switch (row.undo_state) {
+    case "recovery_required":
+      return { key: "journal.undo_capsule_recovery", tone: "error", canUndo: false, needsRecovery: true };
+    case "undo_entry":
+      return { key: "journal.undo_capsule_undo_entry", tone: "accent", canUndo: false, needsRecovery: false };
+    case "not_applied":
+      return { key: "journal.undo_capsule_ineligible", tone: "neutral", canUndo: false, needsRecovery: false };
+    case "already_undone":
+      return { key: "journal.undo_capsule_undone", tone: "neutral", canUndo: false, needsRecovery: false };
+    case "trash_recovery":
+      return { key: "journal.undo_capsule_trash", tone: "caution", canUndo: false, needsRecovery: false };
+    case "available":
+      return { key: "journal.undo_capsule_reversible", tone: "ok", canUndo: true, needsRecovery: false };
+    case "not_supported":
+      return { key: "journal.undo_capsule_unsupported", tone: "neutral", canUndo: false, needsRecovery: false };
   }
-  if (row.phase === "undo") {
-    return { key: "journal.undo_capsule_undo_entry", tone: "accent", canUndo: false, needsRecovery: false };
-  }
-  if (row.phase !== "execution" || row.status !== "succeeded" || !row.committed) {
-    return { key: "journal.undo_capsule_ineligible", tone: "neutral", canUndo: false, needsRecovery: false };
-  }
-  if (row.claimed) {
-    return { key: "journal.undo_capsule_undone", tone: "neutral", canUndo: false, needsRecovery: false };
-  }
-  if (row.action === "action.delete_trash") {
-    return { key: "journal.undo_capsule_trash", tone: "caution", canUndo: false, needsRecovery: false };
-  }
-  if (["action.copy", "action.move", "action.rename"].includes(row.action)) {
-    return { key: "journal.undo_capsule_reversible", tone: "ok", canUndo: true, needsRecovery: false };
-  }
-  return { key: "journal.undo_capsule_unsupported", tone: "neutral", canUndo: false, needsRecovery: false };
 }

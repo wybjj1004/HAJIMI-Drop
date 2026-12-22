@@ -3,9 +3,22 @@ import fs from "node:fs";
 import path from "node:path";
 import { test } from "node:test";
 import { clearMocks, mockIPC } from "@tauri-apps/api/mocks";
-import { backupApi, integrationApi, pickFolder, pickImageFile, startupApi } from "../api/dialogs.ts";
 import {
+  backupApi,
+  integrationApi,
+  pickExecutableFile,
+  pickFolder,
+  pickImageFile,
+  secretRefApi,
+  startupApi,
+  updaterApi,
+} from "../api/dialogs.ts";
+import {
+  applyStagedInstaller,
   browseImagePath,
+  buildUpdaterCardModel,
+  createUpdaterUiState,
+  failUpdaterLaunch,
   FLOATING_SIZES,
   FLOATING_STYLES,
   formatBackupRestoreMessage,
@@ -14,6 +27,8 @@ import {
   normalizeFloatingStyle,
   normalizeProfileImages,
   pruneProfileImages,
+  reconcileUpdaterCheck,
+  reconcileUpdaterInfo,
   resolveScopedImage,
   syncRadioCards,
   syncTooltip,
@@ -325,6 +340,23 @@ test("zh-CN and en-US locale catalogs have identical keys and index.html stays C
   const enKeys = collectKeys(en);
   assert.deepEqual(zhKeys, enKeys);
 
+  // Verify exact {placeholder} parity for every leaf string in both catalogs.
+  const getLeaf = (obj: Record<string, unknown>, dotted: string): unknown =>
+    dotted.split(".").reduce<unknown>((acc, part) => (acc as Record<string, unknown>)[part], obj);
+  const placeholders = (text: string) => [...new Set(text.match(/\{[a-zA-Z0-9_]+\}/g) ?? [])].sort();
+  for (const key of zhKeys) {
+    if (key.startsWith("_meta.")) continue;
+    const zhVal = getLeaf(zh, key);
+    const enVal = getLeaf(en, key);
+    assert.equal(typeof zhVal, "string", `zh-CN ${key} must be string`);
+    assert.equal(typeof enVal, "string", `en-US ${key} must be string`);
+    assert.deepEqual(
+      placeholders(zhVal as string),
+      placeholders(enVal as string),
+      `placeholder mismatch for locale key ${key}`,
+    );
+  }
+
   for (const required of [
     "settings.browse",
     "settings.info_tip",
@@ -387,6 +419,21 @@ test("zh-CN and en-US locale catalogs have identical keys and index.html stays C
     "backup.invalid_profile",
     "backup.export_failed",
     "backup.restore_failed",
+    "crypto.store_unavailable",
+    "updater.no_staged_installer",
+    "updater.launch_failed",
+    "settings.dialog_pick_executable",
+    "settings.dialog_exe_filter",
+    "settings.preview_output_multi",
+    "settings.preview_output_multi_list",
+    "settings.preview_output_batch",
+    "settings.preview_output_side_effect",
+    "settings.updater_title",
+    "settings.updater_check",
+    "settings.updater_download",
+    "settings.updater_launch",
+    "rules.secret_dialog_title",
+    "rules.placeholder_group_id3",
   ]) {
     assert.ok(zhKeys.includes(required), `missing locale key: ${required}`);
   }
@@ -398,4 +445,185 @@ test("zh-CN and en-US locale catalogs have identical keys and index.html stays C
   assert.equal(/\sstyle\s*=/i.test(html), false, "index.html must not contain inline style attributes");
   assert.equal(/<style[\s>]/i.test(html), false, "index.html must not contain inline <style> tags");
   assert.equal(/\son[a-z]+\s*=/i.test(html), false, "index.html must not contain inline event handlers");
+
+  // CSP static audit over all production frontend TypeScript sources.
+  const srcDir = path.join(repoRoot, "apps/desktop/src");
+  const walk = (dir: string): string[] =>
+    fs.readdirSync(dir, { withFileTypes: true }).flatMap((entry) => {
+      const full = path.join(dir, entry.name);
+      return entry.isDirectory() ? walk(full) : full.endsWith(".ts") && !full.endsWith(".test.ts") ? [full] : [];
+    });
+  for (const file of walk(srcDir)) {
+    const content = fs.readFileSync(file, "utf8");
+    assert.equal(
+      /\b(?:innerHTML|outerHTML|insertAdjacentHTML|document\.write|eval\s*\(|new\s+Function)\b/i.test(content),
+      false,
+      `CSP/XSS hazard found in ${file}`,
+    );
+  }
+});
+
+test("M2 secretRefApi, pickExecutableFile, and updaterApi invoke exact commands with zero plaintext secret getter", async (context) => {
+  Object.defineProperty(globalThis, "window", { configurable: true, value: {} });
+  context.after(() => {
+    clearMocks();
+    Reflect.deleteProperty(globalThis, "window");
+  });
+
+  // Security invariant: frontend API never exposes any secret retrieval method.
+  assert.equal("get" in secretRefApi, false);
+
+  const calls: Array<[string, unknown]> = [];
+  mockIPC((command, payload) => {
+    calls.push([command, payload]);
+    if (command === "pick_executable_file") return "C:\\Tools\\viewer.exe";
+    if (command === "has_secret_ref") return true;
+    if (command === "set_secret_ref") return null;
+    if (command === "delete_secret_ref") return null;
+    if (command === "get_updater_info") {
+      return {
+        current_version: "0.2.0",
+        mode: "installed",
+        manifest_url: "https://updates.example.com/latest.json",
+        staged_installer: null,
+      };
+    }
+    if (command === "check_for_updates") {
+      return {
+        current_version: "0.2.0",
+        mode: "installed",
+        update_available: true,
+        signature_verified: true,
+        manifest: {
+          schema_version: 1,
+          version: "0.3.0",
+          published_at: "2026-12-17",
+          installer_url: "https://updates.example.com/setup.exe",
+          installer_sha256: "a".repeat(64),
+          portable_url: "https://updates.example.com/portable.zip",
+          portable_sha256: "b".repeat(64),
+          notes_url: "https://updates.example.com/notes",
+        },
+      };
+    }
+    if (command === "download_verified_installer") {
+      return {
+        version: "0.3.0",
+        path: "C:\\AppData\\updates\\hajimi-0.3.0.exe",
+        sha256: "a".repeat(64),
+        size_bytes: 1024,
+      };
+    }
+    if (command === "launch_verified_installer") return null;
+    throw new Error(`unexpected command: ${command}`);
+  });
+
+  assert.equal(await pickExecutableFile(" C:\\Tools "), "C:\\Tools\\viewer.exe");
+  assert.equal(await secretRefApi.has("vault-1"), true);
+  await secretRefApi.set("vault-1", "test-passphrase");
+  await secretRefApi.delete("vault-1");
+  const info = await updaterApi.info();
+  assert.equal(info.mode, "installed");
+  const checked = await updaterApi.check();
+  assert.equal(checked.update_available, true);
+  const staged = await updaterApi.download();
+  assert.equal(staged.sha256, "a".repeat(64));
+  await updaterApi.launch(staged.sha256);
+
+  assert.deepEqual(
+    calls.map(([cmd]) => cmd),
+    [
+      "pick_executable_file",
+      "has_secret_ref",
+      "set_secret_ref",
+      "delete_secret_ref",
+      "get_updater_info",
+      "check_for_updates",
+      "download_verified_installer",
+      "launch_verified_installer",
+    ],
+  );
+  const downloadCall = calls.find(([cmd]) => cmd === "download_verified_installer");
+  assert.deepEqual(downloadCall?.[1], {}, "IPC download must not submit an untrusted manifest");
+});
+
+test("buildUpdaterCardModel enforces offline-by-default idle state, Portable manual-only gating, and Installed staged launch", () => {
+  const idle = buildUpdaterCardModel(
+    createUpdaterUiState({
+      current_version: "0.2.0",
+      mode: "portable",
+      manifest_url: "https://updates.example.com/latest.json",
+      staged_installer: null,
+    }),
+  );
+  assert.equal(idle.statusKey, "settings.updater_idle");
+  assert.equal(idle.modeKey, "settings.updater_mode_portable");
+  assert.equal(idle.canCheck, true);
+  assert.equal(idle.canDownload, false);
+  assert.equal(idle.canLaunch, false);
+
+  const manifest = {
+    schema_version: 1,
+    version: "0.3.0",
+    published_at: "2026-12-17",
+    installer_url: "https://updates.example.com/setup.exe",
+    installer_sha256: "a".repeat(64),
+    portable_url: "https://updates.example.com/portable.zip",
+    portable_sha256: "b".repeat(64),
+    notes_url: "https://updates.example.com/notes",
+  };
+
+  // Portable mode NEVER allows download or launch, only displays manual URL + SHA-256.
+  const portableAvailable = buildUpdaterCardModel({
+    ...createUpdaterUiState(),
+    checkResult: {
+      current_version: "0.2.0",
+      mode: "portable",
+      update_available: true,
+      signature_verified: true,
+      manifest,
+    },
+  });
+  assert.equal(portableAvailable.canDownload, false);
+  assert.equal(portableAvailable.canLaunch, false);
+  assert.equal(portableAvailable.showPortableManual, true);
+  assert.equal(portableAvailable.portableUrl, manifest.portable_url);
+  assert.equal(portableAvailable.portableSha256, manifest.portable_sha256);
+
+  // Installed mode transitions: available -> download allowed -> staged -> launch allowed.
+  const installedAvailableState = {
+    ...createUpdaterUiState(),
+    checkResult: {
+      current_version: "0.2.0",
+      mode: "installed" as const,
+      update_available: true,
+      signature_verified: true,
+      manifest,
+    },
+  };
+  const beforeDownload = buildUpdaterCardModel(installedAvailableState);
+  assert.equal(beforeDownload.canDownload, true);
+  assert.equal(beforeDownload.canLaunch, false);
+  assert.equal(beforeDownload.showPortableManual, false);
+
+  const afterDownload = buildUpdaterCardModel(
+    applyStagedInstaller(installedAvailableState, {
+      version: "0.3.0",
+      path: "C:\\AppData\\updates\\setup.exe",
+      sha256: manifest.installer_sha256,
+      size_bytes: 2048,
+    }),
+  );
+  assert.equal(afterDownload.canDownload, false);
+  assert.equal(afterDownload.canLaunch, true);
+  assert.equal(afterDownload.statusKey, "settings.updater_staged_ready");
+  assert.equal(afterDownload.installerSha256, manifest.installer_sha256);
+});
+test("updater state clears stale installer on changed manifest and failed launch", () => {
+  const state = createUpdaterUiState({ current_version:"0.1.0", mode:"installed", manifest_url:"https://updates.example.invalid", staged_installer:{version:"0.2.0",sha256:"a",size_bytes:1} });
+  const info = reconcileUpdaterInfo(state, {...state.info!, staged_installer:null});
+  assert.equal(info.staged, null);
+  const result:any = {current_version:"0.1.0",mode:"installed",update_available:true,signature_verified:true,manifest:{installer_sha256:"b"}};
+  assert.equal(reconcileUpdaterCheck(state,result).staged,null);
+  assert.equal(failUpdaterLaunch(state).staged,null);
 });

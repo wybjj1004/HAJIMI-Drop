@@ -187,8 +187,14 @@ nested/tmp/
 #[test]
 fn ignore_filter_loads_from_dir_or_falls_back_to_builtin() -> Result<(), Box<dyn std::error::Error>>
 {
+    // 修改点(S6-05): 加入进程号与原子序号避免并发测试同纳秒目录碰撞
+    static IGNORE_DIR_SEQ: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
     let nanos = SystemTime::now().duration_since(UNIX_EPOCH)?.as_nanos();
-    let dir = std::env::temp_dir().join(format!("hajimi_s3_01_ignore_{nanos}"));
+    let seq = IGNORE_DIR_SEQ.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    let dir = std::env::temp_dir().join(format!(
+        "hajimi_s3_01_ignore_{}_{nanos}_{seq}",
+        std::process::id()
+    ));
     fs::create_dir_all(&dir)?;
 
     let fallback = IgnoreFilter::from_dir(&dir)?;
@@ -252,8 +258,14 @@ fn oversized_dropitignore_file_rules_and_patterns_are_bounded(
     assert!(!skipped.is_ignored(Path::new(long_pattern.trim())));
 
     // Disk loading via from_dir enforces all three limits too.
+    // 修改点(S6-05): 加入进程号与原子序号避免并发测试同纳秒目录碰撞
+    static LIMIT_DIR_SEQ: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
     let nanos = SystemTime::now().duration_since(UNIX_EPOCH)?.as_nanos();
-    let dir = std::env::temp_dir().join(format!("hajimi_s45_ignore_limits_{nanos}"));
+    let seq = LIMIT_DIR_SEQ.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    let dir = std::env::temp_dir().join(format!(
+        "hajimi_s45_ignore_limits_{}_{nanos}_{seq}",
+        std::process::id()
+    ));
     fs::create_dir_all(&dir)?;
     for bad in [&oversized_file, &too_many_rules, &long_pattern] {
         fs::write(dir.join(DROPITIGNORE_FILENAME), bad)?;

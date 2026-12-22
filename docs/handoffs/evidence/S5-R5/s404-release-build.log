@@ -1,0 +1,6 @@
+   Compiling hajimi-core v0.1.0 (D:\Program_code\cloudflare_worker\HAJIMI-Drop\crates\hajimi-core)
+   Compiling hajimi-platform v0.1.0 (D:\Program_code\cloudflare_worker\HAJIMI-Drop\crates\hajimi-platform)
+   Compiling hajimi-desktop v0.1.0 (D:\Program_code\cloudflare_worker\HAJIMI-Drop\apps\desktop\src-tauri)
+    Finished `release` profile [optimized] target(s) in 44.72s
+   Compiling hajimi-desktop v0.1.0 (D:\Program_code\cloudflare_worker\HAJIMI-Drop\apps\desktop\src-tauri)
+    Finished `release` profile [optimized] target(s) in 32.02s

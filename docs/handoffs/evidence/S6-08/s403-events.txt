@@ -1,0 +1,16 @@
+ready
+open 7408902
+close 7408902
+destroyed
+settings_closed floating_visible=true
+reply RunPaths { outcomes: [Applied { run_id: 1 }] }
+reply RunPaths { outcomes: [NeedsReview] }
+notice 1 0 true
+reply Rejected { reason: ProfileMismatch }
+notice 1 0 true
+open 3542010
+minimize 3542010
+destroyed
+settings_closed floating_visible=true
+floating_destroyed gdi=13 user=15
+shutdown true true

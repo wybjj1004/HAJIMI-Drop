@@ -2,20 +2,32 @@
 name = "hajimi-platform"
 version.workspace = true
 edition.workspace = true
-rust-version.workspace = true
+# 修改点(S6-01): 加密网络传输依赖要求 rust-version = 1.93，与 core/cli/desktop 对齐
+rust-version = "1.93"
 authors.workspace = true
 description.workspace = true
 
 [dependencies]
 hajimi-core = { path = "../hajimi-core" }
 sha2 = { version = "0.10.9", default-features = false, features = ["std", "force-soft"] }
+# 修改点(S6-01): 一次性锁定 Stage 6 强制加密网络依赖（SFTP/FTPS/SMTPS/STARTTLS），统一使用 ring 密码学，禁 aws-lc-sys / openssl-sys
+zeroize = { version = "=1.9.2", default-features = false, features = ["alloc"] }
+serde_json = "1"
+base64 = { version = "=0.23.1", default-features = false, features = ["alloc"] }
+subtle = "2.6"
+tokio = { version = "1", default-features = false, features = ["rt", "net", "time", "io-util"] }
+rustls = { version = "0.23", default-features = false, features = ["ring", "std", "tls12"] }
+rustls-native-certs = "0.8"
+russh = { version = "0.66.2", default-features = false, features = ["ring", "cipher-aes-ctr", "cipher-aes-gcm", "kex-dh", "kex-ecdh", "key-ecdsa", "key-rsa", "key-encryption"] }
+russh-sftp = { version = "4.0.0", default-features = false }
+suppaftp = { version = "13.1.0", default-features = false, features = ["rustls-ring", "deprecated", "no-log"] }
+lettre = { version = "0.11.26", default-features = false, features = ["smtp-transport", "builder", "rustls", "ring", "rustls-native-certs"] }
 
 [target.'cfg(windows)'.dependencies]
-windows = { version = "=0.58.0", features = ["Win32_Foundation", "Win32_Graphics_Imaging", "Win32_Security_Credentials", "Win32_Storage_FileSystem", "Win32_System_Com", "Win32_System_Registry", "Win32_UI_Shell", "Win32_UI_Shell_Common"] }
+windows = { version = "=0.58.0", features = ["Win32_Foundation", "Win32_Graphics_Imaging", "Win32_Networking_WinHttp", "Win32_Security_Credentials", "Win32_Storage_FileSystem", "Win32_System_Com", "Win32_System_DataExchange", "Win32_System_Memory", "Win32_System_Ole", "Win32_System_Registry", "Win32_System_Threading", "Win32_UI_Shell", "Win32_UI_Shell_Common"] }
 
 [dev-dependencies]
 rusqlite = { version = "=0.44.0", default-features = false, features = ["bundled"] }
-serde_json = "1"
 
 [lints]
 workspace = true

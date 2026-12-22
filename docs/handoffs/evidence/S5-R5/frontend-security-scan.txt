@@ -1,0 +1,6 @@
+frontend_tests=node --test "src/**/*.test.ts" in apps/desktop; exit=0; tests=86; failures=0
+security_test=zh-CN and en-US locale catalogs have identical keys and index.html stays CSP-clean; passed in frontend-tests.log
+sink_scan=rg -n -i 'innerHTML|outerHTML|insertAdjacentHTML|document\.write|eval\s*\(|new\s+Function|javascript\s*:' apps/desktop/src --glob '*.ts' --glob '!**/*.test.ts' --glob '!**/*.spec.ts'
+production_typescript_sink_matches=0
+production_tauri_csp=default-src 'none'; connect-src ipc: http://ipc.localhost; script-src 'self'; style-src 'self'; img-src 'self' data:; base-uri 'none'; form-action 'none'
+note=devCsp has unsafe-inline only for style-src; production CSP has no unsafe-inline script or style source

@@ -1,13 +1,28 @@
-import { loadWatches, renderWatches } from "./views/WatchesView";
+import { listen } from "@tauri-apps/api/event";
+import { isWatchesDirty, loadWatches, renderWatches } from "./views/WatchesView";
 import { loadHistory, renderHistory } from "./views/HistoryView";
 import builtin from "../../../locales/zh-CN.json";
 import { listLocales, loadLocale, type Locale, type LocaleMeta, translator } from "./i18n";
-import { backupApi, integrationApi, startupApi } from "./api/dialogs";
+import { backupApi, integrationApi, startupApi, updaterApi } from "./api/dialogs";
+import type { LocalizedMessage } from "./api";
 import { operations } from "./api/operations";
 import { loadFloatingTarget, refreshFloatingProfiles, renderFloatingTarget } from "./views/FloatingTarget";
 import { loadPendingDropPreviews, renderDropPreviews } from "./views/DropPreview";
-import { clearRulesDraft, loadRules, openQuickRuleForPattern, renderRules } from "./views/RulesView";
-import { formatBackupRestoreMessage, nextRadioIndex, syncRadioCards, syncTooltip } from "./views/preferencesHelpers";
+import { clearRulesDraft, isRulesDirty, loadRules, openQuickRuleForPattern, renderRules } from "./views/RulesView";
+import {
+  applyStagedInstaller,
+  buildUpdaterCardModel,
+  createUpdaterUiState,
+  failUpdaterLaunch,
+  formatBackupRestoreMessage,
+  nextRadioIndex,
+  reconcileUpdaterCheck,
+  reconcileUpdaterInfo,
+  syncRadioCards,
+  syncTooltip,
+  type UpdaterUiState,
+} from "./views/preferencesHelpers";
+import { formatLocalizedMessage } from "./views/viewFormat";
 import {
   applyThemeToDocument,
   loadTheme,
@@ -31,6 +46,22 @@ const sendtoPortableNote = document.querySelector<HTMLElement>("#sendto-portable
 const backupExportBtn = document.querySelector<HTMLButtonElement>("#backup-export-btn")!;
 const backupImportBtn = document.querySelector<HTMLButtonElement>("#backup-import-btn")!;
 const integrationStatus = document.querySelector<HTMLElement>("#integration-status")!;
+const updaterVersionBadge = document.querySelector<HTMLElement>("#updater-version-badge")!;
+const updaterModeBadge = document.querySelector<HTMLElement>("#updater-mode-badge")!;
+const updaterSigBadge = document.querySelector<HTMLElement>("#updater-sig-badge")!;
+const updaterCheckBtn = document.querySelector<HTMLButtonElement>("#updater-check-btn")!;
+const updaterStatus = document.querySelector<HTMLElement>("#updater-status")!;
+const updaterDetails = document.querySelector<HTMLElement>("#updater-details")!;
+const updaterPortableBox = document.querySelector<HTMLElement>("#updater-portable-box")!;
+const updaterPortableUrl = document.querySelector<HTMLElement>("#updater-portable-url")!;
+const updaterPortableSha = document.querySelector<HTMLElement>("#updater-portable-sha")!;
+const updaterInstalledBox = document.querySelector<HTMLElement>("#updater-installed-box")!;
+const updaterInstallerSha = document.querySelector<HTMLElement>("#updater-installer-sha")!;
+const updaterDownloadBtn = document.querySelector<HTMLButtonElement>("#updater-download-btn")!;
+const updaterLaunchBtn = document.querySelector<HTMLButtonElement>("#updater-launch-btn")!;
+const updaterLaunchConfirm = document.querySelector<HTMLElement>("#updater-launch-confirm")!;
+const updaterLaunchConfirmBtn = document.querySelector<HTMLButtonElement>("#updater-launch-confirm-btn")!;
+const updaterLaunchCancelBtn = document.querySelector<HTMLButtonElement>("#updater-launch-cancel-btn")!;
 const nav = document.querySelector<HTMLElement>("#main-nav")!;
 const tabs = [...document.querySelectorAll<HTMLButtonElement>(".sections button")];
 const pageTitle = document.querySelector<HTMLElement>("#page-title")!;
@@ -42,6 +73,10 @@ let renderedLocale: Locale | undefined;
 let activePage = "rules";
 let reviewCount = 0;
 let portableMode = false;
+let updaterState: UpdaterUiState = createUpdaterUiState();
+let updaterInfoRequest = 0;
+let importingBackup = false;
+let updaterErrorMessage: LocalizedMessage | null = null;
 let themeMode: ThemeMode = applyThemeToDocument(loadTheme());
 
 void syncWindowTheme(themeMode);
@@ -133,6 +168,84 @@ async function loadIntegrationSettings() {
   }
 }
 
+function renderUpdaterCard(locale?: Locale) {
+  const active = locale ?? renderedLocale ?? current;
+  if (!active) return;
+  const t = translator(active);
+  const model = buildUpdaterCardModel(updaterState);
+
+  document.querySelector("#updater-heading")!.textContent = t("settings.updater_title");
+  document.querySelector("#updater-title")!.textContent = t("settings.updater_card_title");
+  document.querySelector("#updater-offline-note")!.textContent = t("settings.updater_offline_note");
+  document.querySelector("#updater-portable-hint")!.textContent = t("settings.updater_portable_hint");
+  document.querySelector("#updater-portable-url-label")!.textContent = t("settings.updater_portable_url");
+  document.querySelector("#updater-portable-sha-label")!.textContent = t("settings.updater_sha256");
+  document.querySelector("#updater-installer-sha-label")!.textContent = t("settings.updater_sha256");
+  document.querySelector("#updater-launch-confirm-text")!.textContent = t("settings.updater_launch_confirm_prompt");
+
+  updaterVersionBadge.textContent = model.versionLabel || "—";
+  updaterModeBadge.textContent = t(model.modeKey);
+  updaterSigBadge.textContent = t("settings.updater_sig_verified");
+  updaterSigBadge.hidden = !model.signatureVerified;
+
+  updaterCheckBtn.textContent = t(updaterState.checking ? "settings.updater_checking" : "settings.updater_check");
+  updaterCheckBtn.disabled = !model.canCheck;
+
+  updaterStatus.textContent = updaterErrorMessage
+    ? formatLocalizedMessage(active, updaterErrorMessage)
+    : t(model.statusKey, model.statusParams);
+
+  const showInstalled = !model.showPortableManual && (model.canDownload || model.canLaunch);
+  updaterDetails.hidden = !model.showPortableManual && !showInstalled;
+
+  updaterPortableBox.hidden = !model.showPortableManual;
+  updaterPortableUrl.textContent = model.portableUrl ?? "";
+  updaterPortableSha.textContent = model.portableSha256 ?? "";
+
+  updaterInstalledBox.hidden = !showInstalled;
+  updaterInstallerSha.textContent = model.installerSha256 ?? "";
+
+  updaterDownloadBtn.textContent = t(
+    updaterState.downloading ? "settings.updater_downloading" : "settings.updater_download",
+  );
+  updaterDownloadBtn.hidden = !model.canDownload && !updaterState.downloading;
+  updaterDownloadBtn.disabled = !model.canDownload;
+
+  updaterLaunchBtn.textContent = t("settings.updater_launch");
+  updaterLaunchBtn.hidden = !model.canLaunch || updaterState.confirmLaunch;
+  updaterLaunchBtn.disabled = !model.canLaunch;
+
+  updaterLaunchConfirm.hidden = !model.canLaunch || !updaterState.confirmLaunch;
+  updaterLaunchConfirmBtn.textContent = t("settings.updater_launch_confirm");
+  updaterLaunchConfirmBtn.disabled = updaterState.launching;
+  updaterLaunchCancelBtn.textContent = t("rules.cancel");
+  updaterLaunchCancelBtn.disabled = updaterState.launching;
+}
+
+async function loadUpdaterInfo() {
+  // Strictly offline local metadata read; never contacts the network.
+  const request = ++updaterInfoRequest;
+  try {
+    const info = await updaterApi.info();
+    if (request === updaterInfoRequest) updaterState = reconcileUpdaterInfo(updaterState, info);
+  } catch {
+    // Keep UI functional even if updater metadata command is unavailable.
+  }
+  renderUpdaterCard();
+}
+
+function captureUpdaterError(error: unknown, fallbackKey: string) {
+  if (typeof error === "object" && error && "key" in error) {
+    const msg = error as LocalizedMessage;
+    updaterErrorMessage = msg;
+    updaterState = { ...updaterState, errorKey: msg.key };
+    return;
+  }
+  const key = typeof error === "string" && error.length > 0 ? error : fallbackKey;
+  updaterErrorMessage = null;
+  updaterState = { ...updaterState, errorKey: key };
+}
+
 function updatePageTitle(locale?: Locale) {
   if (!locale) return;
   const activeTab = tabs.find((tab) => tab.getAttribute("aria-controls") === activePage);
@@ -174,11 +287,12 @@ function show(page: string, run?: number) {
     tab.setAttribute("aria-pressed", String(id === page));
   }
   updatePageTitle(renderedLocale);
-  if (page === "watches" || page === "review") loadWatches(page);
+  if ((page === "watches" && !isWatchesDirty()) || page === "review") loadWatches(page);
   if (page === "history") loadHistory(run);
   if (page === "preferences") {
     void refreshFloatingProfiles();
     void loadIntegrationSettings();
+    void loadUpdaterInfo();
   }
   void refreshReviewBadge();
 }
@@ -283,6 +397,7 @@ backupImportBtn.addEventListener("click", async () => {
   backupExportBtn.disabled = true;
   backupImportBtn.disabled = true;
   integrationStatus.textContent = "";
+  importingBackup = true;
   try {
     const summary = await backupApi.importAll();
     if (!summary) return;
@@ -306,10 +421,115 @@ backupImportBtn.addEventListener("click", async () => {
   } catch (error) {
     showIntegrationError(error, "backup.restore_failed");
   } finally {
+    importingBackup = false;
     backupExportBtn.disabled = false;
     backupImportBtn.disabled = false;
   }
 });
+
+updaterCheckBtn.addEventListener("click", async () => {
+  ++updaterInfoRequest;
+  updaterErrorMessage = null;
+  updaterState = {
+    ...updaterState,
+    checking: true,
+    confirmLaunch: false,
+    errorKey: null,
+  };
+  renderUpdaterCard();
+  try {
+    const result = await updaterApi.check();
+    updaterState = reconcileUpdaterCheck(updaterState, result);
+  } catch (error) {
+    updaterState = { ...updaterState, checking: false };
+    captureUpdaterError(error, "updater.network_error");
+  }
+  renderUpdaterCard();
+});
+
+updaterDownloadBtn.addEventListener("click", async () => {
+  if (!updaterState.checkResult?.manifest) return;
+  ++updaterInfoRequest;
+  updaterErrorMessage = null;
+  updaterState = {
+    ...updaterState,
+    downloading: true,
+    confirmLaunch: false,
+    errorKey: null,
+  };
+  renderUpdaterCard();
+  try {
+    const verified = await updaterApi.download();
+    updaterState = applyStagedInstaller({ ...updaterState, downloading: false }, verified);
+  } catch (error) {
+    updaterState = { ...updaterState, downloading: false };
+    captureUpdaterError(error, "updater.network_error");
+  }
+  renderUpdaterCard();
+});
+
+updaterLaunchBtn.addEventListener("click", () => {
+  if (!updaterState.staged) return;
+  updaterState = { ...updaterState, confirmLaunch: true };
+  renderUpdaterCard();
+});
+
+updaterLaunchCancelBtn.addEventListener("click", () => {
+  updaterState = { ...updaterState, confirmLaunch: false };
+  renderUpdaterCard();
+});
+
+updaterLaunchConfirmBtn.addEventListener("click", async () => {
+  const staged = updaterState.staged;
+  if (!staged) return;
+  ++updaterInfoRequest;
+  updaterErrorMessage = null;
+  updaterState = { ...updaterState, launching: true, errorKey: null };
+  renderUpdaterCard();
+  try {
+    await updaterApi.launch(staged.sha256);
+    updaterState = {
+      ...updaterState,
+      launching: false,
+      staged: null,
+      confirmLaunch: false,
+      errorKey: "settings.updater_launched",
+    };
+  } catch (error) {
+    updaterState = failUpdaterLaunch(updaterState);
+    captureUpdaterError(error, "updater.launch_failed");
+    await loadUpdaterInfo();
+  }
+  renderUpdaterCard();
+});
+
+async function subscribeHostStateSync() {
+  try {
+    await listen<{ kind?: string }>("host-state-changed", ({ payload }) => {
+      const kind = payload?.kind;
+      if (kind === "profiles") {
+        if (!isRulesDirty()) void loadRules();
+        void refreshFloatingProfiles();
+        if (activePage === "watches" && !isWatchesDirty()) void loadWatches("watches");
+      } else if (kind === "watches") {
+        if (activePage === "watches" && !isWatchesDirty()) void loadWatches("watches");
+      } else if (kind === "reviews") {
+        void refreshReviewBadge();
+        if (activePage === "review") void loadWatches("review");
+      } else if (kind === "backup") {
+        if (importingBackup) return;
+        if (!isRulesDirty()) void loadRules();
+        void loadStartupSettings();
+        void loadIntegrationSettings();
+        void loadFloatingTarget();
+        if ((activePage === "watches" && !isWatchesDirty()) || activePage === "review") void loadWatches(activePage);
+        void refreshReviewBadge();
+      }
+    });
+  } catch {
+    // Event subscription may be unavailable in non-Tauri preview harnesses.
+  }
+}
 
 // External files and URLs must never navigate the settings WebView away.
 function preventDropNavigation(event: DragEvent) {
@@ -368,6 +588,7 @@ function render(locale: Locale, choices: LocaleMeta[]) {
   setTooltip("backup-hint", infoLabel, t("settings.backup_hint"));
   backupExportBtn.textContent = t("settings.backup_export");
   backupImportBtn.textContent = t("settings.backup_import");
+  renderUpdaterCard(locale);
 
   renderWatches(
     locale,
@@ -440,3 +661,5 @@ void loadFloatingTarget();
 void loadPendingDropPreviews();
 void loadRules();
 void refreshReviewBadge();
+void loadUpdaterInfo();
+void subscribeHostStateSync();

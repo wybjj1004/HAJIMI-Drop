@@ -1,0 +1,2 @@
+cargo-workspace-full-followup.log: sanitized_user_profile_roots=16
+windows-ci-local.log: sanitized_user_profile_roots=12

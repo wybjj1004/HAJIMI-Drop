@@ -70,18 +70,50 @@ export function renderStep(step: DropPreviewStep, activeLocale: Locale) {
     node("strong", t(step.action)),
     badge(t(`status.${step.status}`), statusTone(step.status)),
   );
+  if (step.output?.kind === "local_multi") {
+    head.append(badge(t("settings.preview_output_multi", { count: step.output.value.length }), "accent"));
+  } else if (step.output?.kind === "batch_aggregate") {
+    head.append(badge(t("settings.preview_output_batch"), "accent"));
+  } else if (step.output?.kind === "remote_target") {
+    // 修改点(S6-04): 为远程加密传输步骤渲染专属远程目标徽章
+    head.append(badge(t("settings.preview_output_remote"), "accent"));
+  } else if (step.output?.kind === "side_effect_only") {
+    head.append(badge(t("settings.preview_output_side_effect"), "neutral"));
+  }
   if (step.conflict) {
     head.append(badge(t("settings.preview_conflict"), "error"));
   }
   block.append(head);
 
-  block.append(
-    pathFlow(
-      step.from,
-      step.to,
-      t("settings.preview_no_destination"),
-    ),
-  );
+  if (step.output?.kind === "local_multi") {
+    const first = step.output.value[0] ?? step.to;
+    block.append(pathFlow(step.from, first, t("settings.preview_no_destination")));
+    if (step.output.value.length > 0) {
+      const details = node("details", "", "preview-output-list");
+      details.append(node("summary", t("settings.preview_output_multi_list", { count: step.output.value.length })));
+      const ul = node("ul", "", "preview-output-paths");
+      for (const outPath of step.output.value) {
+        ul.append(node("li", outPath, "mono-text"));
+      }
+      details.append(ul);
+      block.append(details);
+    }
+  } else if (step.output?.kind === "batch_aggregate") {
+    block.append(pathFlow(step.from, step.output.value || step.to, t("settings.preview_no_destination")));
+  } else if (step.output?.kind === "remote_target") {
+    // 修改点(S6-04): 渲染脱敏后的远程 URI 目标，确保不回退为“无目标”
+    block.append(pathFlow(step.from, step.output.value, t("settings.preview_no_destination")));
+  } else if (step.output?.kind === "side_effect_only") {
+    block.append(pathFlow(step.from, null, t("settings.preview_output_side_effect")));
+  } else {
+    block.append(
+      pathFlow(
+        step.from,
+        step.to,
+        t("settings.preview_no_destination"),
+      ),
+    );
+  }
 
   if (step.conflict) {
     const policy = step.conflict_policy

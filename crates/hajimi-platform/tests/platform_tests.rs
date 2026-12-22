@@ -318,9 +318,22 @@ fn all_errors_have_stable_keys_and_only_code_parameters() {
         (PlatformOperation::AutostartRead, "autostart_read"),
         (PlatformOperation::AutostartWrite, "autostart_write"),
         (PlatformOperation::LockProbe, "lock_probe"),
+        (PlatformOperation::FileDialog, "file_dialog"),
+        (PlatformOperation::ImageDecode, "image_decode"),
+        (PlatformOperation::SendToRead, "sendto_read"),
+        (PlatformOperation::SendToWrite, "sendto_write"),
+        (PlatformOperation::ShortcutCreate, "shortcut_create"),
+        (PlatformOperation::ClipboardWrite, "clipboard_write"),
+        (PlatformOperation::FileProperties, "file_properties"),
+        (PlatformOperation::Print, "print"),
+        (PlatformOperation::OpenWith, "open_with"),
     ] {
         for (kind, reason) in [
             (PlatformErrorKind::Unavailable, "unavailable"),
+            (
+                PlatformErrorKind::ResourceManagerUnavailable,
+                "resource_manager_unavailable",
+            ),
             (PlatformErrorKind::PermissionDenied, "permission_denied"),
             (PlatformErrorKind::InvalidInput, "invalid_input"),
             (PlatformErrorKind::Io, "io"),

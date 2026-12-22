@@ -1,0 +1,275 @@
+{
+  "label": "official checked-in probe scripts executed with controlled pnpm shim",
+  "combinedSampleCount": 60,
+  "wholeTreeSumMismatches": 0,
+  "s404RawMaximaRows": 5,
+  "s404RawMaximaMismatches": 0,
+  "probes": [
+    {
+      "probe": "s404",
+      "sampleCount": 41,
+      "maximaSource": "checked-in script maxima.jsonl",
+      "states": [
+        {
+          "state": "after_exit",
+          "sampleCount": 1,
+          "processCountMin": 0,
+          "processCountMax": 0,
+          "allHostsPresent": false,
+          "maxPrivateBytes": 0,
+          "maxWorkingSetBytes": 0
+        },
+        {
+          "state": "floating_destroyed",
+          "sampleCount": 5,
+          "processCountMin": 1,
+          "processCountMax": 1,
+          "allHostsPresent": true,
+          "maxPrivateBytes": 4046848,
+          "maxWorkingSetBytes": 17616896
+        },
+        {
+          "state": "floating_visible",
+          "sampleCount": 5,
+          "processCountMin": 1,
+          "processCountMax": 1,
+          "allHostsPresent": true,
+          "maxPrivateBytes": 4104192,
+          "maxWorkingSetBytes": 17457152
+        },
+        {
+          "state": "minimized",
+          "sampleCount": 1,
+          "processCountMin": 1,
+          "processCountMax": 1,
+          "allHostsPresent": true,
+          "maxPrivateBytes": 8118272,
+          "maxWorkingSetBytes": 31789056
+        },
+        {
+          "state": "settings_closed",
+          "sampleCount": 5,
+          "processCountMin": 1,
+          "processCountMax": 1,
+          "allHostsPresent": true,
+          "maxPrivateBytes": 7741440,
+          "maxWorkingSetBytes": 31367168
+        },
+        {
+          "state": "settings_open",
+          "sampleCount": 5,
+          "processCountMin": 7,
+          "processCountMax": 7,
+          "allHostsPresent": true,
+          "maxPrivateBytes": 205615104,
+          "maxWorkingSetBytes": 421974016
+        },
+        {
+          "state": "startup",
+          "sampleCount": 1,
+          "processCountMin": 1,
+          "processCountMax": 1,
+          "allHostsPresent": true,
+          "maxPrivateBytes": 4075520,
+          "maxWorkingSetBytes": 16924672
+        },
+        {
+          "state": "transition_0",
+          "sampleCount": 1,
+          "processCountMin": 1,
+          "processCountMax": 1,
+          "allHostsPresent": true,
+          "maxPrivateBytes": 4165632,
+          "maxWorkingSetBytes": 17588224
+        },
+        {
+          "state": "transition_1",
+          "sampleCount": 1,
+          "processCountMin": 1,
+          "processCountMax": 1,
+          "allHostsPresent": true,
+          "maxPrivateBytes": 4120576,
+          "maxWorkingSetBytes": 17534976
+        },
+        {
+          "state": "transition_10",
+          "sampleCount": 1,
+          "processCountMin": 3,
+          "processCountMax": 3,
+          "allHostsPresent": true,
+          "maxPrivateBytes": 16379904,
+          "maxWorkingSetBytes": 51556352
+        },
+        {
+          "state": "transition_11",
+          "sampleCount": 1,
+          "processCountMin": 6,
+          "processCountMax": 6,
+          "allHostsPresent": true,
+          "maxPrivateBytes": 187318272,
+          "maxWorkingSetBytes": 362414080
+        },
+        {
+          "state": "transition_12",
+          "sampleCount": 1,
+          "processCountMin": 1,
+          "processCountMax": 1,
+          "allHostsPresent": true,
+          "maxPrivateBytes": 7663616,
+          "maxWorkingSetBytes": 31195136
+        },
+        {
+          "state": "transition_2",
+          "sampleCount": 1,
+          "processCountMin": 1,
+          "processCountMax": 1,
+          "allHostsPresent": true,
+          "maxPrivateBytes": 4136960,
+          "maxWorkingSetBytes": 17633280
+        },
+        {
+          "state": "transition_3",
+          "sampleCount": 1,
+          "processCountMin": 1,
+          "processCountMax": 1,
+          "allHostsPresent": true,
+          "maxPrivateBytes": 4087808,
+          "maxWorkingSetBytes": 17641472
+        },
+        {
+          "state": "transition_4",
+          "sampleCount": 1,
+          "processCountMin": 1,
+          "processCountMax": 1,
+          "allHostsPresent": true,
+          "maxPrivateBytes": 4059136,
+          "maxWorkingSetBytes": 17629184
+        },
+        {
+          "state": "transition_5",
+          "sampleCount": 1,
+          "processCountMin": 1,
+          "processCountMax": 1,
+          "allHostsPresent": true,
+          "maxPrivateBytes": 4153344,
+          "maxWorkingSetBytes": 18235392
+        },
+        {
+          "state": "transition_6",
+          "sampleCount": 1,
+          "processCountMin": 1,
+          "processCountMax": 1,
+          "allHostsPresent": true,
+          "maxPrivateBytes": 4190208,
+          "maxWorkingSetBytes": 18456576
+        },
+        {
+          "state": "transition_7",
+          "sampleCount": 1,
+          "processCountMin": 7,
+          "processCountMax": 7,
+          "allHostsPresent": true,
+          "maxPrivateBytes": 133365760,
+          "maxWorkingSetBytes": 313503744
+        },
+        {
+          "state": "transition_8",
+          "sampleCount": 1,
+          "processCountMin": 7,
+          "processCountMax": 7,
+          "allHostsPresent": true,
+          "maxPrivateBytes": 229187584,
+          "maxWorkingSetBytes": 431951872
+        },
+        {
+          "state": "transition_9",
+          "sampleCount": 1,
+          "processCountMin": 6,
+          "processCountMax": 6,
+          "allHostsPresent": true,
+          "maxPrivateBytes": 174125056,
+          "maxWorkingSetBytes": 349204480
+        },
+        {
+          "state": "tray_hidden",
+          "sampleCount": 5,
+          "processCountMin": 1,
+          "processCountMax": 1,
+          "allHostsPresent": true,
+          "maxPrivateBytes": 4173824,
+          "maxWorkingSetBytes": 17571840
+        }
+      ]
+    },
+    {
+      "probe": "s403",
+      "sampleCount": 19,
+      "maximaSource": "recomputed from raw samples; script emits no maxima file",
+      "states": [
+        {
+          "state": "after_exit",
+          "sampleCount": 1,
+          "processCountMin": 0,
+          "processCountMax": 0,
+          "allHostsPresent": false,
+          "maxPrivateBytes": 0,
+          "maxWorkingSetBytes": 0
+        },
+        {
+          "state": "settings_1",
+          "sampleCount": 1,
+          "processCountMin": 7,
+          "processCountMax": 7,
+          "allHostsPresent": true,
+          "maxPrivateBytes": 185585664,
+          "maxWorkingSetBytes": 389181440
+        },
+        {
+          "state": "settings_2",
+          "sampleCount": 1,
+          "processCountMin": 7,
+          "processCountMax": 7,
+          "allHostsPresent": true,
+          "maxPrivateBytes": 170749952,
+          "maxWorkingSetBytes": 383594496
+        },
+        {
+          "state": "startup",
+          "sampleCount": 1,
+          "processCountMin": 1,
+          "processCountMax": 1,
+          "allHostsPresent": true,
+          "maxPrivateBytes": 4022272,
+          "maxWorkingSetBytes": 16936960
+        },
+        {
+          "state": "tray_after_close",
+          "sampleCount": 5,
+          "processCountMin": 1,
+          "processCountMax": 1,
+          "allHostsPresent": true,
+          "maxPrivateBytes": 8302592,
+          "maxWorkingSetBytes": 31666176
+        },
+        {
+          "state": "tray_after_minimize",
+          "sampleCount": 5,
+          "processCountMin": 1,
+          "processCountMax": 1,
+          "allHostsPresent": true,
+          "maxPrivateBytes": 7983104,
+          "maxWorkingSetBytes": 31739904
+        },
+        {
+          "state": "tray_initial",
+          "sampleCount": 5,
+          "processCountMin": 1,
+          "processCountMax": 1,
+          "allHostsPresent": true,
+          "maxPrivateBytes": 4169728,
+          "maxWorkingSetBytes": 17080320
+        }
+      ]
+    }
+  ]
+}

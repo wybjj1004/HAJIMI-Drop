@@ -5,6 +5,8 @@ import { test } from "node:test";
 import type { Folder } from "../api/operations.ts";
 import type { Rule } from "../api/profiles.ts";
 import {
+  hasUnsavedIgnoreEdits,
+  shouldReloadWatches,
   applyWatchMode,
   cancelIgnoreDrawer,
   createIgnoreDrawerState,
@@ -37,6 +39,8 @@ const dict: Record<string, string> = {
   "rules.condition.size": "File size",
   "rules.condition.text_contains": "Text contains",
   "rules.condition.exif": "EXIF",
+  "rules.condition.audio_tag": "Audio ID3 tag",
+  "rules.enum.artist": "Artist",
   "rules.enum.modified": "Modified",
   "rules.enum.hidden": "Hidden",
   "rules.summary_any_item": "All matching items",
@@ -100,6 +104,10 @@ test("summarizeConditions formats mode badge, key values, and overflow count", (
     summarizeCondition({ type: "exif", tag: "Make", value: "Canon" }, t),
     "Make: Canon",
   );
+  assert.equal(
+    summarizeCondition({ type: "audio_tag", tag: "artist", value: "Daft Punk" }, t),
+    "Artist: Daft Punk",
+  );
 
   const empty = summarizeConditions({ ...rule, filter_mode: "all", conditions: [] }, t);
   assert.equal(empty.modeTag, "ALL · 0");
@@ -124,6 +132,7 @@ test("summarizeActions extracts action chain, target destination, and permanent-
     label: "RENAME → MOVE",
     destination: "{parent}/{ext}/{filename}",
     permanentDelete: false,
+    highRisk: false,
   });
 
   const deleteRule: Rule = {
@@ -134,7 +143,63 @@ test("summarizeActions extracts action chain, target destination, and permanent-
     label: "Delete Permanently",
     destination: undefined,
     permanentDelete: true,
+    highRisk: true,
   });
+
+  const splitRule: Rule = {
+    ...moveRule,
+    actions: [{ type: "split", destination_dir: "D:\\Parts", delete_source: true }],
+  };
+  assert.deepEqual(summarizeActions(splitRule, actionName), {
+    label: "SPLIT",
+    destination: "D:\\Parts",
+    permanentDelete: false,
+    highRisk: true,
+  });
+
+  const openWithRule: Rule = {
+    ...moveRule,
+    actions: [{ type: "open_with", executable: "C:\\Tools\\viewer.exe" }],
+  };
+  assert.deepEqual(summarizeActions(openWithRule, actionName), {
+    label: "OPEN_WITH",
+    destination: "C:\\Tools\\viewer.exe",
+    permanentDelete: false,
+    highRisk: true,
+  });
+
+  const printRule: Rule = {
+    ...moveRule,
+    actions: [{ type: "print" }],
+  };
+  assert.equal(summarizeActions(printRule, actionName).highRisk, true);
+  assert.equal(
+    summarizeActions({ ...moveRule, actions: [{ type: "encrypt", destination: "D:\\Out\\{filename}.hajimi", delete_source: false }] }, actionName).highRisk,
+    false,
+  );
+  // 修改点(S6-04): 验证 upload / send_mail 强制高危且产出脱敏远程摘要
+  const uploadSummary = summarizeActions(
+    {
+      ...moveRule,
+      actions: [{ type: "upload", protocol: "sftp", host: "nas.local", port: 22, remote_path: "/backup/{filename}" }],
+    },
+    actionName,
+  );
+  assert.equal(uploadSummary.highRisk, true);
+  assert.equal(uploadSummary.destination, "sftp://nas.local/backup/{filename}");
+  const mailSummary = summarizeActions(
+    {
+      ...moveRule,
+      actions: [{ type: "send_mail", security: "smtps", host: "smtp.example.com", port: 465, to: ["a@example.com", "b@example.com"] }],
+    },
+    actionName,
+  );
+  assert.equal(mailSummary.highRisk, true);
+  assert.equal(mailSummary.destination, "a@example.com (+1)");
+  assert.equal(
+    summarizeActions({ ...moveRule, actions: [{ type: "join", destination: "D:\\Out\\file.bin", delete_parts: true }] }, actionName).highRisk,
+    true,
+  );
 });
 
 test("summarizeRuleNatural produces readable single-line rule sentences", () => {
@@ -209,6 +274,13 @@ test("ignore drawer state helpers reset unsaved edits on cancel and prune remove
     text: "*.tmp\n*.bak\n",
     error: new Error("boom"),
   };
+  assert.equal(hasUnsavedIgnoreEdits([dirty]), true);
+  assert.equal(hasUnsavedIgnoreEdits([initial]), false);
+  assert.equal(hasUnsavedIgnoreEdits([{ ...initial, loaded: true, text: "*.new" }]), true);
+  assert.equal(shouldReloadWatches(false, [initial]), true);
+  assert.equal(shouldReloadWatches(true, []), false);
+  assert.equal(shouldReloadWatches(false, [dirty]), false);
+  assert.equal(shouldReloadWatches(false, [{ ...initial, loaded: true, text: "*.new" }]), false);
   const cancelled = cancelIgnoreDrawer(dirty);
   assert.equal(cancelled.open, false);
   assert.equal(cancelled.text, "*.tmp\n");
@@ -224,54 +296,44 @@ test("ignore drawer state helpers reset unsaved edits on cancel and prune remove
   assert.deepEqual([...drawers.keys()], ["keep"]);
 });
 
-test("undoStatusCapsule classifies all history row states without fabricating undoability", () => {
-  const base = {
-    action: "action.move",
-    phase: "execution",
-    status: "succeeded",
-    committed: true,
-    uncertain: false,
-    claimed: false,
-  };
-  assert.deepEqual(undoStatusCapsule(base), {
+test("undoStatusCapsule classifies all history row states authoritatively from backend undo_state", () => {
+  assert.deepEqual(undoStatusCapsule({ undo_state: "available" }), {
     key: "journal.undo_capsule_reversible",
     tone: "ok",
     canUndo: true,
     needsRecovery: false,
   });
-  assert.deepEqual(undoStatusCapsule({ ...base, action: "action.copy" }).canUndo, true);
-  assert.deepEqual(undoStatusCapsule({ ...base, action: "action.rename" }).canUndo, true);
-  assert.deepEqual(undoStatusCapsule({ ...base, claimed: true }), {
+  assert.deepEqual(undoStatusCapsule({ undo_state: "already_undone" }), {
     key: "journal.undo_capsule_undone",
     tone: "neutral",
     canUndo: false,
     needsRecovery: false,
   });
-  assert.deepEqual(undoStatusCapsule({ ...base, action: "action.delete_trash" }), {
+  assert.deepEqual(undoStatusCapsule({ undo_state: "trash_recovery" }), {
     key: "journal.undo_capsule_trash",
     tone: "caution",
     canUndo: false,
     needsRecovery: false,
   });
-  assert.deepEqual(undoStatusCapsule({ ...base, action: "action.delete_permanent" }), {
+  assert.deepEqual(undoStatusCapsule({ undo_state: "not_supported" }), {
     key: "journal.undo_capsule_unsupported",
     tone: "neutral",
     canUndo: false,
     needsRecovery: false,
   });
-  assert.deepEqual(undoStatusCapsule({ ...base, uncertain: true }), {
+  assert.deepEqual(undoStatusCapsule({ undo_state: "recovery_required" }), {
     key: "journal.undo_capsule_recovery",
     tone: "error",
     canUndo: false,
     needsRecovery: true,
   });
-  assert.deepEqual(undoStatusCapsule({ ...base, phase: "undo" }), {
+  assert.deepEqual(undoStatusCapsule({ undo_state: "undo_entry" }), {
     key: "journal.undo_capsule_undo_entry",
     tone: "accent",
     canUndo: false,
     needsRecovery: false,
   });
-  assert.deepEqual(undoStatusCapsule({ ...base, status: "failed", committed: false }), {
+  assert.deepEqual(undoStatusCapsule({ undo_state: "not_applied" }), {
     key: "journal.undo_capsule_ineligible",
     tone: "neutral",
     canUndo: false,

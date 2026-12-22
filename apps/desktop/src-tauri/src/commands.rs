@@ -1,19 +1,23 @@
 //! The pipe only selects an already trusted profile. All authority stays on the host.
 use crate::paths::{entry, DataPaths};
 use hajimi_core::{
-    executor::{Executor, Selection},
+    executor::{Executor, M2Services, Selection},
     fs_ops::{FsPlatform, NoCancellation, NodeKind},
     ledger::ActionStatus,
     ledger::Ledger,
-    planner::{ExecutionPlan, PlanInput, PlanSource, Planner, SourceSnapshot, StepStatus},
+    planner::{
+        discover_targets_fixed_point_in_order, ExecutionPlan, PlanInput, PlanOutput, PlanSource,
+        Planner, SourceOrder, SourceSnapshot, StepStatus,
+    },
     watcher::{
-        normalize_components, scheduler::observe_source, ScheduleContext, SchedulerError,
-        SchedulerEvent, WatchConfig, WatchEngine, WatchFolder, WatchRouter, WatchScheduler,
+        normalize_components, scheduler::observe_source_with_platform, ScheduleContext,
+        SchedulerError, SchedulerEvent, WatchConfig, WatchEngine, WatchFolder, WatchRouter,
+        WatchScheduler,
     },
     ActionSpec, ConflictPolicy, LocalizedMessage, Profile,
 };
 use hajimi_ipc::{Outcome, Rejection, Request, Response};
-use hajimi_platform::{windows::WindowsPlatform, windows_fs::WindowsFs, FileLockProbe};
+use hajimi_platform::{windows_fs::WindowsFs, FileLockProbe, WindowsM2Services};
 use std::{
     collections::{HashMap, HashSet, VecDeque},
     env, fs, io,
@@ -144,7 +148,7 @@ impl Config {
         let watching = runtime_folders
             .iter()
             .any(|folder| !degraded_ids.contains(&folder.id));
-        let probe = WindowsPlatform::new("HAJIMI-Drop", &exe, &[]).map_err(io::Error::other)?;
+        let probe = WindowsM2Services::new();
         let mut engine = WatchEngine::with_filters(
             WatchRouter::new(runtime_folders),
             WatchConfig::default(),
@@ -223,6 +227,7 @@ impl Notices {
 }
 
 pub struct Host {
+    services: std::sync::Arc<dyn M2Services>,
     paths: DataPaths,
     config: Config,
     ledger: Ledger,
@@ -269,6 +274,7 @@ pub struct DropPreviewStep {
     pub action: &'static str,
     pub from: String,
     pub to: Option<String>,
+    pub output: PlanOutput,
     pub status: String,
     pub conflict: bool,
     pub conflict_policy: Option<ConflictPolicy>,
@@ -301,6 +307,10 @@ pub struct DropExecutionStep {
     pub committed: bool,
 }
 impl Host {
+    #[cfg(test)]
+    pub(crate) fn with_test_m2_services(&mut self, services: std::sync::Arc<dyn M2Services>) {
+        self.services = services;
+    }
     pub fn open(paths: DataPaths) -> io::Result<Self> {
         WindowsFs::new().inspect(&paths.root)?;
         for suffix in ["", "-wal", "-shm", "-journal"] {
@@ -312,6 +322,7 @@ impl Host {
             paths,
             config,
             ledger,
+            services: std::sync::Arc::new(WindowsM2Services::new()),
             paused: false,
             review: None,
             pending_drop: HashMap::new(),
@@ -403,13 +414,7 @@ impl Host {
                 return None;
             }
         };
-        let needs_preview = always_preview
-            || plan.chains.iter().any(|chain| {
-                !chain.risks.is_empty()
-                    || chain.steps.iter().any(|step| {
-                        step.conflict.is_some() || !matches!(step.status, StepStatus::Planned)
-                    })
-            });
+        let needs_preview = always_preview || plan.chains.iter().any(needs_review);
         if needs_preview {
             notes.reviews += 1;
             return Some(self.queue_preview(PendingDrop {
@@ -419,8 +424,12 @@ impl Host {
                 plan,
             }));
         }
-        drop(plan);
-        self.apply(&profile_id, &inputs, notes);
+        let original_indices = inputs
+            .iter()
+            .enumerate()
+            .filter_map(|(index, path)| path.to_str().map(|p| (p.replace('\\', "/"), index)))
+            .collect();
+        self.run_batch(&profile_id, &plan, &inputs, &original_indices, notes);
         None
     }
 
@@ -541,8 +550,9 @@ impl Host {
             selected_ids,
             approved_high_risk_ids,
         };
-        let execution = Executor::execute(
+        let execution = Executor::execute_with_services(
             &WindowsFs::new(),
+            Some(self.services.as_ref()),
             &mut self.ledger,
             &pending.plan,
             &selection,
@@ -633,35 +643,70 @@ impl Host {
             }
             sources.push(source);
         }
-        let mut input = PlanInput {
-            profile,
-            sources,
-            existing: vec![],
-        };
+        self.freeze_batch(
+            PlanInput {
+                profile,
+                sources,
+                existing: vec![],
+            },
+            SourceOrder::Lexical,
+        )
+    }
+
+    fn freeze_batch(&self, mut input: PlanInput, order: SourceOrder) -> io::Result<ExecutionPlan> {
         let fs = WindowsFs::new();
-        let discovered =
-            hajimi_core::discover_targets_fixed_point(&mut input, &fs).map_err(io::Error::other)?;
+        let discovered = discover_targets_fixed_point_in_order(&mut input, &fs, order)
+            .map_err(io::Error::other)?;
         if discovered
             .chains
             .iter()
-            .flat_map(|chain| chain.steps.iter().filter_map(|step| step.to.as_deref()))
+            .flat_map(|chain| chain.steps.iter().flat_map(|step| step.target_paths()))
             .chain(input.existing.iter().map(|entry| entry.path.as_str()))
             .any(|path| self.config.scheduler.is_protected(Path::new(path)))
         {
             return Err(invalid());
         }
-        Planner::build_verified(&input, &fs).map_err(io::Error::other)
+        for step in discovered
+            .chains
+            .iter()
+            .flat_map(|chain| &chain.steps)
+            .filter(|step| {
+                matches!(step.action, ActionSpec::Join { .. })
+                    && matches!(step.status, StepStatus::Planned)
+            })
+        {
+            if let Ok(join_parts) =
+                hajimi_core::split_join::discover_join_parts(&fs, Path::new(&step.from))
+            {
+                if join_parts
+                    .part_paths
+                    .iter()
+                    .chain(join_parts.manifest_path.iter())
+                    .any(|path| self.config.scheduler.is_protected(path))
+                {
+                    return Err(invalid());
+                }
+            }
+        }
+        let verified =
+            Planner::build_verified_in_order(&input, &fs, order).map_err(io::Error::other)?;
+        if verified
+            .extra_consumed_paths()
+            .into_iter()
+            .any(|path| self.config.scheduler.is_protected(Path::new(path)))
+        {
+            return Err(invalid());
+        }
+        Ok(verified)
     }
     // One result per input, even when paths cannot enter the core String model.
     fn apply(&mut self, id: &str, inputs: &[PathBuf], notes: &mut Notices) -> Vec<Outcome> {
         let now = now_ms();
         let fs = WindowsFs::new();
-        let config = &mut self.config;
-        let profile = &config.catalog.profiles[id];
         let mut roots = HashMap::new();
         let mut blocked = HashSet::new();
         for (index, input) in inputs.iter().enumerate() {
-            if config.scheduler.is_protected(input) || input.to_str().is_none() {
+            if self.config.scheduler.is_protected(input) || input.to_str().is_none() {
                 blocked.insert(index);
                 continue;
             }
@@ -677,51 +722,167 @@ impl Host {
                 }
             }
         }
-        // Inspect before the first mutation so a missing input cannot become a prior output.
-        let snapshots = inputs
-            .iter()
-            .enumerate()
-            .map(|(index, p)| {
-                if blocked.contains(&index) {
-                    return None;
+        // Capture all observations before any mutation, retaining original counter values even
+        // across missing or blocked inputs. The planner sorts chains independently of IPC order.
+        let mut original_indices = HashMap::new();
+        let mut input = PlanInput {
+            profile: self.config.catalog.profiles[id].clone(),
+            sources: vec![],
+            existing: vec![],
+        };
+        let outcomes = vec![Outcome::Failed; inputs.len()];
+        for (index, path) in inputs.iter().enumerate() {
+            if blocked.contains(&index) {
+                continue;
+            }
+            let Ok(node) = fs.inspect(path) else { continue };
+            let Ok(modified) = node.modified.duration_since(UNIX_EPOCH) else {
+                continue;
+            };
+            let Some(text) = path.to_str() else { continue };
+            let snapshot = SourceSnapshot {
+                path: text.replace('\\', "/"),
+                size: node.size,
+                mtime_nanos: modified.as_nanos() as i128,
+                is_dir: node.kind == NodeKind::Directory,
+            };
+            if let Some(source) = observe(snapshot, &input.profile, now, index) {
+                original_indices.insert(source.snapshot.path.clone(), index);
+                input.sources.push(source);
+            }
+        }
+        if input.sources.is_empty() {
+            return outcomes;
+        }
+        let Ok(plan) = self.freeze_batch(input, SourceOrder::Submitted) else {
+            notes.failures += inputs.len();
+            return outcomes;
+        };
+
+        self.run_batch(id, &plan, inputs, &original_indices, notes)
+    }
+
+    /// Execute the frozen safe selection once. Never resubmit individual chains for execution.
+    fn run_batch(
+        &mut self,
+        id: &str,
+        plan: &ExecutionPlan,
+        inputs: &[PathBuf],
+        indices: &HashMap<String, usize>,
+        notes: &mut Notices,
+    ) -> Vec<Outcome> {
+        let fs = WindowsFs::new();
+        let mut outcomes = vec![Outcome::Failed; inputs.len()];
+        let mut selected = Vec::new();
+        let mut reviews = Vec::new();
+        for (ci, chain) in plan.chains.iter().enumerate() {
+            let Some(&index) = indices.get(&chain.source.path) else {
+                notes.failures += 1;
+                return outcomes;
+            };
+            outcomes[index] = Outcome::Skipped;
+            if needs_review(chain) {
+                let reason = chain
+                    .risks
+                    .first()
+                    .cloned()
+                    .unwrap_or_else(|| LocalizedMessage::new("planner.review_required"));
+                reviews.push((index, chain.source.clone(), reason, None));
+            } else if !chain.steps.is_empty() {
+                selected.push(ci);
+            }
+        }
+        let c = &mut self.config;
+        if !selected.is_empty() {
+            let execution = Executor::execute_auto_with_services(
+                &fs,
+                Some(self.services.as_ref()),
+                &mut self.ledger,
+                plan,
+                selected.clone(),
+                &mut NoCancellation,
+            );
+            let Ok(report) = execution else {
+                notes.failures += 1;
+                for ci in selected {
+                    outcomes[indices[&plan.chains[ci].source.path]] = Outcome::Failed;
                 }
-                let node = fs.inspect(p).ok()?;
-                Some(SourceSnapshot {
-                    path: p.to_str()?.replace('\\', "/"),
-                    size: node.size,
-                    mtime_nanos: node.modified.duration_since(UNIX_EPOCH).ok()?.as_nanos() as i128,
-                    is_dir: node.kind == NodeKind::Directory,
-                })
-            })
-            .collect::<Vec<_>>();
-        let mut uncertain = false;
-        snapshots
-            .into_iter()
-            .enumerate()
-            .map(|(index, snapshot)| {
-                if uncertain {
-                    return Outcome::Skipped;
+                return outcomes;
+            };
+            c.scheduler
+                .suppress_outputs(&mut c.engine, &report.results, Instant::now());
+            notes.failures += report.cleanup_failures.len() + usize::from(report.uncertain);
+            for ci in selected {
+                if !report.attempted_chains.contains(&ci) {
+                    continue;
                 }
-                let Some(source) = snapshot.and_then(|s| observe(s, profile, now, index)) else {
-                    return Outcome::Failed;
+                let source = &plan.chains[ci].source;
+                let index = indices[&source.path];
+                c.scheduler.suppress_submission(&mut c.engine, source);
+                let mut outcome = Outcome::Applied {
+                    run_id: report.run_id,
                 };
-                let result = config.scheduler.schedule_explicit(
-                    now,
-                    id,
-                    source,
-                    ScheduleContext {
-                        profiles: &config.catalog.profiles,
-                        platform: &fs,
-                        ledger: &mut self.ledger,
-                        control: &mut NoCancellation,
-                    },
-                    &mut config.engine,
-                );
-                let outcome = notes.consume(result);
-                uncertain = outcome == Outcome::Uncertain;
-                outcome
-            })
-            .collect()
+                for record in report
+                    .results
+                    .iter()
+                    .filter(|r| r.chain_index as usize == ci)
+                {
+                    let key = match record.status {
+                        ActionStatus::Conflict => "watch.execution_conflict",
+                        ActionStatus::Stale => "watch.execution_stale",
+                        ActionStatus::Succeeded | ActionStatus::Skipped => continue,
+                        _ => {
+                            outcome = Outcome::Failed;
+                            continue;
+                        }
+                    };
+                    reviews.push((
+                        index,
+                        source.clone(),
+                        LocalizedMessage::new(key),
+                        Some((report.run_id, record.chain_index, record.source.clone())),
+                    ));
+                    break;
+                }
+                notes.failures += usize::from(outcome == Outcome::Failed);
+                outcomes[index] = if report.uncertain {
+                    Outcome::Uncertain
+                } else {
+                    outcome
+                };
+            }
+            if report.uncertain {
+                reviews.retain(|(_, _, _, run)| run.is_some());
+            }
+        }
+        reviews.sort_by_key(|(index, ..)| *index);
+        for (index, snapshot, reason, run) in reviews {
+            c.scheduler.suppress_submission(&mut c.engine, &snapshot);
+            let source = PlanSource {
+                snapshot,
+                counter: Some(index as u64 + 1),
+                ..Default::default()
+            };
+            let result = c.scheduler.review_explicit(
+                now_ms(),
+                id,
+                &source,
+                reason,
+                run,
+                ScheduleContext {
+                    profiles: &c.catalog.profiles,
+                    platform: &fs,
+                    ledger: &mut self.ledger,
+                    control: &mut NoCancellation,
+                    services: Some(self.services.as_ref()),
+                },
+            );
+            let outcome = notes.consume(result);
+            if outcomes[index] != Outcome::Uncertain {
+                outcomes[index] = outcome;
+            }
+        }
+        outcomes
     }
     pub fn paused(&self) -> bool {
         self.paused
@@ -752,22 +913,24 @@ impl Host {
                 platform: &WindowsFs::new(),
                 ledger: &mut self.ledger,
                 control: &mut NoCancellation,
+                services: Some(self.services.as_ref()),
             },
         ));
     }
 }
 
-fn requires_approval(chain: &hajimi_core::planner::PlanChain) -> bool {
-    !chain.risks.is_empty()
+fn needs_review(chain: &hajimi_core::planner::PlanChain) -> bool {
+    requires_approval(chain)
         || chain.steps.iter().any(|step| {
-            matches!(
-                step.action,
-                ActionSpec::Delete {
-                    permanent: true,
-                    ..
-                }
-            )
+            step.conflict.is_some()
+                || !matches!(step.status, StepStatus::Planned)
+                || !hajimi_core::watcher::scheduler::auto_action_allowed(&step.action)
         })
+}
+
+fn requires_approval(chain: &hajimi_core::planner::PlanChain) -> bool {
+    // 修改点(S6-04): 复用 hajimi_core::is_high_risk_step 单真源，自动覆盖 Upload / SendMail 等高危动作
+    !chain.risks.is_empty() || chain.steps.iter().any(hajimi_core::is_high_risk_step)
 }
 
 fn preview_summary(id: &str, pending: &PendingDrop) -> DropPreview {
@@ -812,6 +975,7 @@ fn preview_summary(id: &str, pending: &PendingDrop) -> DropPreview {
                             action: action_key(&step.action),
                             from: step.from.clone(),
                             to: step.to.clone(),
+                            output: step.output.clone(),
                             status: match &step.status {
                                 Planned => "planned",
                                 Skipped => "skipped",
@@ -855,7 +1019,16 @@ fn observe(
 ) -> Option<PlanSource> {
     let meta = fs::symlink_metadata(&snapshot.path).ok()?;
     let hidden = meta.file_attributes() & FILE_ATTRIBUTE_HIDDEN != 0;
-    let mut source = observe_source(snapshot, &meta, profile, now, Some(hidden)).ok()?;
+    let mut source = observe_source_with_platform(
+        snapshot,
+        &meta,
+        profile,
+        now,
+        Some(hidden),
+        &WindowsFs::new(),
+        None,
+    )
+    .ok()?;
     source.counter = Some(index as u64 + 1);
     Some(source)
 }
@@ -1024,6 +1197,21 @@ fn action_key(action: &ActionSpec) -> &'static str {
         ActionSpec::Ignore { .. } => "action.ignore",
         ActionSpec::Compress { .. } => "action.compress",
         ActionSpec::Extract { .. } => "action.extract",
+        ActionSpec::Encrypt { .. } => "action.encrypt",
+        ActionSpec::Decrypt { .. } => "action.decrypt",
+        ActionSpec::Split { .. } => "action.split",
+        ActionSpec::Join { .. } => "action.join",
+        ActionSpec::CreateShortcut { .. } => "action.create_shortcut",
+        ActionSpec::CopyToClipboard { .. } => "action.copy_to_clipboard",
+        ActionSpec::ChangeProperties { .. } => "action.change_properties",
+        ActionSpec::Print { .. } => "action.print",
+        ActionSpec::OpenWith { .. } => "action.open_with",
+        ActionSpec::CreateList { .. } => "action.create_list",
+        ActionSpec::CreatePlaylist { .. } => "action.create_playlist",
+        ActionSpec::CreateGallery { .. } => "action.create_gallery",
+        // 修改点(S6-04): 补齐桌面端动作本地化键映射（加密上传与加密邮件）
+        ActionSpec::Upload { .. } => "action.upload",
+        ActionSpec::SendMail { .. } => "action.send_mail",
         ActionSpec::Unknown(_) => "action.unsupported",
     }
 }

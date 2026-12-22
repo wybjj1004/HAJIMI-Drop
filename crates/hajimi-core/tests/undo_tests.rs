@@ -6,18 +6,22 @@ use hajimi_core::{
 use std::{
     fs, io,
     path::{Path, PathBuf},
+    sync::atomic::{AtomicU64, Ordering},
     time::{SystemTime, UNIX_EPOCH},
 };
+// 修改点(S6-05): 加入原子递增序号避免并发测试同纳秒目录碰撞
+static UNDO_DIR_SEQ: AtomicU64 = AtomicU64::new(0);
 struct Fixture(PathBuf);
 impl Fixture {
     fn new() -> Self {
         let p = std::env::temp_dir().join(format!(
-            "hajimi-undo-{}-{}",
+            "hajimi-undo-{}-{}-{}",
             std::process::id(),
             SystemTime::now()
                 .duration_since(UNIX_EPOCH)
                 .unwrap()
-                .as_nanos()
+                .as_nanos(),
+            UNDO_DIR_SEQ.fetch_add(1, Ordering::Relaxed)
         ));
         fs::create_dir(&p).unwrap();
         Self(p)

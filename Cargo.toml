@@ -14,7 +14,8 @@ members = [
 ]
 
 [workspace.package]
-version = "0.1.0"
+# 修改点(S6-07): 升级工作区版本号至 1.0.0 正式发布版
+version = "1.0.0"
 edition = "2021"
 rust-version = "1.80"
 authors = ["HAJIMI-Drop Contributors"]

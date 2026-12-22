@@ -27,11 +27,16 @@
 
 mod basic;
 mod evaluator;
+mod extractors;
 mod metadata;
 
 pub use basic::BasicMatcher;
 pub(crate) use basic::{BasicCondition, GlobPattern};
 pub use evaluator::{Evaluation, Evaluator, RuleMatch};
+pub use extractors::{
+    MetadataExtractor, Mp3Id3Extractor, OfficeTextExtractor, PdfTextExtractor,
+    MAX_EXTRACTED_TEXT_BYTES,
+};
 pub use metadata::{FileObservations, LazyFileContext, MetadataMatcher};
 
 // Keep unknown metadata unknown through negation, including mixed basic/content rules.

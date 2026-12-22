@@ -3,9 +3,9 @@
 //! pending review. Numeric actions, additional filters/settings and unsupported patterns are
 //! never guessed. No IO, environment expansion, command execution or implicit authorization.
 use crate::{
-    convert_legacy_template, matcher::BasicMatcher, ActionSpec, ArchiveFormat, Condition,
-    ConflictPolicy, ContinueWith, CoreError, FilterMode, LocalizedMessage, OnError, Profile, Rule,
-    TargetKind,
+    convert_legacy_template, matcher::BasicMatcher, ActionSpec, ArchiveFormat, ClipboardMode,
+    Condition, ConflictPolicy, ContinueWith, CoreError, FilterMode, ListFormat, LocalizedMessage,
+    OnError, PlaylistFormat, Profile, Rule, TargetKind,
 };
 use std::collections::{BTreeMap, BTreeSet};
 #[derive(Debug, Clone, PartialEq)]
@@ -171,75 +171,197 @@ pub fn import_legacy_dropit_ini(input: &str) -> Result<LegacyImport, CoreError> 
             "$7" => "rename",
             other => other,
         };
-        let downgrade_to_unknown =
-            |warnings: &mut Vec<ImportWarning>| -> Result<ActionSpec, CoreError> {
-                warning(warnings, Some(index), "unsafe_unknown_or_incomplete_action");
-                Ok(serde_json::from_value(serde_json::json!({
-                    "type": "legacy_unapproved",
-                    "legacy_action": raw_action,
-                    "destination": destination
-                }))?)
-            };
-        // Unmigrated constraint fields (e.g. Filters=, Overwrite=) or missing/invalid rules for
-        // mutating actions must never emit an executable action that could misfire if re-enabled.
-        let action =
-            if has_unsupported_field || (rule.conditions.is_empty() && normalized != "ignore") {
-                downgrade_to_unknown(&mut result.warnings)?
-            } else {
-                match normalized {
-                    "move" if !destination.is_empty() => ActionSpec::Move {
-                        destination: format!(
-                            "{}/{filename}",
-                            converted.value.trim_end_matches(['/', '\\']),
-                            filename = "{filename}"
-                        ),
-                        conflict_policy: policy,
-                        on_error: OnError::Stop,
-                    },
-                    "copy" if !destination.is_empty() => ActionSpec::Copy {
-                        destination: format!(
-                            "{}/{filename}",
-                            converted.value.trim_end_matches(['/', '\\']),
-                            filename = "{filename}"
-                        ),
-                        conflict_policy: policy,
-                        continue_with: ContinueWith::Original,
-                        on_error: OnError::Stop,
-                    },
-                    "rename" if !destination.is_empty() => ActionSpec::Rename {
-                        template: converted.value,
-                        conflict_policy: policy,
-                        on_error: OnError::Stop,
-                    },
-                    "compress" if destination.to_ascii_lowercase().ends_with(".zip") => {
-                        ActionSpec::Compress {
-                            destination: converted.value,
-                            format: ArchiveFormat::Zip,
-                            conflict_policy: policy,
-                            on_error: OnError::Stop,
-                        }
-                    }
-                    "compress" if destination.to_ascii_lowercase().ends_with(".7z") => {
-                        ActionSpec::Compress {
-                            destination: converted.value,
-                            format: ArchiveFormat::SevenZip,
-                            conflict_policy: policy,
-                            on_error: OnError::Stop,
-                        }
-                    }
-                    "extract" if !destination.is_empty() => ActionSpec::Extract {
+        let downgrade_to_unknown = |warnings: &mut Vec<ImportWarning>,
+                                    action_type: &str,
+                                    reason: &str|
+         -> Result<ActionSpec, CoreError> {
+            warning(warnings, Some(index), reason);
+            Ok(serde_json::from_value(serde_json::json!({
+                "type": action_type,
+                "legacy_action": raw_action,
+                "destination": destination
+            }))?)
+        };
+        // Legacy DropIt Encrypt/Decrypt used broken RC4/.fcrt and must never migrate to modern AEAD.
+        let action = if matches!(normalized, "encrypt" | "decrypt") {
+            downgrade_to_unknown(
+                &mut result.warnings,
+                "legacy_rc4_rejected",
+                "legacy_rc4_crypto_unsupported",
+            )?
+        } else if has_unsupported_field || (rule.conditions.is_empty() && normalized != "ignore") {
+            // Unmigrated constraint fields (e.g. Filters=, Overwrite=) or missing/invalid rules for
+            // mutating actions must never emit an executable action that could misfire if re-enabled.
+            downgrade_to_unknown(
+                &mut result.warnings,
+                "legacy_unapproved",
+                "unsafe_unknown_or_incomplete_action",
+            )?
+        } else {
+            match normalized {
+                "move" if !destination.is_empty() => ActionSpec::Move {
+                    destination: format!(
+                        "{}/{filename}",
+                        converted.value.trim_end_matches(['/', '\\']),
+                        filename = "{filename}"
+                    ),
+                    conflict_policy: policy,
+                    on_error: OnError::Stop,
+                },
+                "copy" if !destination.is_empty() => ActionSpec::Copy {
+                    destination: format!(
+                        "{}/{filename}",
+                        converted.value.trim_end_matches(['/', '\\']),
+                        filename = "{filename}"
+                    ),
+                    conflict_policy: policy,
+                    continue_with: ContinueWith::Original,
+                    on_error: OnError::Stop,
+                },
+                "rename" if !destination.is_empty() => ActionSpec::Rename {
+                    template: converted.value,
+                    conflict_policy: policy,
+                    on_error: OnError::Stop,
+                },
+                "compress" if destination.to_ascii_lowercase().ends_with(".zip") => {
+                    ActionSpec::Compress {
                         destination: converted.value,
+                        format: ArchiveFormat::Zip,
+                        conflict_policy: policy,
+                        on_error: OnError::Stop,
+                    }
+                }
+                "compress" if destination.to_ascii_lowercase().ends_with(".7z") => {
+                    ActionSpec::Compress {
+                        destination: converted.value,
+                        format: ArchiveFormat::SevenZip,
+                        conflict_policy: policy,
+                        on_error: OnError::Stop,
+                    }
+                }
+                "extract" if !destination.is_empty() => ActionSpec::Extract {
+                    destination: converted.value,
+                    conflict_policy: policy,
+                    on_error: OnError::Stop,
+                },
+                "ignore" => ActionSpec::Ignore {
+                    on_error: OnError::Stop,
+                },
+                "join" if !destination.is_empty() => ActionSpec::Join {
+                    destination: converted.value,
+                    delete_parts: false,
+                    conflict_policy: policy,
+                    on_error: OnError::Stop,
+                },
+                "create shortcut" if !destination.is_empty() => ActionSpec::CreateShortcut {
+                    destination: if destination.to_ascii_lowercase().ends_with(".lnk") {
+                        converted.value
+                    } else {
+                        format!(
+                            "{}/{{name}}.lnk",
+                            converted.value.trim_end_matches(['/', '\\'])
+                        )
+                    },
+                    arguments: String::new(),
+                    description: String::new(),
+                    conflict_policy: policy,
+                    on_error: OnError::Stop,
+                },
+                "copy to clipboard" => match parse_clipboard_mode(destination) {
+                    Some(mode) => ActionSpec::CopyToClipboard {
+                        mode,
+                        on_error: OnError::Stop,
+                    },
+                    None => downgrade_to_unknown(
+                        &mut result.warnings,
+                        "legacy_unapproved",
+                        "unsafe_unknown_or_incomplete_action",
+                    )?,
+                },
+                "create list" if !destination.is_empty() => match parse_list_format(destination) {
+                    Some(format) => ActionSpec::CreateList {
+                        destination: converted.value,
+                        format,
                         conflict_policy: policy,
                         on_error: OnError::Stop,
                     },
-                    "ignore" => ActionSpec::Ignore {
-                        on_error: OnError::Stop,
-                    },
-                    // All old Delete modes remain opaque, including missing/unknown recycle settings.
-                    // This cannot become permanent-delete or external-script authority on re-enable.
-                    _ => downgrade_to_unknown(&mut result.warnings)?,
+                    None => downgrade_to_unknown(
+                        &mut result.warnings,
+                        "legacy_unapproved",
+                        "unsafe_unknown_or_incomplete_action",
+                    )?,
+                },
+                "create playlist" if !destination.is_empty() => {
+                    match parse_playlist_format(destination) {
+                        Some(format) => ActionSpec::CreatePlaylist {
+                            destination: converted.value,
+                            format,
+                            conflict_policy: policy,
+                            on_error: OnError::Stop,
+                        },
+                        None => downgrade_to_unknown(
+                            &mut result.warnings,
+                            "legacy_unapproved",
+                            "unsafe_unknown_or_incomplete_action",
+                        )?,
+                    }
                 }
-            };
+                "create gallery"
+                    if destination.to_ascii_lowercase().ends_with(".html")
+                        || destination.to_ascii_lowercase().ends_with(".htm") =>
+                {
+                    ActionSpec::CreateGallery {
+                        destination: converted.value,
+                        title: String::new(),
+                        conflict_policy: policy,
+                        on_error: OnError::Stop,
+                    }
+                }
+                "print" => {
+                    warning(
+                        &mut result.warnings,
+                        Some(index),
+                        "high_risk_action_requires_review",
+                    );
+                    ActionSpec::Print {
+                        on_error: OnError::Stop,
+                    }
+                }
+                "open with" => match parse_safe_open_with(destination) {
+                    Some((executable, arguments)) => {
+                        warning(
+                            &mut result.warnings,
+                            Some(index),
+                            "high_risk_action_requires_review",
+                        );
+                        ActionSpec::OpenWith {
+                            executable,
+                            arguments,
+                            on_error: OnError::Stop,
+                        }
+                    }
+                    None => downgrade_to_unknown(
+                        &mut result.warnings,
+                        "legacy_unapproved",
+                        "unsafe_unknown_or_incomplete_action",
+                    )?,
+                },
+                // 修改点(S6-01): 旧版 DropIt Upload / Send by Mail 含明文或 RC4 凭据与不确定加密模式，
+                // 一律 fail-closed 降级为不透明未审批动作并提示用户手工配置加密通道与 secret_ref，绝不自动外联。
+                "upload" | "send by mail" => downgrade_to_unknown(
+                    &mut result.warnings,
+                    "legacy_network_rejected",
+                    "legacy_network_action_requires_manual_setup",
+                )?,
+                // All old Delete modes remain opaque, including missing/unknown recycle settings.
+                // This cannot become permanent-delete or external-script authority on re-enable.
+                _ => downgrade_to_unknown(
+                    &mut result.warnings,
+                    "legacy_unapproved",
+                    "unsafe_unknown_or_incomplete_action",
+                )?,
+            }
+        };
         rule.actions.push(action);
         warning(
             &mut result.warnings,
@@ -313,4 +435,91 @@ fn patterns_to_conditions(input: &str) -> Option<(TargetKind, Vec<Condition>)> {
         });
     }
     Some((target?, conditions))
+}
+
+fn parse_clipboard_mode(destination: &str) -> Option<ClipboardMode> {
+    match destination.trim().to_ascii_lowercase().as_str() {
+        "" | "-" | "paths" | "file paths" | "full path" | "full paths" => {
+            Some(ClipboardMode::Paths)
+        }
+        "names" | "file names" | "filenames" => Some(ClipboardMode::Names),
+        "files" => Some(ClipboardMode::Files),
+        _ => None,
+    }
+}
+
+fn parse_list_format(destination: &str) -> Option<ListFormat> {
+    let lower = destination.to_ascii_lowercase();
+    if lower.ends_with(".txt") {
+        Some(ListFormat::Txt)
+    } else if lower.ends_with(".csv") {
+        Some(ListFormat::Csv)
+    } else if lower.ends_with(".json") {
+        Some(ListFormat::Json)
+    } else if lower.ends_with(".md") || lower.ends_with(".markdown") {
+        Some(ListFormat::Markdown)
+    } else if lower.ends_with(".html") || lower.ends_with(".htm") {
+        Some(ListFormat::Html)
+    } else {
+        None
+    }
+}
+
+fn parse_playlist_format(destination: &str) -> Option<PlaylistFormat> {
+    let lower = destination.to_ascii_lowercase();
+    if lower.ends_with(".m3u8") || lower.ends_with(".m3u") {
+        Some(PlaylistFormat::M3u8)
+    } else if lower.ends_with(".pls") {
+        Some(PlaylistFormat::Pls)
+    } else {
+        None
+    }
+}
+
+/// Accepts only an explicit local drive-absolute `.exe` (optionally quoted, with literal trailing
+/// args) and rejects shell/script interpreters, UNC paths, traversal, and legacy `%...%` macros.
+fn parse_safe_open_with(destination: &str) -> Option<(String, Vec<String>)> {
+    let trimmed = destination.trim();
+    if trimmed.is_empty()
+        || trimmed.contains('%')
+        || trimmed
+            .chars()
+            .any(|ch| ch.is_control() || crate::template::is_bidi_control(ch))
+    {
+        return None;
+    }
+    let (exe, rest) = if let Some(after_quote) = trimmed.strip_prefix('"') {
+        let end = after_quote.find('"')?;
+        (&after_quote[..end], after_quote[end + 1..].trim())
+    } else {
+        (trimmed, "")
+    };
+    let bytes = exe.as_bytes();
+    let drive_abs = bytes.len() >= 7
+        && bytes[0].is_ascii_alphabetic()
+        && bytes[1] == b':'
+        && matches!(bytes[2], b'\\' | b'/');
+    if !drive_abs || !exe.to_ascii_lowercase().ends_with(".exe") {
+        return None;
+    }
+    let components: Vec<&str> = exe[3..].split(['\\', '/']).collect();
+    if components
+        .iter()
+        .any(|c| c.is_empty() || matches!(*c, "." | ".."))
+    {
+        return None;
+    }
+    let leaf = components.last()?;
+    if crate::planner::BLOCKED_OPEN_WITH_EXECUTABLES
+        .iter()
+        .any(|blocked| leaf.eq_ignore_ascii_case(blocked))
+    {
+        return None;
+    }
+    let arguments = if rest.is_empty() {
+        Vec::new()
+    } else {
+        rest.split_whitespace().map(str::to_owned).collect()
+    };
+    Some((exe.to_owned(), arguments))
 }

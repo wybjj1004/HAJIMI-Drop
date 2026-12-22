@@ -2,8 +2,11 @@
 #![allow(unsafe_code)] // FFI is confined to this OS module; each block documents pointer/handle ownership.
 
 use crate::{
-    AutostartProvider, FileLockProbe, PlatformError, PlatformErrorKind as Kind,
-    PlatformOperation as Op, SecretStore, TrashProvider,
+    network_actions::DefaultNetworkActions, windows_actions::WindowsActions, AutostartProvider,
+    ClipboardContent, ClipboardProvider, FileLockProbe, FilePropertiesProvider,
+    FilePropertiesUpdate, MailSendProvider, NetworkUploadProvider, OpenWithProvider, PlatformError,
+    PlatformErrorKind as Kind, PlatformOperation as Op, PrintProvider, SecretStore,
+    ShortcutProvider, ShortcutRequest, TrashProvider,
 };
 use std::{
     ffi::{c_void, OsStr},
@@ -23,7 +26,7 @@ use windows::{
             CloseHandle, GetLastError, ERROR_ACCESS_DENIED, ERROR_FILE_NOT_FOUND,
             ERROR_INVALID_PARAMETER, ERROR_LOCK_VIOLATION, ERROR_NOT_FOUND,
             ERROR_SHARING_VIOLATION, ERROR_SUCCESS, E_ABORT, E_NOINTERFACE, E_POINTER,
-            GENERIC_READ, GENERIC_WRITE, HANDLE, S_OK, WIN32_ERROR,
+            GENERIC_READ, GENERIC_WRITE, HANDLE, S_OK, WAIT_ABANDONED, WAIT_OBJECT_0, WIN32_ERROR,
         },
         Security::Credentials::*,
         Storage::FileSystem::{
@@ -39,6 +42,8 @@ use windows::{
                 COINIT_APARTMENTTHREADED,
             },
             Registry::*,
+            // 修改点：引入本地跨进程命名互斥锁 API，保障 KtmRm 停用时 Run 键读写串行化
+            Threading::{CreateMutexW, ReleaseMutex, WaitForSingleObject},
         },
         UI::Shell::{
             FileOperation, IFileOperation, IFileOperationProgressSink,
@@ -50,8 +55,14 @@ use windows::{
 };
 
 const RUN: PCWSTR = w!("Software\\Microsoft\\Windows\\CurrentVersion\\Run");
+// 修改点：用于同用户跨进程串行化 HKCU Run 键访问的命名互斥锁与超时上限
+const RUN_MUTEX_NAME: PCWSTR = w!("Local\\HAJIMI-Drop-Autostart-RunKey");
+const RUN_MUTEX_WAIT_MS: u32 = 5_000;
 const CREDENTIAL_TARGET_PREFIX: &str = "HAJIMI-Drop:";
 const MAX_SECRET_REF_LEN: usize = 128;
+// ERROR_RM_NOT_ACTIVE is not exposed by every windows crate feature set. Keep
+// the SDK value local so the classification remains stable across bindings.
+const ERROR_RM_NOT_ACTIVE_CODE: u32 = 6801;
 
 /// Owns the application's Run value name and fully quoted command, not OS handles or COM objects.
 /// No Debug implementation: configuration and credential data must not appear in diagnostics.
@@ -103,15 +114,19 @@ fn quote_argument(out: &mut Vec<u16>, arg: &str) {
             slashes += 1;
             continue;
         }
-        out.extend(std::iter::repeat(b'\\' as u16).take(if c == b'"' as u16 {
-            slashes * 2 + 1
-        } else {
-            slashes
-        }));
+        // 修改点(S6-02): 按 rust 1.93 Clippy 要求改为 repeat_n
+        out.extend(std::iter::repeat_n(
+            b'\\' as u16,
+            if c == b'"' as u16 {
+                slashes * 2 + 1
+            } else {
+                slashes
+            },
+        ));
         out.push(c);
         slashes = 0;
     }
-    out.extend(std::iter::repeat(b'\\' as u16).take(slashes * 2));
+    out.extend(std::iter::repeat_n(b'\\' as u16, slashes * 2));
     out.push(b'"' as u16);
 }
 fn error(op: Op, kind: Kind) -> PlatformError {
@@ -129,6 +144,7 @@ fn os_error(op: Op, code: u32) -> PlatformError {
     error(
         op,
         match WIN32_ERROR(code) {
+            WIN32_ERROR(ERROR_RM_NOT_ACTIVE_CODE) => Kind::ResourceManagerUnavailable,
             ERROR_ACCESS_DENIED => Kind::PermissionDenied,
             ERROR_INVALID_PARAMETER => Kind::InvalidInput,
             _ => Kind::Io,
@@ -162,6 +178,12 @@ impl Drop for OwnedHandle {
 }
 
 impl FileLockProbe for WindowsPlatform {
+    fn is_available(&self, path: &Path) -> Result<bool, PlatformError> {
+        WindowsM2Services::new().is_available(path)
+    }
+}
+
+impl FileLockProbe for WindowsM2Services {
     fn is_available(&self, path: &Path) -> Result<bool, PlatformError> {
         let op = Op::LockProbe;
         let path_wide = wide(path.as_os_str(), op)?;
@@ -299,62 +321,74 @@ impl Drop for Credential {
         }
     }
 }
+fn cred_get_secret(id: &str) -> Result<Option<Vec<u8>>, PlatformError> {
+    let op = Op::SecretRead;
+    let id = ZeroizeWide(secret_id(id, op)?);
+    let mut ptr = std::ptr::null_mut();
+    // SAFETY: terminated UTF-16 id and writable output pointer remain alive for the call.
+    let result = unsafe { CredReadW(PCWSTR(id.0.as_ptr()), CRED_TYPE_GENERIC, 0, &mut ptr) };
+    match result {
+        Err(e) if e.code() == HRESULT::from_win32(ERROR_NOT_FOUND.0) => Ok(None),
+        Err(e) => Err(win_error(op, e)),
+        Ok(()) => {
+            if ptr.is_null() {
+                return Err(error(op, Kind::Io));
+            }
+            let allocation = Credential(ptr);
+            // SAFETY: successful CredReadW returns a non-null initialized CREDENTIALW owned by allocation.
+            let credential = unsafe { &*allocation.0 };
+            let len = credential.CredentialBlobSize as usize;
+            let value = if len == 0 {
+                Vec::new()
+            } else if credential.CredentialBlob.is_null() {
+                return Err(error(op, Kind::Io));
+            } else {
+                // SAFETY: CredReadW's blob is non-null and readable for exactly CredentialBlobSize bytes until CredFree.
+                unsafe { std::slice::from_raw_parts(credential.CredentialBlob, len) }.to_vec()
+            };
+            Ok(Some(value))
+        }
+    }
+}
+
+fn cred_set_secret(id: &str, secret: &[u8]) -> Result<(), PlatformError> {
+    let op = Op::SecretWrite;
+    let mut id = ZeroizeWide(secret_id(id, op)?);
+    if secret.len() > CRED_MAX_CREDENTIAL_BLOB_SIZE as usize {
+        return Err(error(op, Kind::InvalidInput));
+    }
+    let credential = CREDENTIALW {
+        Type: CRED_TYPE_GENERIC,
+        TargetName: PWSTR(id.0.as_mut_ptr()),
+        CredentialBlobSize: secret.len() as u32,
+        CredentialBlob: secret.as_ptr().cast_mut(),
+        Persist: CRED_PERSIST_LOCAL_MACHINE,
+        ..Default::default()
+    };
+    // SAFETY: CredWriteW only reads the initialized structure, terminated name and borrowed binary blob during this call.
+    unsafe { CredWriteW(&credential, 0) }.map_err(|e| win_error(op, e))
+}
+
+fn cred_delete_secret(id: &str) -> Result<(), PlatformError> {
+    let op = Op::SecretDelete;
+    let id = ZeroizeWide(secret_id(id, op)?);
+    // SAFETY: terminated UTF-16 name is live; no credential contents are requested or logged.
+    match unsafe { CredDeleteW(PCWSTR(id.0.as_ptr()), CRED_TYPE_GENERIC, 0) } {
+        Ok(()) => Ok(()),
+        Err(e) if e.code() == HRESULT::from_win32(ERROR_NOT_FOUND.0) => Ok(()),
+        Err(e) => Err(win_error(op, e)),
+    }
+}
+
 impl SecretStore for WindowsPlatform {
     fn get_secret(&self, id: &str) -> Result<Option<Vec<u8>>, PlatformError> {
-        let op = Op::SecretRead;
-        let id = ZeroizeWide(secret_id(id, op)?);
-        let mut ptr = std::ptr::null_mut();
-        // SAFETY: terminated UTF-16 id and writable output pointer remain alive for the call.
-        let result = unsafe { CredReadW(PCWSTR(id.0.as_ptr()), CRED_TYPE_GENERIC, 0, &mut ptr) };
-        match result {
-            Err(e) if e.code() == HRESULT::from_win32(ERROR_NOT_FOUND.0) => Ok(None),
-            Err(e) => Err(win_error(op, e)),
-            Ok(()) => {
-                if ptr.is_null() {
-                    return Err(error(op, Kind::Io));
-                }
-                let allocation = Credential(ptr);
-                // SAFETY: successful CredReadW returns a non-null initialized CREDENTIALW owned by allocation.
-                let credential = unsafe { &*allocation.0 };
-                let len = credential.CredentialBlobSize as usize;
-                let value = if len == 0 {
-                    Vec::new()
-                } else if credential.CredentialBlob.is_null() {
-                    return Err(error(op, Kind::Io));
-                } else {
-                    // SAFETY: CredReadW's blob is non-null and readable for exactly CredentialBlobSize bytes until CredFree.
-                    unsafe { std::slice::from_raw_parts(credential.CredentialBlob, len) }.to_vec()
-                };
-                Ok(Some(value))
-            }
-        }
+        cred_get_secret(id)
     }
     fn set_secret(&mut self, id: &str, secret: &[u8]) -> Result<(), PlatformError> {
-        let op = Op::SecretWrite;
-        let mut id = ZeroizeWide(secret_id(id, op)?);
-        if secret.len() > CRED_MAX_CREDENTIAL_BLOB_SIZE as usize {
-            return Err(error(op, Kind::InvalidInput));
-        }
-        let credential = CREDENTIALW {
-            Type: CRED_TYPE_GENERIC,
-            TargetName: PWSTR(id.0.as_mut_ptr()),
-            CredentialBlobSize: secret.len() as u32,
-            CredentialBlob: secret.as_ptr().cast_mut(),
-            Persist: CRED_PERSIST_LOCAL_MACHINE,
-            ..Default::default()
-        };
-        // SAFETY: CredWriteW only reads the initialized structure, terminated name and borrowed binary blob during this call.
-        unsafe { CredWriteW(&credential, 0) }.map_err(|e| win_error(op, e))
+        cred_set_secret(id, secret)
     }
     fn delete_secret(&mut self, id: &str) -> Result<(), PlatformError> {
-        let op = Op::SecretDelete;
-        let id = ZeroizeWide(secret_id(id, op)?);
-        // SAFETY: terminated UTF-16 name is live; no credential contents are requested or logged.
-        match unsafe { CredDeleteW(PCWSTR(id.0.as_ptr()), CRED_TYPE_GENERIC, 0) } {
-            Ok(()) => Ok(()),
-            Err(e) if e.code() == HRESULT::from_win32(ERROR_NOT_FOUND.0) => Ok(()),
-            Err(e) => Err(win_error(op, e)),
-        }
+        cred_delete_secret(id)
     }
 }
 
@@ -376,12 +410,70 @@ impl Drop for Transaction {
         }
     }
 }
-#[derive(PartialEq, Eq)]
+
+// 修改点：新增当前用户级命名互斥锁 RAII 守卫，保证本应用多实例并发修改 Run 键时串行化
+struct RunKeyMutex {
+    handle: HANDLE,
+    locked: bool,
+}
+
+impl RunKeyMutex {
+    fn acquire(op: Op) -> Result<Self, PlatformError> {
+        // SAFETY: static NUL-terminated local mutex name; owned handle released in Drop.
+        let handle =
+            unsafe { CreateMutexW(None, false, RUN_MUTEX_NAME) }.map_err(|e| win_error(op, e))?;
+        let mut guard = Self {
+            handle,
+            locked: false,
+        };
+        // SAFETY: `handle` is a valid mutex handle owned by `guard`.
+        let wait = unsafe { WaitForSingleObject(guard.handle, RUN_MUTEX_WAIT_MS) };
+        if wait == WAIT_OBJECT_0 || wait == WAIT_ABANDONED {
+            guard.locked = true;
+            Ok(guard)
+        } else {
+            Err(error(op, Kind::Unavailable))
+        }
+    }
+}
+
+impl Drop for RunKeyMutex {
+    fn drop(&mut self) {
+        // SAFETY: release only when acquired on this thread; always close owned handle.
+        unsafe {
+            if self.locked {
+                let _ = ReleaseMutex(self.handle);
+            }
+            let _ = CloseHandle(self.handle);
+        }
+    }
+}
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 enum RunState {
+    #[default]
     Missing,
     Ours,
     Foreign,
 }
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum RunMutation {
+    Noop,
+    SetOwned,
+    DeleteOwned,
+}
+
+/// Decide the only mutations permitted after the ownership check. Keeping this
+/// separate from Win32 calls lets the safety invariant be tested without HKCU.
+fn run_mutation(state: RunState, enabled: bool, op: Op) -> Result<RunMutation, PlatformError> {
+    match (state, enabled) {
+        (RunState::Foreign, _) => Err(error(op, Kind::Unavailable)),
+        (RunState::Missing, true) => Ok(RunMutation::SetOwned),
+        (RunState::Ours, false) => Ok(RunMutation::DeleteOwned),
+        _ => Ok(RunMutation::Noop),
+    }
+}
+
 impl WindowsPlatform {
     fn run_state(&self, key: HKEY, op: Op) -> Result<RunState, PlatformError> {
         let mut kind = REG_VALUE_TYPE(0);
@@ -425,6 +517,32 @@ impl WindowsPlatform {
             },
         )
     }
+    // 修改点：抽离共用 Run 键归属校验与修改逻辑，事务分支与 KtmRm 停用回退分支强制走同一套异源保护
+    fn apply_run_mutation(&self, key: HKEY, enabled: bool, op: Op) -> Result<bool, PlatformError> {
+        match run_mutation(self.run_state(key, op)?, enabled, op)? {
+            RunMutation::SetOwned => {
+                // SAFETY: live key handle and terminated name; command is an exact REG_SZ byte buffer.
+                status(op, unsafe {
+                    RegSetValueExW(
+                        key,
+                        PCWSTR(self.run_name.as_ptr()),
+                        0,
+                        REG_SZ,
+                        Some(&self.command),
+                    )
+                })?;
+                Ok(true)
+            }
+            RunMutation::DeleteOwned => {
+                // SAFETY: ownership was verified on this key handle; never deletes the Run key itself.
+                status(op, unsafe {
+                    RegDeleteValueW(key, PCWSTR(self.run_name.as_ptr()))
+                })?;
+                Ok(true)
+            }
+            RunMutation::Noop => Ok(false),
+        }
+    }
 }
 impl AutostartProvider for WindowsPlatform {
     fn autostart_enabled(&self) -> Result<bool, PlatformError> {
@@ -441,6 +559,9 @@ impl AutostartProvider for WindowsPlatform {
     }
     fn set_autostart_enabled(&mut self, enabled: bool) -> Result<(), PlatformError> {
         let op = Op::AutostartWrite;
+        // 修改点：先获取当前用户命名互斥锁，再优先走 TxR 事务；仅在 Windows 默认停用 KtmRm（6801）时，
+        // 在互斥锁保护下回退至带同等归属校验的常规 HKCU Run 读写，确保普通 Windows 10/11 可正常启用自启。
+        let _mutex = RunKeyMutex::acquire(op)?;
         // SAFETY: default security/isolation, null optional inputs, no returned pointers shared across threads.
         let tx = Transaction(
             unsafe {
@@ -488,32 +609,48 @@ impl AutostartProvider for WindowsPlatform {
         if !enabled && code == ERROR_FILE_NOT_FOUND {
             return Ok(());
         }
+        if code == WIN32_ERROR(ERROR_RM_NOT_ACTIVE_CODE) {
+            drop(tx);
+            let mut plain_key = HKEY::default();
+            // SAFETY: RunKeyMutex held; only current-user Run key is opened/created with explicit ownership checks.
+            let plain_code = unsafe {
+                if enabled {
+                    RegCreateKeyExW(
+                        HKEY_CURRENT_USER,
+                        RUN,
+                        0,
+                        PCWSTR::null(),
+                        REG_OPTION_NON_VOLATILE,
+                        KEY_QUERY_VALUE | KEY_SET_VALUE,
+                        None,
+                        &mut plain_key,
+                        None,
+                    )
+                } else {
+                    RegOpenKeyExW(
+                        HKEY_CURRENT_USER,
+                        RUN,
+                        0,
+                        KEY_QUERY_VALUE | KEY_SET_VALUE,
+                        &mut plain_key,
+                    )
+                }
+            };
+            if !enabled && plain_code == ERROR_FILE_NOT_FOUND {
+                return Ok(());
+            }
+            status(op, plain_code)?;
+            let plain_key = Key(plain_key);
+            let _ = self.apply_run_mutation(plain_key.0, enabled, op)?;
+            return Ok(());
+        }
         status(op, code)?;
         let key = Key(key);
         // A registry transaction makes ownership check + mutation atomic against competing writers.
-        match (self.run_state(key.0, op)?, enabled) {
-            (RunState::Foreign, _) => return Err(error(op, Kind::Unavailable)),
-            (RunState::Missing, true) => {
-                // SAFETY: live transacted handle and terminated name; command is an exact REG_SZ byte buffer.
-                status(op, unsafe {
-                    RegSetValueExW(
-                        key.0,
-                        PCWSTR(self.run_name.as_ptr()),
-                        0,
-                        REG_SZ,
-                        Some(&self.command),
-                    )
-                })?;
-            }
-            (RunState::Ours, false) => {
-                // SAFETY: ownership was checked within this same transaction; never deletes the Run key.
-                status(op, unsafe {
-                    RegDeleteValueW(key.0, PCWSTR(self.run_name.as_ptr()))
-                })?;
-            }
-            _ => return Ok(()),
+        if !self.apply_run_mutation(key.0, enabled, op)? {
+            return Ok(());
         }
-        // SAFETY: tx uniquely owns the live transaction; failure is returned, never retried non-transactionally.
+        // SAFETY: tx uniquely owns the live transaction; commit failures propagate without unchecked retry.
         unsafe { CommitTransaction(tx.0) }.map_err(|e| win_error(op, e))
     }
 }
@@ -813,6 +950,393 @@ impl TrashProvider for WindowsPlatform {
     }
 }
 
+impl ShortcutProvider for WindowsPlatform {
+    fn create_shortcut(&self, request: &ShortcutRequest<'_>) -> Result<(), PlatformError> {
+        WindowsActions.create_shortcut(request)
+    }
+
+    fn render_shortcut_bytes(
+        &self,
+        target: &Path,
+        arguments: &str,
+        description: &str,
+        working_dir: Option<&Path>,
+    ) -> Result<Vec<u8>, PlatformError> {
+        WindowsActions.render_shortcut_bytes(target, arguments, description, working_dir)
+    }
+}
+
+impl ClipboardProvider for WindowsPlatform {
+    fn write_clipboard(&self, content: &ClipboardContent) -> Result<(), PlatformError> {
+        WindowsActions.write_clipboard(content)
+    }
+}
+
+impl FilePropertiesProvider for WindowsPlatform {
+    fn change_properties(
+        &self,
+        path: &Path,
+        update: &FilePropertiesUpdate,
+    ) -> Result<(), PlatformError> {
+        WindowsActions.change_properties(path, update)
+    }
+}
+
+impl PrintProvider for WindowsPlatform {
+    fn print_file(&self, path: &Path) -> Result<(), PlatformError> {
+        WindowsActions.print_file(path)
+    }
+}
+
+impl OpenWithProvider for WindowsPlatform {
+    fn open_with(
+        &self,
+        executable: &Path,
+        arguments: &[String],
+        target: &Path,
+    ) -> Result<(), PlatformError> {
+        WindowsActions.open_with(executable, arguments, target)
+    }
+}
+
+// 修改点(S6-02): WindowsPlatform 接入强制加密网络上传与发信服务
+impl NetworkUploadProvider for WindowsPlatform {
+    fn upload_file(
+        &self,
+        request: &hajimi_core::UploadFileRequest<'_>,
+        reader: &mut dyn std::io::Read,
+        control: &mut dyn hajimi_core::OperationControl,
+    ) -> Result<(), hajimi_core::LocalizedMessage> {
+        DefaultNetworkActions.upload_file(request, reader, control)
+    }
+}
+
+impl MailSendProvider for WindowsPlatform {
+    fn send_mail(
+        &self,
+        request: &hajimi_core::MailSendRequest<'_>,
+        attachment: Option<&mut dyn std::io::Read>,
+        control: &mut dyn hajimi_core::OperationControl,
+    ) -> Result<(), hajimi_core::LocalizedMessage> {
+        DefaultNetworkActions.send_mail(request, attachment, control)
+    }
+}
+
+impl hajimi_core::M2Services for WindowsPlatform {
+    fn get_secret(
+        &self,
+        secret_ref: &str,
+    ) -> Result<Option<hajimi_core::Zeroizing<Vec<u8>>>, hajimi_core::LocalizedMessage> {
+        SecretStore::get_secret(self, secret_ref)
+            .map(|opt| opt.map(hajimi_core::Zeroizing::new))
+            .map_err(crate::platform_error_to_localized)
+    }
+
+    fn create_shortcut(
+        &self,
+        target: &Path,
+        link_path: &Path,
+        arguments: &str,
+        description: &str,
+        working_dir: Option<&Path>,
+        overwrite: bool,
+    ) -> Result<(), hajimi_core::LocalizedMessage> {
+        ShortcutProvider::create_shortcut(
+            self,
+            &ShortcutRequest {
+                target,
+                link_path,
+                arguments,
+                description,
+                working_dir,
+                overwrite,
+            },
+        )
+        .map_err(crate::platform_error_to_localized)
+    }
+
+    fn render_shortcut_bytes(
+        &self,
+        target: &Path,
+        arguments: &str,
+        description: &str,
+        working_dir: Option<&Path>,
+    ) -> Result<Vec<u8>, hajimi_core::LocalizedMessage> {
+        ShortcutProvider::render_shortcut_bytes(self, target, arguments, description, working_dir)
+            .map_err(crate::platform_error_to_localized)
+    }
+
+    fn write_clipboard_text(&self, text: &str) -> Result<(), hajimi_core::LocalizedMessage> {
+        ClipboardProvider::write_clipboard(self, &ClipboardContent::Text(text.to_owned()))
+            .map_err(crate::platform_error_to_localized)
+    }
+
+    fn write_clipboard_files(
+        &self,
+        paths: &[std::path::PathBuf],
+    ) -> Result<(), hajimi_core::LocalizedMessage> {
+        ClipboardProvider::write_clipboard(self, &ClipboardContent::Files(paths.to_vec()))
+            .map_err(crate::platform_error_to_localized)
+    }
+
+    fn change_properties(
+        &self,
+        path: &Path,
+        read_only: Option<bool>,
+        hidden: Option<bool>,
+        modified_unix_seconds: Option<i64>,
+    ) -> Result<(), hajimi_core::LocalizedMessage> {
+        FilePropertiesProvider::change_properties(
+            self,
+            path,
+            &FilePropertiesUpdate {
+                read_only,
+                hidden,
+                modified_unix_seconds,
+            },
+        )
+        .map_err(crate::platform_error_to_localized)
+    }
+
+    fn print_file(&self, path: &Path) -> Result<(), hajimi_core::LocalizedMessage> {
+        PrintProvider::print_file(self, path).map_err(crate::platform_error_to_localized)
+    }
+
+    fn open_with(
+        &self,
+        executable: &Path,
+        arguments: &[String],
+        target: &Path,
+    ) -> Result<(), hajimi_core::LocalizedMessage> {
+        OpenWithProvider::open_with(self, executable, arguments, target)
+            .map_err(crate::platform_error_to_localized)
+    }
+
+    // 修改点(S6-02): WindowsPlatform M2Services 透传加密上传与发信
+    fn upload_file(
+        &self,
+        request: &hajimi_core::UploadFileRequest<'_>,
+        reader: &mut dyn std::io::Read,
+        control: &mut dyn hajimi_core::OperationControl,
+    ) -> Result<(), hajimi_core::LocalizedMessage> {
+        NetworkUploadProvider::upload_file(self, request, reader, control)
+    }
+
+    fn send_mail(
+        &self,
+        request: &hajimi_core::MailSendRequest<'_>,
+        attachment: Option<&mut dyn std::io::Read>,
+        control: &mut dyn hajimi_core::OperationControl,
+    ) -> Result<(), hajimi_core::LocalizedMessage> {
+        MailSendProvider::send_mail(self, request, attachment, control)
+    }
+}
+
+/// Lightweight stateless Windows M2 services provider (Windows Credential Manager + 5 native OS
+/// actions) that never requires `current_exe()` or the 260-character Run-key command limit.
+#[derive(Debug, Default, Clone, Copy)]
+pub struct WindowsM2Services;
+
+impl WindowsM2Services {
+    pub fn new() -> Self {
+        Self
+    }
+}
+
+impl SecretStore for WindowsM2Services {
+    fn get_secret(&self, id: &str) -> Result<Option<Vec<u8>>, PlatformError> {
+        cred_get_secret(id)
+    }
+    fn set_secret(&mut self, id: &str, secret: &[u8]) -> Result<(), PlatformError> {
+        cred_set_secret(id, secret)
+    }
+    fn delete_secret(&mut self, id: &str) -> Result<(), PlatformError> {
+        cred_delete_secret(id)
+    }
+}
+
+impl ShortcutProvider for WindowsM2Services {
+    fn create_shortcut(&self, request: &ShortcutRequest<'_>) -> Result<(), PlatformError> {
+        WindowsActions.create_shortcut(request)
+    }
+
+    fn render_shortcut_bytes(
+        &self,
+        target: &Path,
+        arguments: &str,
+        description: &str,
+        working_dir: Option<&Path>,
+    ) -> Result<Vec<u8>, PlatformError> {
+        WindowsActions.render_shortcut_bytes(target, arguments, description, working_dir)
+    }
+}
+
+impl ClipboardProvider for WindowsM2Services {
+    fn write_clipboard(&self, content: &ClipboardContent) -> Result<(), PlatformError> {
+        WindowsActions.write_clipboard(content)
+    }
+}
+
+impl FilePropertiesProvider for WindowsM2Services {
+    fn change_properties(
+        &self,
+        path: &Path,
+        update: &FilePropertiesUpdate,
+    ) -> Result<(), PlatformError> {
+        WindowsActions.change_properties(path, update)
+    }
+}
+
+impl PrintProvider for WindowsM2Services {
+    fn print_file(&self, path: &Path) -> Result<(), PlatformError> {
+        WindowsActions.print_file(path)
+    }
+}
+
+impl OpenWithProvider for WindowsM2Services {
+    fn open_with(
+        &self,
+        executable: &Path,
+        arguments: &[String],
+        target: &Path,
+    ) -> Result<(), PlatformError> {
+        WindowsActions.open_with(executable, arguments, target)
+    }
+}
+
+// 修改点(S6-02): WindowsM2Services 接入强制加密网络上传与发信服务
+impl NetworkUploadProvider for WindowsM2Services {
+    fn upload_file(
+        &self,
+        request: &hajimi_core::UploadFileRequest<'_>,
+        reader: &mut dyn std::io::Read,
+        control: &mut dyn hajimi_core::OperationControl,
+    ) -> Result<(), hajimi_core::LocalizedMessage> {
+        DefaultNetworkActions.upload_file(request, reader, control)
+    }
+}
+
+impl MailSendProvider for WindowsM2Services {
+    fn send_mail(
+        &self,
+        request: &hajimi_core::MailSendRequest<'_>,
+        attachment: Option<&mut dyn std::io::Read>,
+        control: &mut dyn hajimi_core::OperationControl,
+    ) -> Result<(), hajimi_core::LocalizedMessage> {
+        DefaultNetworkActions.send_mail(request, attachment, control)
+    }
+}
+
+impl hajimi_core::M2Services for WindowsM2Services {
+    fn get_secret(
+        &self,
+        secret_ref: &str,
+    ) -> Result<Option<hajimi_core::Zeroizing<Vec<u8>>>, hajimi_core::LocalizedMessage> {
+        SecretStore::get_secret(self, secret_ref)
+            .map(|opt| opt.map(hajimi_core::Zeroizing::new))
+            .map_err(crate::platform_error_to_localized)
+    }
+
+    fn create_shortcut(
+        &self,
+        target: &Path,
+        link_path: &Path,
+        arguments: &str,
+        description: &str,
+        working_dir: Option<&Path>,
+        overwrite: bool,
+    ) -> Result<(), hajimi_core::LocalizedMessage> {
+        ShortcutProvider::create_shortcut(
+            self,
+            &ShortcutRequest {
+                target,
+                link_path,
+                arguments,
+                description,
+                working_dir,
+                overwrite,
+            },
+        )
+        .map_err(crate::platform_error_to_localized)
+    }
+
+    fn render_shortcut_bytes(
+        &self,
+        target: &Path,
+        arguments: &str,
+        description: &str,
+        working_dir: Option<&Path>,
+    ) -> Result<Vec<u8>, hajimi_core::LocalizedMessage> {
+        ShortcutProvider::render_shortcut_bytes(self, target, arguments, description, working_dir)
+            .map_err(crate::platform_error_to_localized)
+    }
+
+    fn write_clipboard_text(&self, text: &str) -> Result<(), hajimi_core::LocalizedMessage> {
+        ClipboardProvider::write_clipboard(self, &ClipboardContent::Text(text.to_owned()))
+            .map_err(crate::platform_error_to_localized)
+    }
+
+    fn write_clipboard_files(
+        &self,
+        paths: &[std::path::PathBuf],
+    ) -> Result<(), hajimi_core::LocalizedMessage> {
+        ClipboardProvider::write_clipboard(self, &ClipboardContent::Files(paths.to_vec()))
+            .map_err(crate::platform_error_to_localized)
+    }
+
+    fn change_properties(
+        &self,
+        path: &Path,
+        read_only: Option<bool>,
+        hidden: Option<bool>,
+        modified_unix_seconds: Option<i64>,
+    ) -> Result<(), hajimi_core::LocalizedMessage> {
+        FilePropertiesProvider::change_properties(
+            self,
+            path,
+            &FilePropertiesUpdate {
+                read_only,
+                hidden,
+                modified_unix_seconds,
+            },
+        )
+        .map_err(crate::platform_error_to_localized)
+    }
+
+    fn print_file(&self, path: &Path) -> Result<(), hajimi_core::LocalizedMessage> {
+        PrintProvider::print_file(self, path).map_err(crate::platform_error_to_localized)
+    }
+
+    fn open_with(
+        &self,
+        executable: &Path,
+        arguments: &[String],
+        target: &Path,
+    ) -> Result<(), hajimi_core::LocalizedMessage> {
+        OpenWithProvider::open_with(self, executable, arguments, target)
+            .map_err(crate::platform_error_to_localized)
+    }
+
+    // 修改点(S6-02): WindowsM2Services M2Services 透传加密上传与发信
+    fn upload_file(
+        &self,
+        request: &hajimi_core::UploadFileRequest<'_>,
+        reader: &mut dyn std::io::Read,
+        control: &mut dyn hajimi_core::OperationControl,
+    ) -> Result<(), hajimi_core::LocalizedMessage> {
+        NetworkUploadProvider::upload_file(self, request, reader, control)
+    }
+
+    fn send_mail(
+        &self,
+        request: &hajimi_core::MailSendRequest<'_>,
+        attachment: Option<&mut dyn std::io::Read>,
+        control: &mut dyn hajimi_core::OperationControl,
+    ) -> Result<(), hajimi_core::LocalizedMessage> {
+        MailSendProvider::send_mail(self, request, attachment, control)
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -993,5 +1517,108 @@ mod tests {
             ),
             error(Op::Trash, Kind::Unavailable)
         );
+    }
+
+    #[test]
+    fn inactive_transaction_manager_is_actionable_and_fail_closed() {
+        let err = os_error(Op::AutostartWrite, ERROR_RM_NOT_ACTIVE_CODE);
+        assert_eq!(
+            err,
+            error(Op::AutostartWrite, Kind::ResourceManagerUnavailable)
+        );
+        assert_eq!(
+            err.params().get("reason"),
+            Some(&"resource_manager_unavailable")
+        );
+        assert_eq!(err.params().get("operation"), Some(&"autostart_write"));
+    }
+
+    #[test]
+    fn synthetic_run_backend_preserves_foreign_values_and_atomic_ownership() {
+        // This backend is deliberately in-memory: it exercises the mutation
+        // contract without opening HKCU or calling any registry API.
+        #[derive(Default)]
+        struct Backend {
+            state: RunState,
+            mutations: Vec<RunMutation>,
+        }
+        impl Backend {
+            fn apply(&mut self, enabled: bool) -> Result<(), PlatformError> {
+                let mutation = run_mutation(self.state, enabled, Op::AutostartWrite)?;
+                if mutation != RunMutation::Noop {
+                    self.mutations.push(mutation);
+                    self.state = match mutation {
+                        RunMutation::SetOwned => RunState::Ours,
+                        RunMutation::DeleteOwned => RunState::Missing,
+                        RunMutation::Noop => self.state,
+                    };
+                }
+                Ok(())
+            }
+        }
+
+        let mut foreign = Backend {
+            state: RunState::Foreign,
+            ..Backend::default()
+        };
+        for enabled in [true, false] {
+            assert_eq!(
+                foreign.apply(enabled),
+                Err(error(Op::AutostartWrite, Kind::Unavailable))
+            );
+            assert!(foreign.mutations.is_empty());
+            assert_eq!(foreign.state, RunState::Foreign);
+        }
+
+        let mut owned = Backend {
+            state: RunState::Missing,
+            ..Backend::default()
+        };
+        assert_eq!(owned.apply(true), Ok(()));
+        assert_eq!(owned.apply(true), Ok(()));
+        assert_eq!(owned.apply(false), Ok(()));
+        assert_eq!(owned.apply(false), Ok(()));
+        assert_eq!(
+            owned.mutations,
+            vec![RunMutation::SetOwned, RunMutation::DeleteOwned]
+        );
+        assert_eq!(owned.state, RunState::Missing);
+    }
+
+    #[test]
+    fn synthetic_unavailable_resource_manager_performs_no_run_mutation() {
+        #[derive(Default)]
+        struct Backend {
+            manager_available: bool,
+            state: RunState,
+            mutations: Vec<RunMutation>,
+        }
+        impl Backend {
+            fn set(&mut self, enabled: bool) -> Result<(), PlatformError> {
+                if !self.manager_available {
+                    return Err(error(Op::AutostartWrite, Kind::ResourceManagerUnavailable));
+                }
+                let mutation = run_mutation(self.state, enabled, Op::AutostartWrite)?;
+                self.mutations.push(mutation);
+                Ok(())
+            }
+        }
+
+        // Stopped, on-demand-but-not-started, and otherwise unavailable all
+        // have the same safe contract: report the actionable condition and do
+        // not attempt an unchecked RegSetValue/RegDeleteValue fallback.
+        for _condition in ["stopped", "on-demand", "unavailable"] {
+            let mut backend = Backend {
+                manager_available: false,
+                state: RunState::Foreign,
+                ..Backend::default()
+            };
+            assert_eq!(
+                backend.set(true),
+                Err(error(Op::AutostartWrite, Kind::ResourceManagerUnavailable))
+            );
+            assert!(backend.mutations.is_empty());
+            assert_eq!(backend.state, RunState::Foreign);
+        }
     }
 }

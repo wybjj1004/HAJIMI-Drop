@@ -1084,3 +1084,54 @@ fn startup_reopen_cleans_orphaned_watch_intents_left_after_crash() {
         0
     );
 }
+
+#[test]
+fn startup_reopen_cleans_orphaned_watch_extra_intents_for_split_parts() {
+    use hajimi_core::ledger::ContentFingerprint;
+    use std::path::Path;
+    let f = Fixture::new();
+    let mut ledger = Ledger::open(f.db()).unwrap();
+    let run = ledger.start_run("split-crash-sim", 100).unwrap();
+    let mut started = draft(run, "C:/Inbox/a.bin", "r-split", 200);
+    started.status = ActionStatus::Started;
+    started.committed = false;
+    started.target = Some("C:/Inbox/a.bin.hajimi.parts.json".into());
+    started.verification = None;
+    let intent_id = ledger.record_action(&started, None).unwrap();
+
+    // Inject an orphaned watch_extra_intents row simulating a mid-Split crash.
+    let raw = Connection::open(f.db()).unwrap();
+    let part_key = serde_json::to_string(&hajimi_core::watcher::normalize_components(Path::new(
+        "C:/Inbox/a.part0001",
+    )))
+    .unwrap();
+    raw.execute(
+        "INSERT INTO watch_extra_intents(record_id, path) VALUES(?1, ?2)",
+        rusqlite::params![intent_id, part_key],
+    )
+    .unwrap();
+    drop(raw);
+
+    let fp = ContentFingerprint {
+        size: 4096,
+        mtime_nanos: 123,
+        sha256: None,
+    };
+    assert!(ledger
+        .is_watch_suppressed(Path::new("C:/Inbox/a.part0001"), &fp)
+        .unwrap());
+    drop(ledger);
+
+    // Reopening the ledger cleans stale watch_extra_intents.
+    let reopened = Ledger::open(f.db()).unwrap();
+    assert!(!reopened
+        .is_watch_suppressed(Path::new("C:/Inbox/a.part0001"), &fp)
+        .unwrap());
+    let raw = Connection::open(f.db()).unwrap();
+    assert_eq!(
+        raw.query_row("SELECT count(*) FROM watch_extra_intents", [], |r| r
+            .get::<_, i64>(0))
+            .unwrap(),
+        0
+    );
+}

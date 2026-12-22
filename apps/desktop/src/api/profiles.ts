@@ -36,14 +36,43 @@ export function stringify(value: unknown) {
   });
 }
 
+function parseBoundedInteger(raw: string, signed: boolean): number | bigint {
+  const trimmed = raw.trim();
+  if (!/^-?\d+$/.test(trimmed)) throw "rules.integer";
+  const n = BigInt(trimmed);
+  if (signed ? BigInt.asIntN(64, n) !== n : BigInt.asUintN(64, n) !== n) throw "rules.integer";
+  return Number.isSafeInteger(Number(n)) ? Number(n) : n;
+}
+
 function normalizeRuleIntegers(rule: Rule) {
   for (const c of rule.conditions) {
     const key = c.type === "size" ? "bytes" : c.type === "date" ? "unix_seconds" : null;
     if (key && typeof c[key] === "string") {
-      if (!/^-?\d+$/.test(c[key])) throw "rules.integer";
-      const n = BigInt(c[key]);
-      if (key === "bytes" ? BigInt.asUintN(64, n) !== n : BigInt.asIntN(64, n) !== n) throw "rules.integer";
-      c[key] = Number.isSafeInteger(Number(n)) ? Number(n) : n;
+      c[key] = parseBoundedInteger(c[key], key !== "bytes");
+    }
+  }
+  for (const a of rule.actions) {
+    if (a.type === "split" && typeof a.chunk_bytes === "string") {
+      a.chunk_bytes = parseBoundedInteger(a.chunk_bytes, false);
+    } else if (a.type === "change_properties") {
+      if (typeof a.modified_unix_seconds === "string") {
+        const trimmed = a.modified_unix_seconds.trim();
+        a.modified_unix_seconds = trimmed.length === 0 ? null : parseBoundedInteger(trimmed, true);
+      }
+    } else if (a.type === "upload" || a.type === "send_mail") {
+      // 修改点(S6-04): 规范化网络动作端口为 1..=65535 整数，并在非 SFTP 协议下清理 host_key_sha256
+      if (typeof a.port === "string") {
+        const parsed = parseBoundedInteger(a.port, false);
+        if (typeof parsed !== "number" || parsed < 1 || parsed > 65535) throw "rules.integer";
+        a.port = parsed;
+      }
+      if (a.type === "upload") {
+        if (a.protocol !== "sftp") {
+          a.host_key_sha256 = null;
+        } else if (typeof a.host_key_sha256 === "string" && a.host_key_sha256.trim().length === 0) {
+          a.host_key_sha256 = null;
+        }
+      }
     }
   }
 }
@@ -79,17 +108,106 @@ export function move<T>(items: T[], from: number, to: number) {
   }
 }
 
-export const actions = ["rename", "move", "copy", "compress", "extract", "delete", "ignore"];
+export const actions = [
+  "rename",
+  "move",
+  "copy",
+  "compress",
+  "extract",
+  "delete",
+  "ignore",
+  "encrypt",
+  "decrypt",
+  "split",
+  "join",
+  "create_shortcut",
+  "copy_to_clipboard",
+  "change_properties",
+  "print",
+  "open_with",
+  "create_list",
+  "create_playlist",
+  "create_gallery",
+  // 修改点(S6-04): 补齐 21/21 动作：强制加密远程上传与加密邮件发送
+  "upload",
+  "send_mail",
+];
 export function action(type: string): Item {
-  const item: Item = { type, on_error: "stop" };
-  if (type === "ignore") return item;
-  if (type === "delete") return { ...item, permanent: false };
-  item.conflict_policy = "rename_new";
-  if (type === "rename") return { ...item, template: "{counter}-{filename}" };
-  item.destination = "";
-  if (type === "copy") item.continue_with = "original";
-  if (type === "compress") item.format = "zip";
-  return item;
+  const base: Item = { type, on_error: "stop" };
+  switch (type) {
+    case "ignore":
+    case "print":
+      return base;
+    case "delete":
+      return { ...base, permanent: false };
+    case "rename":
+      return { ...base, template: "{counter}-{filename}", conflict_policy: "rename_new" };
+    case "copy":
+      return { ...base, destination: "", conflict_policy: "rename_new", continue_with: "original" };
+    case "compress":
+      return { ...base, destination: "", format: "zip", conflict_policy: "rename_new" };
+    case "move":
+    case "extract":
+      return { ...base, destination: "", conflict_policy: "rename_new" };
+    case "encrypt":
+    case "decrypt":
+      return { ...base, destination: "", secret_ref: "", delete_source: false, conflict_policy: "rename_new" };
+    case "split":
+      // Planner rejects rename_new on split part collisions; default safely to skip.
+      return {
+        ...base,
+        destination_dir: "",
+        chunk_bytes: 10_485_760,
+        delete_source: false,
+        conflict_policy: "skip",
+      };
+    case "join":
+      return { ...base, destination: "", delete_parts: false, conflict_policy: "rename_new" };
+    case "create_shortcut":
+      return { ...base, destination: "", arguments: "", description: "", conflict_policy: "rename_new" };
+    case "copy_to_clipboard":
+      return { ...base, mode: "paths" };
+    case "change_properties":
+      return { ...base, read_only: null, hidden: null, modified_unix_seconds: null };
+    case "open_with":
+      return { ...base, executable: "", arguments: [] };
+    case "create_list":
+      return { ...base, destination: "", format: "txt", conflict_policy: "rename_new" };
+    case "create_playlist":
+      return { ...base, destination: "", format: "m3u8", conflict_policy: "rename_new" };
+    case "create_gallery":
+      return { ...base, destination: "", title: "", conflict_policy: "rename_new" };
+    case "upload":
+      // 修改点(S6-04): 默认强制加密上传为 SFTP，禁止明文 FTP
+      return {
+        ...base,
+        protocol: "sftp",
+        host: "",
+        port: 22,
+        username: "",
+        remote_path: "/uploads/{filename}",
+        secret_ref: "",
+        host_key_sha256: "",
+        overwrite: false,
+      };
+    case "send_mail":
+      // 修改点(S6-04): 默认强制加密发信为 SMTPS，禁止明文 SMTP
+      return {
+        ...base,
+        security: "smtps",
+        host: "",
+        port: 465,
+        username: "",
+        from: "",
+        to: [],
+        subject: "[HAJIMI-Drop] {filename}",
+        body: "{filename}",
+        attach_source: true,
+        secret_ref: "",
+      };
+    default:
+      return { ...base, destination: "", conflict_policy: "rename_new" };
+  }
 }
 
 export const conditions = [
@@ -103,6 +221,7 @@ export const conditions = [
   "hash_sha256",
   "text_contains",
   "exif",
+  "audio_tag",
 ];
 export function condition(type: string): Item {
   switch (type) {
@@ -116,6 +235,8 @@ export function condition(type: string): Item {
       return { type, value: "" };
     case "exif":
       return { type, tag: "Make", value: "" };
+    case "audio_tag":
+      return { type, tag: "artist", value: "", case_sensitive: false };
     case "text_contains":
       return { type, value: "", case_sensitive: false };
     case "extension":

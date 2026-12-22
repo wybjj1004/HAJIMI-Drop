@@ -21,6 +21,8 @@ pnpm-debug.log*
 data/
 portable.flag
 .planning/
+# 修改点(S5-R6): 忽略本地无头浏览器调试临时配置目录，防止误纳入版本控制
+apps/desktop/r4-test-profile/
 
 # OS & Editors
 .DS_Store

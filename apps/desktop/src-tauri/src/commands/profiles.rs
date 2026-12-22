@@ -1,7 +1,7 @@
 //! Only numeric slots in the local index are trusted. User IDs are never file names.
 use super::*;
+use crate::atomic_io::{write_atomic_create_new, write_atomic_replace};
 use hajimi_core::CoreError;
-use std::io::Write;
 
 #[derive(Clone, PartialEq, serde::Serialize, serde::Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -160,43 +160,15 @@ fn write_error(_: io::Error) -> CoreError {
     LocalizedMessage::new("rules.write_failed").into()
 }
 
-#[allow(unsafe_code)]
-fn move_new(tmp: &Path, path: &Path) -> io::Result<()> {
-    use std::os::windows::ffi::OsStrExt;
-    use windows_sys::Win32::Storage::FileSystem::{MoveFileExW, MOVEFILE_WRITE_THROUGH};
-
-    let tmp: Vec<_> = tmp.as_os_str().encode_wide().chain([0]).collect();
-    let path: Vec<_> = path.as_os_str().encode_wide().chain([0]).collect();
-    // No REPLACE_EXISTING or COPY_ALLOWED: the same-directory rename must win
-    // the destination name itself. Both NUL-terminated paths live through the call.
-    if unsafe { MoveFileExW(tmp.as_ptr(), path.as_ptr(), MOVEFILE_WRITE_THROUGH) } == 0 {
-        return Err(io::Error::last_os_error());
-    }
-    Ok(())
-}
-
-// Only clean up a temporary name we created and haven't already moved.
 fn publish(path: &Path, text: &str, replace: bool) -> io::Result<()> {
-    let tmp = path.with_extension(format!("{}.{}.tmp", std::process::id(), now_ms()));
-    let mut file = fs::File::create_new(&tmp)?;
-    let written = file
-        .write_all(text.as_bytes())
-        .and_then(|_| file.sync_all());
-    drop(file);
-    let result = written.and_then(|_| {
-        if replace {
-            if !local_file(path)? {
-                return Err(invalid());
-            }
-            fs::rename(&tmp, path)
-        } else {
-            move_new(&tmp, path)
+    if replace {
+        if !local_file(path)? {
+            return Err(invalid());
         }
-    });
-    if result.is_err() {
-        let _ = fs::remove_file(tmp);
+        write_atomic_replace(path, text.as_bytes())
+    } else {
+        write_atomic_create_new(path, text.as_bytes())
     }
-    result
 }
 
 #[derive(Debug, PartialEq, Eq)]
@@ -282,48 +254,12 @@ impl Drop for RestoreTransaction {
     }
 }
 
-#[allow(unsafe_code)]
 fn publish_atomic_bytes(path: &Path, bytes: &[u8]) -> io::Result<()> {
-    use std::os::windows::ffi::OsStrExt;
-    use windows_sys::Win32::Storage::FileSystem::{
-        MoveFileExW, MOVEFILE_REPLACE_EXISTING, MOVEFILE_WRITE_THROUGH,
-    };
-
-    if entry(path)?.is_some_and(|meta| !meta.is_file()) {
-        return Err(invalid());
-    }
-    let tmp = path.with_extension(format!(
-        "{}.{}.restore.tmp",
-        std::process::id(),
-        NEXT_PREVIEW.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
-    ));
-    let mut file = fs::File::create_new(&tmp)?;
-    let written = file.write_all(bytes).and_then(|_| file.sync_all());
-    drop(file);
-    if let Err(err) = written {
-        let _ = fs::remove_file(&tmp);
-        return Err(err);
-    }
-    let tmp_wide: Vec<_> = tmp.as_os_str().encode_wide().chain([0]).collect();
-    let path_wide: Vec<_> = path.as_os_str().encode_wide().chain([0]).collect();
-    // SAFETY: both NUL-terminated UTF-16 paths remain alive through MoveFileExW.
-    if unsafe {
-        MoveFileExW(
-            tmp_wide.as_ptr(),
-            path_wide.as_ptr(),
-            MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH,
-        )
-    } == 0
-    {
-        let err = io::Error::last_os_error();
-        let _ = fs::remove_file(&tmp);
-        return Err(err);
-    }
-    Ok(())
+    write_atomic_replace(path, bytes)
 }
 
 fn publish_atomic_overwrite(path: &Path, text: &str) -> io::Result<()> {
-    publish_atomic_bytes(path, text.as_bytes())
+    write_atomic_replace(path, text.as_bytes())
 }
 
 impl Host {
@@ -894,7 +830,7 @@ mod tests {
         let staged = dir.0.join("stage.tmp");
         let target = dir.0.join("profiles.json");
         fs::write(&staged, "ready")?;
-        move_new(&staged, &target)?;
+        crate::atomic_io::publish_temp(&staged, &target, false)?;
         assert!(!staged.try_exists()?);
         assert_eq!(fs::read_to_string(target)?, "ready");
         Ok(())

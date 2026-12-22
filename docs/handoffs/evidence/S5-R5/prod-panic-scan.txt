@@ -1,0 +1,8 @@
+scope=crates/**/src/**/*.rs plus apps/desktop/src-tauri/src/**/*.rs; external tests/ directories excluded
+panic_scan=rg -n 'panic!\s*\(' crates apps/desktop/src-tauri/src --glob '*.rs' --glob '!**/tests/**'
+panic_text_matches=16
+classification=13 are test-only code inside #[cfg(test)] modules/files; 3 are existing builtin-locale invariant guards in apps/desktop/src-tauri/src/i18n.rs:77,81,83
+locale_guards=only parse/validate compile-time embedded locale resources; not caller/file/network data; unchanged from 7637507
+direct_method_scan=rg -n '\.(unwrap|expect)\s*\(' crates apps/desktop/src-tauri/src --glob '*.rs' --glob '!**/tests/**'
+direct_prod_unwrap_expect_matches=0
+interpretation=the exact planned .unwrap()/.expect() hygiene check is clear; do not describe all panic! text in source files as zero

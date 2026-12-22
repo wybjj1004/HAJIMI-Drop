@@ -188,7 +188,7 @@ test("4-field quick action updates action[0] while preserving action[1..] and op
   setQuickActionType(rule, "compress");
   assert.equal(rule.actions.length, 2);
   assert.equal(rule.actions[0].type, "compress");
-  assert.equal(rule.actions[0].destination, "D:\\Logs\\{filename}");
+  assert.equal(rule.actions[0].destination, "", "a non-archive filename cannot become a compression target");
   assert.equal(rule.actions[0].conflict_policy, "skip");
   assert.equal(rule.actions[0].on_error, "skip");
   assert.equal(rule.actions[0].format, "zip");
@@ -235,15 +235,57 @@ test("placeholder insertion and native folder pick helpers preserve cursor and p
   assert.equal(applyPickedFolder("", "D:\\Out", "extract"), "D:\\Out");
   assert.equal(applyPickedFolder("", "D:\\Zips", "compress", "seven_zip"), "D:\\Zips\\{name}.7z");
   assert.equal(applyPickedFolder("", "E:\\", "move"), "E:\\{filename}");
-
-  // All 4 placeholder categories exist with valid tokens
-  assert.deepEqual(PLACEHOLDER_GROUPS.map((g) => g.id), ["file", "date", "exif", "meta"]);
+  assert.equal(applyPickedFolder("", "D:\\Parts", "split"), "D:\\Parts");
+  assert.equal(applyPickedFolder("", "D:\\Vault", "encrypt"), "D:\\Vault\\{filename}.hajimi.enc");
+  assert.equal(applyPickedFolder("", "D:\\Links", "create_shortcut"), "D:\\Links\\{name}.lnk");
+  assert.equal(applyPickedFolder("", "D:\\Lists", "create_list", "csv"), "D:\\Lists\\list.csv");
+  assert.equal(applyPickedFolder("", "D:\\Audio", "create_playlist", "pls"), "D:\\Audio\\playlist.pls");
+  assert.equal(applyPickedFolder("", "D:\\Gallery", "create_gallery"), "D:\\Gallery\\gallery.html");
+  // All 5 placeholder categories exist with valid real EXIF & ID3 tokens
+  assert.deepEqual(PLACEHOLDER_GROUPS.map((g) => g.id), ["file", "date", "exif", "id3", "meta"]);
+  const allTokens = PLACEHOLDER_GROUPS.flatMap((g) => g.items.map((item) => item.token));
+  for (const required of [
+    "{exif:make}",
+    "{exif:model}",
+    "{exif:date}",
+    "{id3:title}",
+    "{id3:artist}",
+    "{id3:album}",
+    "{id3:year}",
+    "{id3:genre}",
+    "{id3:track}",
+  ]) {
+    assert.ok(allTokens.includes(required), `missing placeholder token ${required}`);
+  }
   for (const group of PLACEHOLDER_GROUPS) {
     assert.ok(group.items.length > 0);
     for (const item of group.items) {
-      assert.match(item.token, /^\{[a-z]+(?::[YMDHms\-_. ]+)?\}$/);
+      assert.match(item.token, /^\{[a-z0-9]+(?::[a-zA-Z0-9\-_. ]+)?\}$/);
     }
   }
+
+  // Switching primary action to split must never inherit unsupported rename_new conflict policy.
+  const splitSwitchRule: Rule = {
+    id: "r-split",
+    name: "Split",
+    enabled: true,
+    target_kind: "file",
+    filter_mode: "all",
+    conditions: [],
+    actions: [{ type: "move", destination: "D:\\Out\\{filename}", conflict_policy: "rename_new", on_error: "stop" }],
+    continue_matching: false,
+  };
+  setQuickActionType(splitSwitchRule, "split");
+  assert.equal(splitSwitchRule.actions[0].type, "split");
+  assert.equal(splitSwitchRule.actions[0].conflict_policy, "skip");
+  assert.equal(splitSwitchRule.actions[0].destination, undefined, "incompatible destination must not leak across action types");
+  const destructive: Rule = {
+    ...splitSwitchRule,
+    actions: [{ type: "move", destination: "D:\\Out\\{filename}", delete_source: true }],
+  };
+  assert.equal(hasAdvancedConfig(destructive), true);
+  const cryptoRule: Rule = { ...destructive, actions: [{ type: "encrypt", destination: "D:\\Vault\\{filename}.hajimi.enc" }] };
+  assert.equal(hasAdvancedConfig(cryptoRule), true);
 });
 
 test("duplicateRule and copyRuleToProfile generate unique IDs and invoke backend cleanly", async (t) => {
@@ -354,4 +396,35 @@ test("keyboard and mouse shortcuts ignore editable inputs, hidden tabs, and open
   assert.equal(isCtrlToggleClick({ ctrlKey: true, altKey: false, metaKey: false, shiftKey: false }), true);
   assert.equal(isCtrlToggleClick({ ctrlKey: false, altKey: false, metaKey: false, shiftKey: false }), false);
   assert.equal(isCtrlToggleClick({ ctrlKey: true, altKey: false, metaKey: false, shiftKey: true }), false);
+});
+
+
+test("M2 quick switches reset dangerous policies and folder targets match the action", () => {
+  const expected = {
+    encrypt: "{filename}.hajimi.enc", decrypt: "{filename}", split: "", join: "{filename}",
+    create_shortcut: "{name}.lnk", copy_to_clipboard: null, change_properties: null,
+    print: null, open_with: null, create_list: "list.txt", create_playlist: "playlist.m3u8",
+    create_gallery: "gallery.html",
+  };
+  const rule: Rule = {
+    id: "r", name: "Rule", enabled: true, target_kind: "file", filter_mode: "all",
+    conditions: [], actions: [], continue_matching: false,
+  };
+  for (const [type, leaf] of Object.entries(expected)) {
+    for (const policy of ["overwrite", "trash_existing"]) {
+      rule.actions = [{ ...action("move"), destination: "C:\\Old\\{name}.zip", conflict_policy: policy }];
+      assert.equal(hasAdvancedConfig(rule), true);
+      setQuickActionType(rule, type);
+      const quick = readQuickAction(rule);
+      assert.equal(quick.targetValue, "", type);
+      assert.deepEqual(rule.actions[0], action(type));
+      if (["encrypt", "decrypt", "split", "copy_to_clipboard", "change_properties", "open_with"].includes(type)) {
+        assert.equal(hasAdvancedConfig(rule), true, type);
+      }
+      const picked = applyPickedFolder("C:\\Old\\{filename}", "D:\\Picked", type, quick.format);
+      assert.equal(picked, leaf === null ? "C:\\Old\\{filename}" : "D:\\Picked" + (leaf ? "\\" + leaf : ""), type);
+    }
+  }
+  rule.actions = [{ ...action("join"), delete_parts: true }];
+  assert.equal(hasAdvancedConfig(rule), true);
 });

@@ -148,6 +148,7 @@ fn continued_rules_rematch_current_name_and_original_content_observations() -> T
         sha256: Some("a".repeat(64)),
         text: Some("abc".into()),
         exif: [("Make".into(), "Camera".into())].into(),
+        ..Default::default()
     };
     let p = Planner::build_plan(&input(vec![first, stale, next], vec![s]))?;
     assert_eq!(p.chains[0].steps.len(), 2);
@@ -937,12 +938,15 @@ impl hajimi_core::fs_ops::FsPlatform for PlannerTestFs {
 struct PlannerTempDir(std::path::PathBuf);
 impl PlannerTempDir {
     fn new(tag: &str) -> std::io::Result<Self> {
+        // 修改点(S6-05): 加入原子递增序号避免并发测试同纳秒目录碰撞
+        static PLANNER_DIR_SEQ: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
         let nanos = std::time::SystemTime::now()
             .duration_since(std::time::UNIX_EPOCH)
             .unwrap_or_default()
             .as_nanos();
+        let seq = PLANNER_DIR_SEQ.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
         let path = std::env::temp_dir().join(format!(
-            "hajimi_s45_r2_planner_{tag}_{}_{nanos}",
+            "hajimi_s45_r2_planner_{tag}_{}_{nanos}_{seq}",
             std::process::id()
         ));
         std::fs::create_dir_all(&path)?;
@@ -1176,5 +1180,43 @@ fn discover_targets_fixed_point_resolves_double_collision_a_and_a_1() -> TestRes
         verified.chains[0].steps[0].to.as_deref(),
         Some(a2.to_string_lossy().replace('\\', "/").as_str())
     );
+    Ok(())
+}
+
+#[test]
+fn plan_output_serializes_tagged_variants_and_stays_in_sync_with_legacy_to() -> TestResult {
+    use hajimi_core::PlanOutput;
+
+    for output in [
+        PlanOutput::LocalFile("/out/a.txt".into()),
+        PlanOutput::LocalMulti(vec!["/out/a.part0001".into(), "/out/a.part0002".into()]),
+        PlanOutput::BatchAggregate("/out/list.csv".into()),
+        PlanOutput::SideEffectOnly,
+        PlanOutput::RemoteTarget("sftp://example.invalid/drop".into()),
+    ] {
+        let encoded = serde_json::to_value(&output)?;
+        assert!(encoded.get("kind").is_some());
+        assert_eq!(serde_json::from_value::<PlanOutput>(encoded)?, output);
+    }
+
+    let data = input(
+        vec![rule(vec![
+            ActionSpec::Move {
+                destination: "/out/{filename}".into(),
+                conflict_policy: ConflictPolicy::RenameNew,
+                on_error: OnError::Stop,
+            },
+            ActionSpec::Ignore {
+                on_error: OnError::Stop,
+            },
+        ])],
+        vec![source("/in/a.txt")],
+    );
+    let plan = Planner::build_plan(&data)?;
+    let steps = &plan.chains[0].steps;
+    assert_eq!(steps[0].to.as_deref(), Some("/out/a.txt"));
+    assert_eq!(steps[0].output, PlanOutput::LocalFile("/out/a.txt".into()));
+    assert_eq!(steps[1].to, None);
+    assert_eq!(steps[1].output, PlanOutput::SideEffectOnly);
     Ok(())
 }

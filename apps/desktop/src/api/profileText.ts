@@ -14,7 +14,31 @@ export const choices: Record<string, string[]> = {
   continue_with: ["original", "copy"],
   format: ["zip", "seven_zip", "tar_gz"],
   conflict_policy: ["rename_new", "skip", "overwrite", "trash_existing"],
+  mode: ["paths", "names", "files"],
+  audio_tag: ["title", "artist", "album", "year", "genre", "track"],
+  // 修改点(S6-04): 强制加密传输协议选项（无明文 FTP / 无明文 SMTP）
+  protocol: ["sftp", "ftps_explicit", "ftps_implicit"],
+  security: ["smtps", "starttls"],
 };
+
+export const listFormats = ["txt", "csv", "json", "markdown", "html"] as const;
+export const playlistFormats = ["m3u8", "pls"] as const;
+export const splitConflictPolicies = ["skip", "overwrite", "trash_existing"] as const;
+
+export function fieldChoices(item: Item, key: string): readonly string[] | undefined {
+  if (key === "format") {
+    if (item.type === "create_list") return listFormats;
+    if (item.type === "create_playlist") return playlistFormats;
+    return choices.format;
+  }
+  if (key === "conflict_policy" && item.type === "split") {
+    return splitConflictPolicies;
+  }
+  if (key === "tag" && item.type === "audio_tag") {
+    return choices.audio_tag;
+  }
+  return choices[key];
+}
 
 function resolveReasonKey(
   messageKey: string,
@@ -111,9 +135,9 @@ export function profileText(t: ReturnType<typeof translator>) {
 
   function fields(item: Item) {
     return Object.entries(item).filter(([key]) => key !== "type").map(([key, value]) => {
-      let display = String(value);
+      let display = value === null ? t("rules.enum.unchanged") : String(value);
       if (typeof value === "boolean") display = t(`rules.${value ? "enabled" : "disabled"}`);
-      else if (choices[key]) display = t(`rules.enum.${value}`);
+      else if (value !== null && fieldChoices(item, key)) display = t(`rules.enum.${value}`);
       else if (Array.isArray(value)) display = stringify(value);
       return `${t(`rules.action_fields.${key}`)} · ${display}`;
     }).join("\n");

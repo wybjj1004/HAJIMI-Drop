@@ -1,0 +1,254 @@
+[
+  {
+    "probe": "s404",
+    "state": "after_exit",
+    "count": 1,
+    "maxPrivateBytes": 0.0,
+    "maxWsBytes": 0.0,
+    "processCountRange": "0-0",
+    "allHostsPresent": false
+  },
+  {
+    "probe": "s404",
+    "state": "floating_destroyed",
+    "count": 5,
+    "maxPrivateBytes": 3997696.0,
+    "maxWsBytes": 17711104.0,
+    "processCountRange": "1-1",
+    "allHostsPresent": true
+  },
+  {
+    "probe": "s404",
+    "state": "floating_visible",
+    "count": 5,
+    "maxPrivateBytes": 4091904.0,
+    "maxWsBytes": 17563648.0,
+    "processCountRange": "1-1",
+    "allHostsPresent": true
+  },
+  {
+    "probe": "s404",
+    "state": "minimized",
+    "count": 1,
+    "maxPrivateBytes": 8294400.0,
+    "maxWsBytes": 32038912.0,
+    "processCountRange": "1-1",
+    "allHostsPresent": true
+  },
+  {
+    "probe": "s404",
+    "state": "settings_closed",
+    "count": 5,
+    "maxPrivateBytes": 7647232.0,
+    "maxWsBytes": 31158272.0,
+    "processCountRange": "1-1",
+    "allHostsPresent": true
+  },
+  {
+    "probe": "s404",
+    "state": "settings_open",
+    "count": 5,
+    "maxPrivateBytes": 195354624.0,
+    "maxWsBytes": 409088000.0,
+    "processCountRange": "7-7",
+    "allHostsPresent": true
+  },
+  {
+    "probe": "s404",
+    "state": "startup",
+    "count": 1,
+    "maxPrivateBytes": 4050944.0,
+    "maxWsBytes": 16912384.0,
+    "processCountRange": "1-1",
+    "allHostsPresent": true
+  },
+  {
+    "probe": "s404",
+    "state": "transition_0",
+    "count": 1,
+    "maxPrivateBytes": 4165632.0,
+    "maxWsBytes": 17567744.0,
+    "processCountRange": "1-1",
+    "allHostsPresent": true
+  },
+  {
+    "probe": "s404",
+    "state": "transition_1",
+    "count": 1,
+    "maxPrivateBytes": 4091904.0,
+    "maxWsBytes": 17629184.0,
+    "processCountRange": "1-1",
+    "allHostsPresent": true
+  },
+  {
+    "probe": "s404",
+    "state": "transition_10",
+    "count": 1,
+    "maxPrivateBytes": 8695808.0,
+    "maxWsBytes": 34926592.0,
+    "processCountRange": "2-2",
+    "allHostsPresent": true
+  },
+  {
+    "probe": "s404",
+    "state": "transition_11",
+    "count": 1,
+    "maxPrivateBytes": 185589760.0,
+    "maxWsBytes": 358666240.0,
+    "processCountRange": "6-6",
+    "allHostsPresent": true
+  },
+  {
+    "probe": "s404",
+    "state": "transition_12",
+    "count": 1,
+    "maxPrivateBytes": 0.0,
+    "maxWsBytes": 0.0,
+    "processCountRange": "0-0",
+    "allHostsPresent": false
+  },
+  {
+    "probe": "s404",
+    "state": "transition_2",
+    "count": 1,
+    "maxPrivateBytes": 4100096.0,
+    "maxWsBytes": 17723392.0,
+    "processCountRange": "1-1",
+    "allHostsPresent": true
+  },
+  {
+    "probe": "s404",
+    "state": "transition_3",
+    "count": 1,
+    "maxPrivateBytes": 4055040.0,
+    "maxWsBytes": 17735680.0,
+    "processCountRange": "1-1",
+    "allHostsPresent": true
+  },
+  {
+    "probe": "s404",
+    "state": "transition_4",
+    "count": 1,
+    "maxPrivateBytes": 4030464.0,
+    "maxWsBytes": 17731584.0,
+    "processCountRange": "1-1",
+    "allHostsPresent": true
+  },
+  {
+    "probe": "s404",
+    "state": "transition_5",
+    "count": 1,
+    "maxPrivateBytes": 4120576.0,
+    "maxWsBytes": 18411520.0,
+    "processCountRange": "1-1",
+    "allHostsPresent": true
+  },
+  {
+    "probe": "s404",
+    "state": "transition_6",
+    "count": 1,
+    "maxPrivateBytes": 4993024.0,
+    "maxWsBytes": 22384640.0,
+    "processCountRange": "1-1",
+    "allHostsPresent": true
+  },
+  {
+    "probe": "s404",
+    "state": "transition_7",
+    "count": 1,
+    "maxPrivateBytes": 191909888.0,
+    "maxWsBytes": 392785920.0,
+    "processCountRange": "7-7",
+    "allHostsPresent": true
+  },
+  {
+    "probe": "s404",
+    "state": "transition_8",
+    "count": 1,
+    "maxPrivateBytes": 229072896.0,
+    "maxWsBytes": 429531136.0,
+    "processCountRange": "7-7",
+    "allHostsPresent": true
+  },
+  {
+    "probe": "s404",
+    "state": "transition_9",
+    "count": 1,
+    "maxPrivateBytes": 162717696.0,
+    "maxWsBytes": 336531456.0,
+    "processCountRange": "6-6",
+    "allHostsPresent": true
+  },
+  {
+    "probe": "s404",
+    "state": "tray_hidden",
+    "count": 5,
+    "maxPrivateBytes": 4177920.0,
+    "maxWsBytes": 17567744.0,
+    "processCountRange": "1-1",
+    "allHostsPresent": true
+  },
+  {
+    "probe": "s403",
+    "state": "after_exit",
+    "count": 1,
+    "maxPrivateBytes": 0.0,
+    "maxWsBytes": 0.0,
+    "processCountRange": "0-0",
+    "allHostsPresent": false
+  },
+  {
+    "probe": "s403",
+    "state": "settings_1",
+    "count": 1,
+    "maxPrivateBytes": 165052416.0,
+    "maxWsBytes": 367513600.0,
+    "processCountRange": "7-7",
+    "allHostsPresent": true
+  },
+  {
+    "probe": "s403",
+    "state": "settings_2",
+    "count": 1,
+    "maxPrivateBytes": 171216896.0,
+    "maxWsBytes": 381296640.0,
+    "processCountRange": "7-7",
+    "allHostsPresent": true
+  },
+  {
+    "probe": "s403",
+    "state": "startup",
+    "count": 1,
+    "maxPrivateBytes": 4091904.0,
+    "maxWsBytes": 16953344.0,
+    "processCountRange": "1-1",
+    "allHostsPresent": true
+  },
+  {
+    "probe": "s403",
+    "state": "tray_after_close",
+    "count": 5,
+    "maxPrivateBytes": 8048640.0,
+    "maxWsBytes": 31608832.0,
+    "processCountRange": "1-1",
+    "allHostsPresent": true
+  },
+  {
+    "probe": "s403",
+    "state": "tray_after_minimize",
+    "count": 5,
+    "maxPrivateBytes": 8699904.0,
+    "maxWsBytes": 31989760.0,
+    "processCountRange": "1-1",
+    "allHostsPresent": true
+  },
+  {
+    "probe": "s403",
+    "state": "tray_initial",
+    "count": 5,
+    "maxPrivateBytes": 4161536.0,
+    "maxWsBytes": 17092608.0,
+    "processCountRange": "1-1",
+    "allHostsPresent": true
+  }
+]

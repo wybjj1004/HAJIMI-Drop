@@ -11,15 +11,19 @@ use std::{
     error::Error,
     fs,
     path::PathBuf,
+    sync::atomic::{AtomicU64, Ordering},
     time::{SystemTime, UNIX_EPOCH},
 };
+// 修改点(S6-05): 加入原子递增序号避免并发测试同纳秒目录碰撞
+static FIXTURE_SEQ: AtomicU64 = AtomicU64::new(0);
 struct Fixture(PathBuf);
 impl Fixture {
     fn new() -> Result<Self, Box<dyn Error>> {
         let p = std::env::temp_dir().join(format!(
-            "HAJIMI-Drop-S2-06-executor-{}-{}",
+            "HAJIMI-Drop-S2-06-executor-{}-{}-{}",
             std::process::id(),
-            SystemTime::now().duration_since(UNIX_EPOCH)?.as_nanos()
+            SystemTime::now().duration_since(UNIX_EPOCH)?.as_nanos(),
+            FIXTURE_SEQ.fetch_add(1, Ordering::Relaxed)
         ));
         fs::create_dir(&p)?;
         Ok(Self(p))
@@ -594,10 +598,15 @@ fn preview_ancestor_replaced_even_same_source_identity_is_stale() -> Result<(), 
 fn cross_volume_move_uses_verified_copy_explicitly_not_arbitrary_rename_fallback(
 ) -> Result<(), Box<dyn Error>> {
     let f = Fixture::new()?;
-    let other = PathBuf::from(format!(
-        "D:/Program_code/cloudflare_worker/HAJIMI-Drop/target/s2-06-second-volume-{}-{}",
+    // 修改点(S6-05): 移除本机绝对路径硬编码，用 std::path::absolute 消除 .. 片段以免触发路径风险门禁
+    let target_root =
+        std::path::absolute(PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../target"))?;
+    fs::create_dir_all(&target_root)?;
+    let other = target_root.join(format!(
+        "s2-06-second-volume-{}-{}-{}",
         std::process::id(),
-        SystemTime::now().duration_since(UNIX_EPOCH)?.as_nanos()
+        SystemTime::now().duration_since(UNIX_EPOCH)?.as_nanos(),
+        FIXTURE_SEQ.fetch_add(1, Ordering::Relaxed)
     ));
     fs::create_dir(&other)?;
     let other = Fixture(other);

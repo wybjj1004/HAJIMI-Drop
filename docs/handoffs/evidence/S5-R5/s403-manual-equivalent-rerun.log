@@ -1,0 +1,36 @@
+D:\Program_code\cloudflare_worker\HAJIMI-Drop\target\s403-088e6b95e4ed498898124f06b87a04d7
+startup n=1 Private=4091904 WS=16953344
+tray_initial n=1 Private=4161536 WS=17092608
+tray_initial n=1 Private=4161536 WS=17092608
+tray_initial n=1 Private=4161536 WS=17092608
+tray_initial n=1 Private=4161536 WS=17092608
+tray_initial n=1 Private=4161536 WS=17092608
+settings_1 n=7 Private=165052416 WS=367513600
+tray_after_close n=1 Private=8048640 WS=31608832
+tray_after_close n=1 Private=8048640 WS=31608832
+tray_after_close n=1 Private=8048640 WS=31608832
+tray_after_close n=1 Private=8048640 WS=31608832
+tray_after_close n=1 Private=8015872 WS=31596544
+settings_2 n=7 Private=171216896 WS=381296640
+tray_after_minimize n=1 Private=8699904 WS=31989760
+tray_after_minimize n=1 Private=8699904 WS=31989760
+tray_after_minimize n=1 Private=8699904 WS=31989760
+tray_after_minimize n=1 Private=8699904 WS=31989760
+tray_after_minimize n=1 Private=8699904 WS=31989760
+after_exit n=0 Private=0 WS=0
+ready
+open 5508366
+close 5508366
+destroyed
+settings_closed floating_visible=true
+reply RunPaths { outcomes: [Applied { run_id: 1 }] }
+reply RunPaths { outcomes: [NeedsReview] }
+notice 1 0 true
+reply Rejected { reason: ProfileMismatch }
+notice 1 0 true
+open 1968826
+minimize 1968826
+destroyed
+settings_closed floating_visible=true
+floating_destroyed gdi=13 user=12
+shutdown true true

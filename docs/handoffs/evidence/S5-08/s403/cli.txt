@@ -1,0 +1,9 @@
+second pid=10716 exit=0
+exit=0 {"index":0,"message":{"key":"status.success","params":{},"text":"成功"},"outcome":{"Applied":{"run_id":1}},"path":"D:\\Program_code\\cloudflare_worker\\HAJIMI-Drop\\target\\s403-82b777433ea948d29fd5176ed624cd05/中文 文件.txt"}
+
+exit=1 {"index":0,"message":{"key":"cli.needs_review","params":{},"text":"需要在桌面端审批"},"outcome":"NeedsReview","path":"D:\\Program_code\\cloudflare_worker\\HAJIMI-Drop\\target\\s403-82b777433ea948d29fd5176ed624cd05/sample.pdf.exe"}
+{"key":"cli.incomplete","params":{},"text":"部分或全部操作未完成。请逐项检查结果。"}
+
+exit=1 {"key":"ipc.profile_mismatch","params":{},"text":"所选配置或 Profile 与桌面端不匹配"}
+
+host pid=28644 exit=0

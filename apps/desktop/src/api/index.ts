@@ -4,21 +4,37 @@ import { listen } from "@tauri-apps/api/event";
 export {
   backupApi,
   integrationApi,
+  pickExecutableFile,
   pickFolder,
   pickImageFile,
+  secretRefApi,
   startupApi,
+  updaterApi,
   type BackupExportSummary,
   type BackupRestoreSummary,
   type IntegrationSettings,
+  type StagedInstallerSummary,
   type StartupSettings,
+  type UpdateCheckResult,
+  type UpdateManifest,
+  type UpdateMode,
+  type UpdaterInfo,
+  type VerifiedInstaller,
 } from "./dialogs.ts";
 
 export type LocalizedMessage = { key: string; params: Record<string, unknown> };
+export type PlanOutput =
+  | { kind: "local_file"; value: string }
+  | { kind: "local_multi"; value: string[] }
+  | { kind: "batch_aggregate"; value: string }
+  | { kind: "side_effect_only" }
+  | { kind: "remote_target"; value: string };
 export type DropPreviewStep = {
   rule_id: string;
   action: string;
   from: string;
   to: string | null;
+  output?: PlanOutput;
   status: string;
   conflict: boolean;
   conflict_policy: string | null;

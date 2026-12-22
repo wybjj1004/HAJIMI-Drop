@@ -1,15 +1,15 @@
-use crate::paths::{entry, DataPaths};
+use crate::{
+    atomic_io::write_atomic_replace,
+    paths::{entry, DataPaths},
+};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use std::{
     collections::BTreeMap,
     fs,
-    io::{self, Read, Write},
+    io::{self, Read},
     path::Path,
-    sync::{
-        atomic::{AtomicU64, Ordering},
-        LazyLock, Mutex,
-    },
+    sync::{LazyLock, Mutex},
 };
 use tauri::{Runtime, State, WebviewWindow};
 
@@ -17,7 +17,6 @@ const MAX_PACK: u64 = 1024 * 1024;
 const PREFERENCE: &str = "language.txt";
 const UNAVAILABLE: &str = "settings.unavailable";
 const SAVE_FAILED: &str = "settings.save_failed";
-static SAVE_SEQ: AtomicU64 = AtomicU64::new(1);
 
 #[derive(Clone, Deserialize, Serialize)]
 pub struct Meta {
@@ -223,25 +222,7 @@ fn preferred(paths: &DataPaths) -> Locale {
 }
 
 fn save(paths: &DataPaths, code: &str) -> io::Result<()> {
-    let path = paths.root.join(PREFERENCE);
-    if !entry(&paths.root)?.is_some_and(|m| m.is_dir())
-        || entry(&path)?.is_some_and(|m| !m.is_file())
-    {
-        return Err(io::ErrorKind::InvalidInput.into());
-    }
-    let tmp = paths.root.join(format!(
-        ".language-{}-{}.tmp",
-        std::process::id(),
-        SAVE_SEQ.fetch_add(1, Ordering::Relaxed)
-    ));
-    let mut file = fs::File::create_new(&tmp)?;
-    let result = file.write_all(code.as_bytes());
-    drop(file);
-    result
-        .and_then(|_| fs::rename(&tmp, path))
-        .inspect_err(|_| {
-            let _ = fs::remove_file(tmp);
-        })
+    write_atomic_replace(&paths.root.join(PREFERENCE), code.as_bytes())
 }
 
 #[cfg(windows)]

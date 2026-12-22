@@ -1,4 +1,11 @@
-import type { BackupRestoreSummary } from "../api/dialogs.ts";
+import type {
+  BackupRestoreSummary,
+  StagedInstallerSummary,
+  UpdateCheckResult,
+  UpdateMode,
+  UpdaterInfo,
+  VerifiedInstaller,
+} from "../api/dialogs.ts";
 import type { TranslateFn } from "./viewFormat.ts";
 
 export type FloatingStyle = "glass" | "fluent_dark" | "fluent_light" | "classic";
@@ -165,4 +172,126 @@ export async function browseImagePath(
     return { path: chosen, updated: true };
   }
   return { path: currentPath, updated: false };
+}
+
+export type UpdaterUiState = {
+  info: UpdaterInfo | null;
+  checkResult: UpdateCheckResult | null;
+  staged: StagedInstallerSummary | null;
+  checking: boolean;
+  downloading: boolean;
+  launching: boolean;
+  confirmLaunch: boolean;
+  errorKey: string | null;
+};
+
+export type UpdaterCardModel = {
+  versionLabel: string;
+  modeKey: "settings.updater_mode_portable" | "settings.updater_mode_installed";
+  canCheck: boolean;
+  canDownload: boolean;
+  canLaunch: boolean;
+  showPortableManual: boolean;
+  portableUrl: string | null;
+  portableSha256: string | null;
+  installerSha256: string | null;
+  signatureVerified: boolean;
+  statusKey: string;
+  statusParams: Record<string, unknown>;
+};
+
+export function createUpdaterUiState(info: UpdaterInfo | null = null): UpdaterUiState {
+  return {
+    info,
+    checkResult: null,
+    staged: info?.staged_installer ?? null,
+    checking: false,
+    downloading: false,
+    launching: false,
+    confirmLaunch: false,
+    errorKey: null,
+  };
+}
+
+export function applyStagedInstaller(
+  state: UpdaterUiState,
+  verified: VerifiedInstaller,
+): UpdaterUiState {
+  return {
+    ...state,
+    staged: {
+      version: verified.version,
+      sha256: verified.sha256,
+      size_bytes: verified.size_bytes,
+    },
+    confirmLaunch: false,
+    errorKey: null,
+  };
+}
+
+export function reconcileUpdaterInfo(state: UpdaterUiState, info: UpdaterInfo): UpdaterUiState {
+  return { ...state, info, staged: info.staged_installer };
+}
+
+export function reconcileUpdaterCheck(state: UpdaterUiState, result: UpdateCheckResult): UpdaterUiState {
+  return {
+    ...state,
+    checking: false,
+    checkResult: result,
+    staged: result.update_available && result.manifest?.installer_sha256 === state.staged?.sha256
+      ? state.staged
+      : null,
+    errorKey: null,
+  };
+}
+
+export function failUpdaterLaunch(state: UpdaterUiState): UpdaterUiState {
+  return { ...state, launching: false, staged: null, confirmLaunch: false };
+}
+
+export function buildUpdaterCardModel(state: UpdaterUiState): UpdaterCardModel {
+  const mode: UpdateMode = state.checkResult?.mode ?? state.info?.mode ?? "installed";
+  const version = state.checkResult?.current_version ?? state.info?.current_version ?? "";
+  const busy = state.checking || state.downloading || state.launching;
+  const manifest = state.checkResult?.manifest ?? null;
+  const available = Boolean(state.checkResult?.update_available && manifest);
+  const isPortable = mode === "portable";
+
+  let statusKey = "settings.updater_idle";
+  let statusParams: Record<string, unknown> = {};
+  if (state.checking) {
+    statusKey = "settings.updater_checking";
+  } else if (state.downloading) {
+    statusKey = "settings.updater_downloading";
+  } else if (state.launching) {
+    statusKey = "settings.updater_launching";
+  } else if (state.errorKey) {
+    statusKey = state.errorKey;
+  } else if (state.staged && !isPortable) {
+    statusKey = "settings.updater_staged_ready";
+    statusParams = { version: state.staged.version };
+  } else if (state.checkResult) {
+    if (available && manifest) {
+      statusKey = isPortable ? "settings.updater_available_portable" : "settings.updater_available_installed";
+      statusParams = { version: manifest.version, published: manifest.published_at };
+    } else {
+      statusKey = "settings.updater_up_to_date";
+      statusParams = { version };
+    }
+  }
+
+  return {
+    versionLabel: version ? `v${version}` : "",
+    modeKey: isPortable ? "settings.updater_mode_portable" : "settings.updater_mode_installed",
+    canCheck: !busy,
+    canDownload: !busy && !isPortable && available && !state.staged,
+    canLaunch: !busy && !isPortable && state.staged !== null,
+    showPortableManual: isPortable && available && manifest !== null,
+    portableUrl: isPortable && available && manifest ? manifest.portable_url : null,
+    portableSha256: isPortable && available && manifest ? manifest.portable_sha256 : null,
+    installerSha256: state.staged?.sha256 ?? (!isPortable && available && manifest ? manifest.installer_sha256 : null),
+    signatureVerified: Boolean(state.checkResult?.signature_verified),
+    statusKey,
+    statusParams,
+  };
 }

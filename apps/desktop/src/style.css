@@ -2984,3 +2984,118 @@ button.danger:hover:enabled {
     flex: 1 1 auto;
   }
 }
+
+/* S5-07: Secret-ref modal, PlanOutput multi-file details, and manual updater card */
+.secret-dialog {
+  width: min(440px, calc(100vw - 32px));
+  padding: 20px;
+  border-radius: 10px;
+  border: 1px solid var(--card-stroke);
+  background: var(--card);
+  color: var(--text);
+  box-shadow: 0 18px 40px rgb(0 0 0 / 28%);
+}
+
+.secret-dialog::backdrop {
+  background: rgb(0 0 0 / 45%);
+}
+
+.secret-dialog h3 {
+  margin: 0 0 6px;
+  font-size: 1rem;
+}
+
+.secret-dialog-ref {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin: 10px 0;
+  font-size: 0.84rem;
+}
+
+.secret-dialog-ref code {
+  padding: 2px 6px;
+  border-radius: 4px;
+  background: var(--sheet);
+  border: 1px solid var(--line);
+  font-family: "Cascadia Mono", Consolas, monospace;
+}
+
+.secret-dialog-status {
+  min-height: 1.25em;
+  margin: 8px 0;
+  font-size: 0.82rem;
+  color: var(--text2);
+}
+
+.preview-output-list {
+  margin-top: 6px;
+  font-size: 0.8rem;
+}
+
+.preview-output-list summary {
+  cursor: pointer;
+  color: var(--text2);
+}
+
+.preview-output-paths {
+  margin: 6px 0 0;
+  padding-left: 18px;
+  max-height: 140px;
+  overflow-y: auto;
+}
+
+.preview-output-paths li {
+  font-family: "Cascadia Mono", Consolas, monospace;
+  font-size: 0.75rem;
+  overflow-wrap: anywhere;
+  color: var(--text2);
+}
+
+.updater-status {
+  margin: 4px 0 0;
+  font-size: 0.86rem;
+  color: var(--text2);
+}
+
+.updater-details {
+  margin-top: 8px;
+  padding-top: 10px;
+  border-top: 1px solid var(--line);
+}
+
+.updater-detail-box {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.updater-kv {
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+}
+
+.updater-kv-label {
+  font-size: 0.78rem;
+  color: var(--text3);
+}
+
+.updater-code {
+  display: block;
+  padding: 5px 8px;
+  border-radius: 5px;
+  background: var(--sheet);
+  border: 1px solid var(--line);
+  font-family: "Cascadia Mono", Consolas, monospace;
+  font-size: 0.76rem;
+  overflow-wrap: anywhere;
+  user-select: all;
+}
+
+.updater-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  margin-top: 4px;
+}

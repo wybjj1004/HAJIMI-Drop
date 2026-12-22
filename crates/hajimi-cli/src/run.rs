@@ -1,16 +1,17 @@
 use super::{Catalog, Failure, Result};
 use hajimi_core::{
     discover_targets_fixed_point,
-    executor::Executor,
+    executor::{Executor, M2Services},
     fs_ops::{CleanupFailure, FsPlatform, NoCancellation, NodeKind},
     ledger::{ActionStatus, Ledger},
     planner::{ExecutionPlan, PlanInput, Planner, SourceSnapshot, StepStatus},
+    split_join::discover_join_parts,
     undo::Undo,
-    watcher::{normalize_components, scheduler::observe_source},
-    LocalizedMessage, Profile,
+    watcher::{normalize_components, scheduler::observe_source_with_platform},
+    ActionSpec, LocalizedMessage, Profile,
 };
 use hajimi_ipc::{windows_pipe::Pipe, Error, Outcome, Request, Response, WirePath};
-use hajimi_platform::windows_fs::WindowsFs;
+use hajimi_platform::{windows_fs::WindowsFs, WindowsM2Services};
 use serde_json::json;
 use std::{
     fs,
@@ -33,23 +34,52 @@ fn history(config: &Path) -> Result<PathBuf> {
     Ok(config.with_file_name("history.sqlite"))
 }
 
-fn protect_app_files(plan: &ExecutionPlan, config: &Path, db: &Path) -> Result<()> {
+fn protect_app_files(
+    plan: &ExecutionPlan,
+    platform: &WindowsFs,
+    config: &Path,
+    db: &Path,
+) -> Result<()> {
     let mut reserved = vec![normalize_components(config), normalize_components(db)];
     for suffix in ["-wal", "-shm", "-journal"] {
         let mut sidecar = db.as_os_str().to_owned();
         sidecar.push(suffix);
         reserved.push(normalize_components(Path::new(&sidecar)));
     }
-    for c in &plan.chains {
-        for path in std::iter::once(c.source.path.as_str())
-            .chain(c.steps.iter().filter_map(|s| s.to.as_deref()))
+    let check_path = |path: &Path| -> Result<()> {
+        let parts = normalize_components(path);
+        if reserved
+            .iter()
+            .any(|p| p.starts_with(&parts) || parts.starts_with(p))
         {
-            let parts = normalize_components(Path::new(path));
-            if reserved
-                .iter()
-                .any(|p| p.starts_with(&parts) || parts.starts_with(p))
+            return Err(Failure::failed("cli.reserved_path"));
+        }
+        Ok(())
+    };
+    for path in plan.consumed_paths() {
+        check_path(Path::new(path))?;
+    }
+    let has_verified_join_inputs = !plan.extra_consumed_paths().is_empty();
+    for c in &plan.chains {
+        for step in &c.steps {
+            for target in step.target_paths() {
+                check_path(Path::new(target))?;
+            }
+            // Blocked previews (e.g. Join { delete_parts: true }) bypass build_verified;
+            // still inspect discovered Join parts & manifest so reserved app files are blocked.
+            if !has_verified_join_inputs
+                && matches!(step.action, ActionSpec::Join { .. })
+                && matches!(step.status, StepStatus::Planned)
             {
-                return Err(Failure::failed("cli.reserved_path"));
+                if let Ok(discovered) = discover_join_parts(platform, Path::new(&step.from)) {
+                    for part_path in discovered
+                        .part_paths
+                        .iter()
+                        .chain(discovered.manifest_path.iter())
+                    {
+                        check_path(part_path)?;
+                    }
+                }
             }
         }
     }
@@ -106,6 +136,12 @@ pub fn organize(
 ) -> Result<()> {
     if apply {
         if let Some(outcomes) = delegate(config, &profile, paths)? {
+            if outcomes.len() != paths.len() {
+                return Err(Failure(
+                    3,
+                    LocalizedMessage::new(Error::OutcomeUnknown.key()),
+                ));
+            }
             let mut complete = true;
             for (index, (path, outcome)) in paths.iter().zip(&outcomes).enumerate() {
                 let key = match outcome {
@@ -154,8 +190,16 @@ pub fn organize(
         let metadata = fs::symlink_metadata(path).map_err(|_| unavailable())?;
         const FILE_ATTRIBUTE_HIDDEN: u32 = 0x2;
         let hidden = metadata.file_attributes() & FILE_ATTRIBUTE_HIDDEN != 0;
-        let mut source = observe_source(snapshot, &metadata, &profile, time, Some(hidden))
-            .map_err(|m| Failure(1, m))?;
+        let mut source = observe_source_with_platform(
+            snapshot,
+            &metadata,
+            &profile,
+            time,
+            Some(hidden),
+            &platform,
+            None,
+        )
+        .map_err(|m| Failure(1, m))?;
         source.counter = Some(index as u64 + 1);
         sources.push(source);
     }
@@ -179,7 +223,7 @@ pub fn organize(
         &plan,
         if apply { "cli.offline" } else { "cli.preview" },
     );
-    protect_app_files(&plan, config, &db)?;
+    protect_app_files(&plan, &platform, config, &db)?;
     if !apply {
         return Ok(());
     }
@@ -201,8 +245,16 @@ fn execute(ui: &Catalog, platform: &WindowsFs, plan: &ExecutionPlan, db: &Path) 
     }
     let all_matched = selected.len() == plan.chains.len();
     let mut ledger = Ledger::open(db)?;
-    let report = Executor::execute_auto(platform, &mut ledger, plan, selected, &mut NoCancellation)
-        .map_err(|e| Failure(1, e.message))?;
+    let services = WindowsM2Services::new();
+    let report = Executor::execute_auto_with_services(
+        platform,
+        Some(&services as &dyn M2Services),
+        &mut ledger,
+        plan,
+        selected,
+        &mut NoCancellation,
+    )
+    .map_err(|e| Failure(1, e.message))?;
     for r in &report.results {
         let label = match r.status {
             ActionStatus::Succeeded if report.uncertain => ui.message(&uncertain(report.run_id).1),

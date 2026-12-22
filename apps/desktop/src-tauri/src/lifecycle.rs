@@ -12,6 +12,7 @@ use hajimi_ipc::{
     windows_pipe::{Pipe, Server},
     Rejection, Request, Response, WirePath,
 };
+use serde::Serialize;
 use std::{
     ffi::OsString,
     io,
@@ -25,6 +26,17 @@ use std::{
     time::Duration,
 };
 use tauri::{AppHandle, Emitter, Manager, RunEvent, WebviewUrl, WebviewWindowBuilder, WindowEvent};
+
+#[derive(Debug, Clone, Copy, Serialize)]
+pub struct HostStateChanged {
+    pub kind: &'static str,
+}
+
+/// Emit a unified state-sync notification to any open settings WebView.
+/// Best-effort: ignored cleanly when no settings window is open.
+pub fn emit_host_state_changed<R: tauri::Runtime>(app: &AppHandle<R>, kind: &'static str) {
+    let _ = app.emit("host-state-changed", HostStateChanged { kind });
+}
 
 /// Extract paths passed after `--send-to` (Explorer SendTo invocation).
 /// Returns `None` for normal launches so standard startup and probes stay untouched.
@@ -244,6 +256,7 @@ impl DesktopHost {
         drop(host);
         match result {
             Ok(added) if added > 0 => {
+                emit_host_state_changed(app, "watches");
                 notify(
                     app,
                     Notices {
@@ -492,53 +505,84 @@ impl DesktopHost {
             .map_err(|_| LocalizedMessage::new("ipc.busy"))?;
         op(&mut host).map_err(|e| e.message)
     }
+    async fn with_host_async<T: Send + 'static>(
+        &self,
+        op: impl FnOnce(&mut Host) -> Result<T, CoreError> + Send + 'static,
+    ) -> Result<T, LocalizedMessage> {
+        let shared = self
+            .0
+            .upgrade()
+            .ok_or_else(|| LocalizedMessage::new("ipc.server_unavailable"))?;
+        tauri::async_runtime::spawn_blocking(move || {
+            let mut host = shared
+                .lock()
+                .map_err(|_| LocalizedMessage::new("ipc.busy"))?;
+            op(&mut host).map_err(|e| e.message)
+        })
+        .await
+        .map_err(|_| LocalizedMessage::new("ipc.busy"))?
+    }
 }
 
-#[tauri::command(async)]
-pub fn get_profiles(host: tauri::State<'_, DesktopHost>) -> Result<ProfileState, LocalizedMessage> {
-    host.with_host(Host::editor_state)
+#[tauri::command]
+pub async fn get_profiles(
+    host: tauri::State<'_, DesktopHost>,
+) -> Result<ProfileState, LocalizedMessage> {
+    host.with_host_async(Host::editor_state).await
 }
 
-#[tauri::command(async)]
-pub fn save_profile<R: tauri::Runtime>(
+#[tauri::command]
+pub async fn save_profile<R: tauri::Runtime>(
     app: tauri::AppHandle<R>,
     host: tauri::State<'_, DesktopHost>,
     json: String,
     create: bool,
     expected: Option<String>,
 ) -> Result<ProfileState, LocalizedMessage> {
-    let state = host.with_host(|h| h.save_profile(&json, create, expected.as_deref()))?;
+    let state = host
+        .with_host_async(move |h| h.save_profile(&json, create, expected.as_deref()))
+        .await?;
     crate::drop_window::sync_active_profile(&app);
+    emit_host_state_changed(&app, "profiles");
     Ok(state)
 }
 
-#[tauri::command(async)]
-pub fn select_profile<R: tauri::Runtime>(
+#[tauri::command]
+pub async fn select_profile<R: tauri::Runtime>(
     app: tauri::AppHandle<R>,
     host: tauri::State<'_, DesktopHost>,
     id: String,
     expected: Option<String>,
 ) -> Result<ProfileState, LocalizedMessage> {
-    let state = host.with_host(|h| h.select_profile(&id, expected.as_deref()))?;
+    let state = host
+        .with_host_async(move |h| h.select_profile(&id, expected.as_deref()))
+        .await?;
     crate::drop_window::sync_active_profile(&app);
+    emit_host_state_changed(&app, "profiles");
     Ok(state)
 }
 
-#[tauri::command(async)]
-pub fn export_profile(
+#[tauri::command]
+pub async fn export_profile(
     host: tauri::State<'_, DesktopHost>,
     expected: Option<String>,
 ) -> Result<std::path::PathBuf, LocalizedMessage> {
-    host.with_host(|h| h.export_profile(expected.as_deref()))
+    host.with_host_async(move |h| h.export_profile(expected.as_deref()))
+        .await
 }
 
-#[tauri::command(async)]
-pub fn copy_rule_to_profile(
+#[tauri::command]
+pub async fn copy_rule_to_profile<R: tauri::Runtime>(
+    app: tauri::AppHandle<R>,
     host: tauri::State<'_, DesktopHost>,
     target_profile_id: String,
     rule_json: String,
 ) -> Result<String, LocalizedMessage> {
-    host.with_host(|h| h.copy_rule_to_profile(&target_profile_id, &rule_json))
+    let copied = host
+        .with_host_async(move |h| h.copy_rule_to_profile(&target_profile_id, &rule_json))
+        .await?;
+    emit_host_state_changed(&app, "profiles");
+    Ok(copied)
 }
 
 impl Services {
@@ -582,6 +626,9 @@ impl Services {
     }
 }
 fn notify(app: &AppHandle, notes: Notices) {
+    if notes.reviews > 0 {
+        emit_host_state_changed(app, "reviews");
+    }
     if notes.reviews == 0 && notes.failures == 0 && notes.detail.is_none() {
         return;
     }
@@ -911,80 +958,103 @@ mod tests {
 
 use crate::commands::{operations::*, DropExecutionResult, DropPreview};
 use hajimi_core::watcher::WatchFolder;
-#[tauri::command(async)]
-pub fn get_watches(host: tauri::State<'_, DesktopHost>) -> Result<WatchState, LocalizedMessage> {
-    host.with_host(|h| h.watches())
+#[tauri::command]
+pub async fn get_watches(
+    host: tauri::State<'_, DesktopHost>,
+) -> Result<WatchState, LocalizedMessage> {
+    host.with_host_async(|h| h.watches()).await
 }
-#[tauri::command(async)]
-pub fn save_watches(
+#[tauri::command]
+pub async fn save_watches<R: tauri::Runtime>(
+    app: tauri::AppHandle<R>,
     host: tauri::State<'_, DesktopHost>,
     expected: Vec<WatchFolder>,
     folders: Vec<WatchFolder>,
 ) -> Result<WatchState, LocalizedMessage> {
-    host.with_host(|h| h.save_watches(expected, folders))
+    let state = host
+        .with_host_async(move |h| h.save_watches(expected, folders))
+        .await?;
+    emit_host_state_changed(&app, "watches");
+    Ok(state)
 }
-#[tauri::command(async)]
-pub fn read_ignore(
+#[tauri::command]
+pub async fn read_ignore(
     host: tauri::State<'_, DesktopHost>,
     folder: WatchFolder,
 ) -> Result<Option<String>, LocalizedMessage> {
-    host.with_host(|h| h.read_ignore(&folder))
+    host.with_host_async(move |h| h.read_ignore(&folder)).await
 }
-#[tauri::command(async)]
-pub fn save_ignore(
+#[tauri::command]
+pub async fn save_ignore<R: tauri::Runtime>(
+    app: tauri::AppHandle<R>,
     host: tauri::State<'_, DesktopHost>,
     folder: WatchFolder,
     before: Option<String>,
     text: String,
 ) -> Result<WatchState, LocalizedMessage> {
-    host.with_host(|h| h.save_ignore(&folder, before.as_deref(), &text))
+    let state = host
+        .with_host_async(move |h| h.save_ignore(&folder, before.as_deref(), &text))
+        .await?;
+    emit_host_state_changed(&app, "watches");
+    Ok(state)
 }
-#[tauri::command(async)]
-pub fn get_reviews(
+#[tauri::command]
+pub async fn get_reviews(
     host: tauri::State<'_, DesktopHost>,
     offset: u64,
 ) -> Result<Vec<QueueRow>, LocalizedMessage> {
-    host.with_host(|h| h.reviews(offset))
+    host.with_host_async(move |h| h.reviews(offset)).await
 }
-#[tauri::command(async)]
-pub fn inspect_review(
+#[tauri::command]
+pub async fn inspect_review(
     host: tauri::State<'_, DesktopHost>,
     id: i64,
 ) -> Result<DropPreview, LocalizedMessage> {
-    host.with_host(|h| h.inspect_review(id))
+    host.with_host_async(move |h| h.inspect_review(id)).await
 }
-#[tauri::command(async)]
-pub fn approve_review(
+#[tauri::command]
+pub async fn approve_review<R: tauri::Runtime>(
+    app: tauri::AppHandle<R>,
     host: tauri::State<'_, DesktopHost>,
     id: i64,
     token: String,
     high_risk: bool,
 ) -> Result<DropExecutionResult, LocalizedMessage> {
-    host.with_host(|h| h.approve_review(id, &token, high_risk))
+    let result = host
+        .with_host_async(move |h| h.approve_review(id, &token, high_risk))
+        .await?;
+    emit_host_state_changed(&app, "reviews");
+    Ok(result)
 }
-#[tauri::command(async)]
-pub fn reject_review(host: tauri::State<'_, DesktopHost>, id: i64) -> Result<(), LocalizedMessage> {
-    host.with_host(|h| h.reject_review(id))
+#[tauri::command]
+pub async fn reject_review<R: tauri::Runtime>(
+    app: tauri::AppHandle<R>,
+    host: tauri::State<'_, DesktopHost>,
+    id: i64,
+) -> Result<(), LocalizedMessage> {
+    host.with_host_async(move |h| h.reject_review(id)).await?;
+    emit_host_state_changed(&app, "reviews");
+    Ok(())
 }
-#[tauri::command(async)]
-pub fn review_result(
+#[tauri::command]
+pub async fn review_result(
     host: tauri::State<'_, DesktopHost>,
     id: i64,
 ) -> Result<Decision, LocalizedMessage> {
-    host.with_host(|h| h.decision(id))
+    host.with_host_async(move |h| h.decision(id)).await
 }
-#[tauri::command(async)]
-pub fn get_history(
+#[tauri::command]
+pub async fn get_history(
     host: tauri::State<'_, DesktopHost>,
     filter: Filter,
 ) -> Result<Vec<Row>, LocalizedMessage> {
-    host.with_host(|h| h.history(filter))
+    host.with_host_async(move |h| h.history(filter)).await
 }
-#[tauri::command(async)]
-pub fn undo_history(
+#[tauri::command]
+pub async fn undo_history(
     host: tauri::State<'_, DesktopHost>,
     run: i64,
     id: Option<i64>,
 ) -> Result<UndoOutcome, LocalizedMessage> {
-    host.with_host(|h| h.undo_history(run, id))
+    host.with_host_async(move |h| h.undo_history(run, id)).await
 }

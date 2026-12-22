@@ -381,3 +381,200 @@ fn enabled_rule_validation_checks_templates_and_keeps_disabled_opaque_actions() 
     Planner::validate_profile(&Profile::from_json(&input.to_string())?)?;
     Ok(())
 }
+
+#[test]
+fn unknown_condition_roundtrips_losslessly_and_fails_closed_when_enabled() -> TestResult {
+    use hajimi_core::matcher::Evaluator;
+    use hajimi_core::planner::Planner;
+
+    let raw = json!({
+        "type": "future_ai_tag",
+        "score": 0.95,
+        "labels": ["receipt", null],
+        "strict": true
+    });
+    let cond: Condition = serde_json::from_value(raw.clone())?;
+    assert!(matches!(cond, Condition::Unknown(_)));
+    assert_eq!(serde_json::to_value(&cond)?, raw);
+    let err = cond
+        .ensure_supported()
+        .err()
+        .ok_or("unknown condition accepted")?;
+    assert_eq!(err.message.key, "matcher.condition_unsupported");
+    assert_eq!(err.message.params["condition_type"], json!("future_ai_tag"));
+
+    // Enabled rule with Condition::Unknown must fail closed in Evaluator and Planner.
+    let mut input = profile_json();
+    input["rules"][0]["conditions"] = json!([raw.clone()]);
+    let enabled_profile = Profile::from_json(&input.to_string())?;
+    assert_eq!(
+        Profile::from_json(&enabled_profile.to_json()?)?,
+        enabled_profile
+    );
+    assert_eq!(
+        Planner::validate_profile(&enabled_profile)
+            .err()
+            .map(|e| e.message.key),
+        Some("matcher.condition_unsupported".into())
+    );
+    let eval_err = Evaluator::compile(&enabled_profile)
+        .err()
+        .ok_or("evaluator accepted unknown condition")?;
+    assert_eq!(eval_err.message.key, "evaluator.rule_invalid");
+    assert_eq!(
+        eval_err.message.params["error_key"],
+        json!("matcher.condition_unsupported")
+    );
+    assert_eq!(
+        eval_err.message.params["condition_type"],
+        json!("future_ai_tag")
+    );
+
+    // Disabled rule with Condition::Unknown remains inert and valid.
+    input["rules"][0]["enabled"] = json!(false);
+    let disabled_profile = Profile::from_json(&input.to_string())?;
+    Planner::validate_profile(&disabled_profile)?;
+    Evaluator::compile(&disabled_profile)?;
+
+    // Duplicate keys and malformed known conditions must still fail loudly (never become Unknown).
+    assert!(serde_json::from_str::<Condition>(
+        r#"{"type":"name_glob","pattern":"*.txt","pattern":"*.exe"}"#
+    )
+    .is_err());
+    assert!(serde_json::from_str::<Condition>(
+        r#"{"type":"audio_tag","tag":"unknown_field","value":"x"}"#
+    )
+    .is_err());
+    assert!(serde_json::from_str::<Condition>(
+        r#"{"type":"audio_tag","tag":"artist","value":"x","extra":1}"#
+    )
+    .is_err());
+    Ok(())
+}
+
+#[test]
+fn audio_tag_condition_and_all_12_m2_actions_roundtrip_and_reject_plaintext_secrets() -> TestResult
+{
+    use hajimi_core::planner::Planner;
+    use hajimi_core::{
+        validate_secret_ref, AudioTagField, ClipboardMode, ListFormat, PlaylistFormat,
+    };
+
+    for tag in [
+        AudioTagField::Title,
+        AudioTagField::Artist,
+        AudioTagField::Album,
+        AudioTagField::Year,
+        AudioTagField::Genre,
+        AudioTagField::Track,
+    ] {
+        let cond = Condition::AudioTag {
+            tag,
+            value: "Beatles".into(),
+            case_sensitive: false,
+        };
+        assert_eq!(
+            serde_json::from_value::<Condition>(serde_json::to_value(&cond)?)?,
+            cond
+        );
+    }
+
+    let mut input = profile_json();
+    input["rules"][0]["conditions"] = json!([
+        {"type": "audio_tag", "tag": "artist", "value": "Mozart"}
+    ]);
+    input["rules"][0]["actions"] = json!([
+        {"type": "encrypt", "destination": "C:\\Out\\{filename}.hjenc", "secret_ref": "vault.main_key-1"},
+        {"type": "decrypt", "destination": "C:\\Out\\{name}", "secret_ref": "vault.main_key-1", "delete_source": true},
+        {"type": "split", "destination_dir": "C:\\Parts", "chunk_bytes": 1048576},
+        {"type": "join", "destination": "C:\\Joined\\{filename}", "delete_parts": true},
+        {"type": "create_shortcut", "destination": "C:\\Links\\{name}.lnk", "arguments": "--read", "description": "Doc"},
+        {"type": "copy_to_clipboard", "mode": "files"},
+        {"type": "change_properties", "read_only": true, "hidden": false, "modified_unix_seconds": 1700000000},
+        {"type": "print"},
+        {"type": "open_with", "executable": "C:\\Program Files\\Viewer\\view.exe", "arguments": ["--preview"]},
+        {"type": "create_list", "destination": "C:\\Out\\list.csv", "format": "csv"},
+        {"type": "create_playlist", "destination": "C:\\Out\\mix.m3u8", "format": "m3u8"},
+        {"type": "create_gallery", "destination": "C:\\Out\\gallery.html", "title": "Trip"}
+    ]);
+    let profile = Profile::from_json(&input.to_string())?;
+    assert_eq!(profile.rules[0].actions.len(), 12);
+    assert_eq!(Profile::from_json(&profile.to_json()?)?, profile);
+    Planner::validate_profile(&profile)?;
+
+    for mode in [
+        ClipboardMode::Paths,
+        ClipboardMode::Names,
+        ClipboardMode::Files,
+    ] {
+        assert_eq!(
+            serde_json::from_value::<ClipboardMode>(serde_json::to_value(mode)?)?,
+            mode
+        );
+    }
+    for fmt in [
+        ListFormat::Txt,
+        ListFormat::Csv,
+        ListFormat::Json,
+        ListFormat::Markdown,
+        ListFormat::Html,
+    ] {
+        assert_eq!(
+            serde_json::from_value::<ListFormat>(serde_json::to_value(fmt)?)?,
+            fmt
+        );
+    }
+    for fmt in [PlaylistFormat::M3u8, PlaylistFormat::Pls] {
+        assert_eq!(
+            serde_json::from_value::<PlaylistFormat>(serde_json::to_value(fmt)?)?,
+            fmt
+        );
+    }
+
+    // Plaintext secret fields must be rejected by deny_unknown_fields (never silently accepted).
+    for forbidden in [
+        json!({"type": "encrypt", "destination": "C:\\a", "secret_ref": "ok", "password": "plain"}),
+        json!({"type": "encrypt", "destination": "C:\\a", "secret_ref": "ok", "passphrase": "plain"}),
+        json!({"type": "decrypt", "destination": "C:\\a", "secret_ref": "ok", "password": "plain"}),
+        json!({"type": "decrypt", "destination": "C:\\a", "secret_ref": "ok", "passphrase": "plain"}),
+    ] {
+        assert!(serde_json::from_value::<ActionSpec>(forbidden).is_err());
+    }
+
+    // secret_ref validation rules: 1..=128 ASCII [A-Za-z0-9._-] only.
+    validate_secret_ref("a")?;
+    validate_secret_ref("Work.Key_01-prod")?;
+    validate_secret_ref(&"k".repeat(128))?;
+    for bad in [
+        "",
+        "has space",
+        "slash/key",
+        "colon:key",
+        "中文",
+        &"k".repeat(129),
+    ] {
+        let err = validate_secret_ref(bad)
+            .err()
+            .ok_or("invalid secret_ref accepted")?;
+        assert_eq!(err.message.key, "action.secret_ref_invalid");
+        let mut p = profile_json();
+        p["rules"][0]["actions"] = json!([
+            {"type": "encrypt", "destination": "C:\\Out\\a.hjenc", "secret_ref": bad}
+        ]);
+        let parsed = Profile::from_json(&p.to_string())?;
+        assert_eq!(
+            Planner::validate_profile(&parsed)
+                .err()
+                .map(|e| e.message.key),
+            Some("action.secret_ref_invalid".into())
+        );
+    }
+
+    // Split chunk_bytes < 4096 must be rejected during profile validation.
+    let mut small_split = profile_json();
+    small_split["rules"][0]["actions"] = json!([
+        {"type": "split", "destination_dir": "C:\\Parts", "chunk_bytes": 1024}
+    ]);
+    assert!(Planner::validate_profile(&Profile::from_json(&small_split.to_string())?).is_err());
+    Ok(())
+}

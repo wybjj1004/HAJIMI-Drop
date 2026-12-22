@@ -17,6 +17,13 @@ use std::path::{Path, PathBuf};
 use std::time::Instant;
 
 const TEXT_OBSERVATION_LIMIT: u64 = 1_048_576;
+const EXIF_TEMPLATE_TAGS: &[&str] = &[
+    "Make",
+    "Model",
+    "DateTimeOriginal",
+    "DateTimeDigitized",
+    "DateTime",
+];
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum SchedulerErrorKind {
@@ -35,6 +42,7 @@ pub struct ScheduleContext<'a> {
     pub platform: &'a dyn FsPlatform,
     pub ledger: &'a mut Ledger,
     pub control: &'a mut dyn crate::fs_ops::OperationControl,
+    pub services: Option<&'a dyn crate::executor::M2Services>,
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -172,6 +180,50 @@ impl WatchScheduler {
                 e.events = events;
                 Err(e)
             }
+        }
+    }
+
+    /// Queue only: a batch conflict must never be replanned as a fresh single-file execution.
+    /// A runtime conflict remains bound to the original run and cannot grant replay authority.
+    pub fn review_explicit(
+        &self,
+        now_ms: i64,
+        profile_id: &str,
+        source: &PlanSource,
+        reason: LocalizedMessage,
+        existing_run: Option<(i64, u32, SourceSnapshot)>,
+        mut context: ScheduleContext<'_>,
+    ) -> Result<Vec<SchedulerEvent>, SchedulerError> {
+        if self.is_protected(Path::new(&source.snapshot.path)) {
+            return Err(reserved());
+        }
+        let item = Submission {
+            folder_id: "",
+            profile_id,
+            snapshot: source.snapshot.clone(),
+            counter: source.counter,
+            prefilled_sha256: None,
+        };
+        let mut events = Vec::new();
+        match queue_review(
+            &mut context,
+            &mut events,
+            &item,
+            now_ms,
+            existing_run,
+            reason,
+        ) {
+            Ok(()) => Ok(events),
+            Err(mut e) => {
+                e.events = events;
+                Err(e)
+            }
+        }
+    }
+
+    pub fn suppress_submission(&self, engine: &mut WatchEngine, source: &SourceSnapshot) {
+        if !source.is_dir {
+            engine.record_submission(Path::new(&source.path), source.size, source.mtime_nanos);
         }
     }
 
@@ -383,8 +435,9 @@ impl WatchScheduler {
 
         // `discover_and_freeze` rejects all risks and non-Planned steps before this
         // selection is built. Auto mode never approves a risk on behalf of the user.
-        let report = Executor::execute_auto(
+        let report = Executor::execute_auto_with_services(
             context.platform,
+            context.services,
             &mut *context.ledger,
             &plan,
             selected_ids,
@@ -627,14 +680,17 @@ fn observe_source_internal(
         .filter(|rule| rule.enabled && rule.target_kind != excluded)
     {
         if path_mutated {
-            let (wants_hash, wants_text, exif_tags) = rule_observation_needs(rule, hidden)?;
-            if wants_hash {
+            let needs = rule_observation_needs(rule, hidden)?;
+            if needs.wants_hash {
                 let _ = context.sha256();
             }
-            if wants_text {
+            if needs.wants_text {
                 let _ = context.text();
             }
-            for tag in exif_tags {
+            if needs.wants_audio_tags {
+                let _ = context.audio_tags();
+            }
+            for tag in needs.exif_tags {
                 let _ = context.exif_value(&tag);
                 touched_exif.insert(tag);
             }
@@ -657,8 +713,18 @@ fn observe_source_internal(
         };
 
         if matched {
-            if rule_actions_use_hash(rule) {
+            let template_needs = rule_action_template_needs(rule);
+            if template_needs.uses_hash {
                 let _ = context.sha256();
+            }
+            if template_needs.uses_id3 {
+                let _ = context.audio_tags();
+            }
+            if template_needs.uses_exif {
+                for tag in EXIF_TEMPLATE_TAGS {
+                    let _ = context.exif_value(tag);
+                    touched_exif.insert((*tag).to_owned());
+                }
             }
             if !rule.continue_matching {
                 break;
@@ -678,9 +744,14 @@ fn observe_source_internal(
     if context.has_cached_exif() {
         for tag in touched_exif {
             if let Some(value) = context.exif_value(&tag) {
-                content.exif.insert(tag, value);
+                if value.len() <= 8192 {
+                    content.exif.insert(tag, value);
+                }
             }
         }
+    }
+    if let Some(audio_tags) = context.cached_audio_tags() {
+        content.audio_tags = audio_tags.clone();
     }
 
     Ok(PlanSource {
@@ -718,8 +789,13 @@ fn evaluate_cheap_conditions(
         match condition {
             Condition::HashSha256 { .. }
             | Condition::TextContains { .. }
-            | Condition::Exif { .. } => {
+            | Condition::Exif { .. }
+            | Condition::AudioTag { .. } => {
                 has_content = true;
+            }
+            Condition::Unknown(_) => {
+                // Defer invalid rule configuration reporting to Planner.
+                return Ok(Some(false));
             }
             Condition::Attribute {
                 attribute: FileAttribute::Hidden,
@@ -782,13 +858,37 @@ fn evaluate_cheap_conditions(
     }
 }
 
+#[derive(Default)]
+struct RuleObservationNeeds {
+    wants_hash: bool,
+    wants_text: bool,
+    wants_audio_tags: bool,
+    exif_tags: BTreeSet<String>,
+}
+
+#[derive(Default)]
+struct ActionTemplateNeeds {
+    uses_hash: bool,
+    uses_id3: bool,
+    uses_exif: bool,
+}
+
 fn rule_observation_needs(
     rule: &Rule,
     hidden: Option<bool>,
-) -> Result<(bool, bool, BTreeSet<String>), LocalizedMessage> {
-    let mut wants_hash = rule_actions_use_hash(rule);
-    let mut wants_text = false;
-    let mut exif = BTreeSet::new();
+) -> Result<RuleObservationNeeds, LocalizedMessage> {
+    let template_needs = rule_action_template_needs(rule);
+    let mut needs = RuleObservationNeeds {
+        wants_hash: template_needs.uses_hash,
+        wants_text: false,
+        wants_audio_tags: template_needs.uses_id3,
+        exif_tags: BTreeSet::new(),
+    };
+    if template_needs.uses_exif {
+        for tag in EXIF_TEMPLATE_TAGS {
+            needs.exif_tags.insert((*tag).to_owned());
+        }
+    }
     for condition in &rule.conditions {
         match condition {
             Condition::Attribute {
@@ -797,31 +897,69 @@ fn rule_observation_needs(
             } if hidden.is_none() => {
                 return Err(LocalizedMessage::new("watch.hidden_unavailable"));
             }
-            Condition::HashSha256 { .. } => wants_hash = true,
-            Condition::TextContains { .. } => wants_text = true,
+            Condition::HashSha256 { .. } => needs.wants_hash = true,
+            Condition::TextContains { .. } => needs.wants_text = true,
+            Condition::AudioTag { .. } => needs.wants_audio_tags = true,
             Condition::Exif { tag, .. } => {
-                exif.insert(tag.clone());
+                needs.exif_tags.insert(tag.clone());
             }
             _ => {}
         }
     }
-    Ok((wants_hash, wants_text, exif))
+    Ok(needs)
 }
 
-fn rule_actions_use_hash(rule: &Rule) -> bool {
-    rule.actions.iter().any(|action| {
+fn rule_action_template_needs(rule: &Rule) -> ActionTemplateNeeds {
+    let mut needs = ActionTemplateNeeds::default();
+    for action in &rule.actions {
+        if matches!(action, ActionSpec::CreatePlaylist { .. }) {
+            needs.uses_id3 = true;
+        }
         let template = match action {
             ActionSpec::Move { destination, .. }
             | ActionSpec::Copy { destination, .. }
             | ActionSpec::Compress { destination, .. }
-            | ActionSpec::Extract { destination, .. } => destination,
+            | ActionSpec::Extract { destination, .. }
+            | ActionSpec::Encrypt { destination, .. }
+            | ActionSpec::Decrypt { destination, .. }
+            | ActionSpec::Join { destination, .. }
+            | ActionSpec::CreateShortcut { destination, .. }
+            | ActionSpec::CreateList { destination, .. }
+            | ActionSpec::CreatePlaylist { destination, .. }
+            | ActionSpec::CreateGallery { destination, .. } => destination,
+            ActionSpec::Split {
+                destination_dir, ..
+            } => destination_dir,
             ActionSpec::Rename { template, .. } => template,
-            ActionSpec::Delete { .. } | ActionSpec::Ignore { .. } | ActionSpec::Unknown(_) => {
-                return false;
+            // 修改点(S6-01): 识别 Upload 远程路径与 SendMail 主题/正文模板中的惰性元数据需求
+            ActionSpec::Upload { remote_path, .. } => remote_path,
+            ActionSpec::SendMail { subject, body, .. } => {
+                for tpl in [subject, body] {
+                    if let Ok(parsed) = Template::parse(tpl) {
+                        needs.uses_hash |= parsed.uses_hash();
+                        needs.uses_id3 |= parsed.uses_id3();
+                        needs.uses_exif |= parsed.uses_exif();
+                    }
+                }
+                continue;
+            }
+            ActionSpec::Delete { .. }
+            | ActionSpec::Ignore { .. }
+            | ActionSpec::CopyToClipboard { .. }
+            | ActionSpec::ChangeProperties { .. }
+            | ActionSpec::Print { .. }
+            | ActionSpec::OpenWith { .. }
+            | ActionSpec::Unknown(_) => {
+                continue;
             }
         };
-        Template::parse(template).is_ok_and(|parsed| parsed.uses_hash())
-    })
+        if let Ok(parsed) = Template::parse(template) {
+            needs.uses_hash |= parsed.uses_hash();
+            needs.uses_id3 |= parsed.uses_id3();
+            needs.uses_exif |= parsed.uses_exif();
+        }
+    }
+    needs
 }
 
 fn rule_mutates_path(rule: &Rule) -> bool {
@@ -834,6 +972,7 @@ fn rule_mutates_path(rule: &Rule) -> bool {
                     continue_with: ContinueWith::Copy,
                     ..
                 }
+                | ActionSpec::ChangeProperties { .. }
         )
     })
 }
@@ -856,10 +995,28 @@ impl WatchScheduler {
             .chains
             .iter()
             .flat_map(|c| &c.steps)
-            .filter_map(|s| s.to.as_deref())
+            .flat_map(|s| s.target_paths())
             .any(|t| self.is_protected(Path::new(t)))
         {
             return Err(LocalizedMessage::new("watch.reserved_path"));
+        }
+        // Check Join discovered sibling parts & manifest even before review gating so a crafted
+        // `.hajimi.parts.json` targeting app files is rejected immediately as reserved.
+        for step in preview.chains.iter().flat_map(|c| &c.steps).filter(|s| {
+            matches!(s.action, ActionSpec::Join { .. }) && matches!(s.status, StepStatus::Planned)
+        }) {
+            if let Ok(discovered) =
+                crate::split_join::discover_join_parts(platform, Path::new(&step.from))
+            {
+                if discovered
+                    .part_paths
+                    .iter()
+                    .chain(discovered.manifest_path.iter())
+                    .any(|p| self.is_protected(p))
+                {
+                    return Err(LocalizedMessage::new("watch.reserved_path"));
+                }
+            }
         }
         if has_risk_or_nonplanned(&preview) {
             return Err(review_reason(&preview));
@@ -874,7 +1031,7 @@ impl WatchScheduler {
             .chains
             .iter()
             .flat_map(|chain| &chain.steps)
-            .filter_map(|step| step.to.as_deref())
+            .flat_map(|step| step.target_paths())
         {
             match platform.inspect(Path::new(target)) {
                 Ok(_) => return Err(LocalizedMessage::new("planner.review_required")),
@@ -883,6 +1040,13 @@ impl WatchScheduler {
             }
         }
         let frozen = Planner::build_verified(input, platform).map_err(|e| e.message)?;
+        if frozen
+            .extra_consumed_paths()
+            .into_iter()
+            .any(|path| self.is_protected(Path::new(path)))
+        {
+            return Err(LocalizedMessage::new("watch.reserved_path"));
+        }
         if has_risk_or_nonplanned(&frozen) {
             return Err(review_reason(&frozen));
         }
@@ -905,7 +1069,7 @@ fn has_risk_or_nonplanned(plan: &ExecutionPlan) -> bool {
 /// be reviewed until its risk and verification contract are deliberately assessed here.
 /// Extraction remains Review-only because it can publish a tree that the current one-file
 /// self-move suppression table cannot completely identify.
-fn auto_action_allowed(action: &ActionSpec) -> bool {
+pub fn auto_action_allowed(action: &ActionSpec) -> bool {
     matches!(
         action,
         ActionSpec::Move { .. }
@@ -917,6 +1081,28 @@ fn auto_action_allowed(action: &ActionSpec) -> bool {
             }
             | ActionSpec::Ignore { .. }
             | ActionSpec::Compress { .. }
+            | ActionSpec::CopyToClipboard { .. }
+            | ActionSpec::ChangeProperties { .. }
+            | ActionSpec::CreateShortcut { .. }
+            | ActionSpec::Encrypt {
+                delete_source: false,
+                ..
+            }
+            | ActionSpec::Decrypt {
+                delete_source: false,
+                ..
+            }
+            | ActionSpec::Split {
+                delete_source: false,
+                ..
+            }
+            | ActionSpec::Join {
+                delete_parts: false,
+                ..
+            }
+            | ActionSpec::CreateList { .. }
+            | ActionSpec::CreatePlaylist { .. }
+            | ActionSpec::CreateGallery { .. }
     )
 }
 
@@ -964,9 +1150,26 @@ impl WatchScheduler {
             if !record.committed || matches!(record.action, ActionSpec::Delete { .. }) {
                 continue;
             }
+            if matches!(record.action, ActionSpec::ChangeProperties { .. }) {
+                self_move_targets.push(PathBuf::from(&record.source.path));
+                continue;
+            }
             let Some(target) = record.target.as_deref().map(Path::new) else {
                 continue;
             };
+            // Multi-output Split commits `.part0001..N` alongside the `.hajimi.parts.json` target.
+            if let ActionSpec::Split { chunk_bytes, .. } = record.action {
+                if let Some(dest_dir) = target.parent() {
+                    if let Ok(split_plan) = crate::split_join::discover_split_targets(
+                        Path::new(&record.source.path),
+                        record.source.size,
+                        dest_dir,
+                        chunk_bytes,
+                    ) {
+                        self_move_targets.extend(split_plan.part_paths);
+                    }
+                }
+            }
             // Use only the executor's publish receipt. A post-commit directory walk
             // could accidentally suppress unrelated new arrivals.
             if let Some(tree) = &record.verification {

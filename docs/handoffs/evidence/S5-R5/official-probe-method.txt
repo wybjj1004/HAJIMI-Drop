@@ -1,0 +1,9 @@
+label=official checked-in probe scripts executed with controlled pnpm shim; pnpm 10.26.2 not available due DNS; no HKCU
+scripts=apps/desktop/scripts/s404-probe.ps1 and apps/desktop/scripts/s403-probe.ps1 (original checked-in files)
+candidate=stage/s5-local-actions product candidate c12743a; git diff c12743a..HEAD for both probe scripts and package manifests is empty
+target_dir=CARGO_TARGET_DIR was set to E:\hajimi-s4-stage04-target; probes ran serially
+shim=target/pnpm-shim/pnpm.cmd (non-executable copy archived as official-probe-pnpm-shim.cmd.txt); the probes used the build branch, which invokes the already-present tsc.cmd and vite.cmd
+pnpm=repo-pinned pnpm 10.26.2 could not be downloaded because registry DNS returned ENOTFOUND (project-master run report)
+script_exit=s404-probe.ps1 exit 0; s403-probe.ps1 exit 0 (project-master run report; host exits are preserved in probe outputs)
+side_effects=project master reports no checked-in script, package.json, node_modules, HKCU, or Startup changes; test data stayed in isolated target directories
+interpretation=official checked-in probe scripts did execute, but through a controlled shim; this is not a standard pnpm environment and is not a windows-ci.ps1 pass

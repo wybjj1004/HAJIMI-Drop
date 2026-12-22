@@ -1,0 +1,26 @@
+@echo off
+setlocal EnableExtensions
+set "DIR=%CD%"
+if /I "%~1"=="--dir" (
+  set "DIR=%~2"
+  shift
+  shift
+)
+if /I "%~1"=="test" (
+  pushd "%DIR%"
+  "D:\Extra_Downloads\APPs\nodejs\node.exe" --test "src/**/*.test.ts"
+  set "CODE=%ERRORLEVEL%"
+  popd
+  exit /b %CODE%
+)
+if /I "%~1"=="build" (
+  pushd "%DIR%"
+  call node_modules\.bin\tsc.cmd --noEmit
+  if errorlevel 1 (set "CODE=%ERRORLEVEL%" & popd & exit /b %CODE%)
+  call node_modules\.bin\vite.cmd build
+  set "CODE=%ERRORLEVEL%"
+  popd
+  exit /b %CODE%
+)
+echo Unsupported pnpm shim invocation: %* 1>&2
+exit /b 2

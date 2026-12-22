@@ -1,0 +1,17 @@
+label=official checked-in probe scripts executed with controlled pnpm shim; pnpm 10.26.2 not available due DNS; no HKCU
+s404_script_exit=0; samples=41; checked-in maxima rows=5; independently recomputed maxima mismatches=0
+s404_tray_hidden_max_private_bytes=4173824
+s404_floating_visible_max_private_bytes=4104192
+s404_floating_destroyed_max_private_bytes=4046848
+s404_settings_open_max_private_bytes=205615104; process_count=7; separately observed
+s404_settings_closed_max_private_bytes=7741440
+s404_minimized_max_private_bytes=8118272
+s404_after_exit_private_bytes=0; process_count=0; stderr_bytes=0; second_stderr_bytes=0; shutdown=true true
+s403_script_exit=0; samples=19
+s403_tray_initial_max_private_bytes=4169728
+s403_tray_after_close_max_private_bytes=8302592
+s403_tray_after_minimize_max_private_bytes=7983104
+s403_after_exit_private_bytes=0; process_count=0; stderr_bytes=0; second_instance_exit=0; host_exit=0; shutdown=true true
+s403_cli=Applied; NeedsReview (exit 1); ipc.profile_mismatch (exit 1); s403-official-events.txt records Rejected { reason: ProfileMismatch }; test source files were preserved
+combined_samples=60; sample_tree_private_and_working_set_sums=0 mismatches; process-count/tree-length=0 mismatches
+M0=all states with explicit checked-in script budgets passed; the minimized sample is 8118272 B; settings_open is separately observed by the checked-in S404 script

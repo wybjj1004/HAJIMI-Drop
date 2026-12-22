@@ -211,11 +211,16 @@ fn executor_run_always_finishes_run_on_uncertain_and_replace_cleans_stage_withou
         planner::{NamespaceEntry, PlanSource, SourceSnapshot},
         ActionSpec, ConflictPolicy, FilterMode, OnError, Rule, TargetKind,
     };
+    // 修改点(S6-05): 加入原子递增序号避免并发测试同纳秒目录碰撞
+    static EXEC_DIR_SEQ: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
     let nanos = SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)?
         .as_nanos();
-    let dir =
-        std::env::temp_dir().join(format!("hajimi_s45_r2_exec_{}_{nanos}", std::process::id()));
+    let seq = EXEC_DIR_SEQ.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    let dir = std::env::temp_dir().join(format!(
+        "hajimi_s45_r2_exec_{}_{nanos}_{seq}",
+        std::process::id()
+    ));
     std::fs::create_dir_all(&dir)?;
 
     let src = dir.join("source.txt");

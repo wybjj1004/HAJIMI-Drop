@@ -15,12 +15,13 @@ test("history uses local half-open times and literal filename, exact rule and ru
   assert.throws(() => historyFilter("", "", start, start, null, 0));
 });
 test("only reversible verified results allow undo and trash has separate guidance", () => {
-  const row = { action: "action.copy", phase: "execution", status: "succeeded", uncertain: false, claimed: false, committed: true };
-  assert.equal(undoHint(row), null);
-  assert.equal(undoHint({...row, uncertain: true}), "undo.recovery_required");
-  assert.equal(undoHint({...row, claimed: true}), "undo.already_requested");
-  assert.equal(undoHint({...row, action: "action.delete_trash"}), "journal.trash");
-  for (const action of ["action.delete_permanent", "action.compress", "action.extract"]) assert.equal(undoHint({...row, action}), "undo.not_supported");
+  assert.equal(undoHint({ undo_state: "available" }), null);
+  assert.equal(undoHint({ undo_state: "recovery_required" }), "undo.recovery_required");
+  assert.equal(undoHint({ undo_state: "already_undone" }), "undo.already_requested");
+  assert.equal(undoHint({ undo_state: "trash_recovery" }), "journal.trash");
+  assert.equal(undoHint({ undo_state: "not_supported" }), "undo.not_supported");
+  assert.equal(undoHint({ undo_state: "undo_entry" }), "");
+  assert.equal(undoHint({ undo_state: "not_applied" }), "");
 });
 test("risk requires a fresh choice and second approval, lost response permits lookup only", async () => {
   let calls = 0;
