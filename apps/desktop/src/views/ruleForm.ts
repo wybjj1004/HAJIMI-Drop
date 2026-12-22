@@ -402,6 +402,156 @@ export type StarterTemplateMeta = {
   destination: string;
 };
 
+// 修改点(内置预设): DropIt 风格 APP 自带常见文件类型预设（单真源，同时服务于配置级预设、快速添加规则与匹配框一键填入）
+export type FileTypePresetId =
+  | "images"
+  | "videos"
+  | "audio"
+  | "documents"
+  | "archives"
+  | "installers"
+  | "code"
+  | "fonts";
+
+export type FileTypePresetMeta = {
+  id: FileTypePresetId;
+  labelKey: string;
+  folder: string;
+  pattern: string;
+};
+
+export const DEFAULT_PRESET_ROOT_DIR = "C:\\Sorted";
+
+export const FILE_TYPE_PRESETS: readonly FileTypePresetMeta[] = [
+  {
+    id: "images",
+    labelKey: "rules.preset_images",
+    folder: "Images",
+    pattern: "*.jpg; *.jpeg; *.png; *.gif; *.bmp; *.webp; *.heic; *.svg; *.ico; *.tif; *.tiff",
+  },
+  {
+    id: "videos",
+    labelKey: "rules.preset_videos",
+    folder: "Videos",
+    pattern: "*.mp4; *.mkv; *.avi; *.mov; *.wmv; *.flv; *.webm; *.m4v; *.ts",
+  },
+  {
+    id: "audio",
+    labelKey: "rules.preset_audio",
+    folder: "Audio",
+    pattern: "*.mp3; *.flac; *.wav; *.aac; *.ogg; *.m4a; *.wma; *.opus",
+  },
+  {
+    id: "documents",
+    labelKey: "rules.preset_documents",
+    folder: "Documents",
+    pattern: "*.pdf; *.doc; *.docx; *.xls; *.xlsx; *.ppt; *.pptx; *.txt; *.md; *.csv; *.rtf; *.epub",
+  },
+  {
+    id: "archives",
+    labelKey: "rules.preset_archives",
+    folder: "Archives",
+    pattern: "*.zip; *.rar; *.7z; *.tar; *.gz; *.tgz; *.bz2; *.xz",
+  },
+  {
+    id: "installers",
+    labelKey: "rules.preset_installers",
+    folder: "Installers",
+    pattern: "*.exe; *.msi; *.msix; *.appx",
+  },
+  {
+    id: "code",
+    labelKey: "rules.preset_code",
+    folder: "Code",
+    pattern: "*.js; *.ts; *.py; *.rs; *.go; *.java; *.c; *.cpp; *.h; *.json; *.yaml; *.yml; *.toml; *.xml; *.html; *.css; *.sql; *.ps1; *.sh",
+  },
+  {
+    id: "fonts",
+    labelKey: "rules.preset_fonts",
+    folder: "Fonts",
+    pattern: "*.ttf; *.otf; *.woff; *.woff2; *.fon",
+  },
+];
+
+// 修改点(内置预设): 规范化预设整理根目录，确保生成合法 Windows 绝对路径
+export function normalizePresetRootDir(rootDir?: string | null): string {
+  const trimmed = (rootDir ?? "").trim();
+  if (!/^[A-Za-z]:[\\/]/.test(trimmed)) return DEFAULT_PRESET_ROOT_DIR;
+  if (/^[A-Za-z]:[\\/]+$/.test(trimmed)) return `${trimmed.slice(0, 2)}\\`;
+  return trimmed.replace(/\//g, "\\").replace(/\\+$/, "");
+}
+
+// 修改点(内置预设): 安全拼接预设规则的目标路径模板（<root>\<folder>\{filename}）
+export function buildPresetDestination(rootDir: string, folder: string): string {
+  const base = normalizePresetRootDir(rootDir);
+  const sep = base.endsWith("\\") ? "" : "\\";
+  return `${base}${sep}${folder}\\{filename}`;
+}
+
+// 修改点(内置预设): 将文件类型预设替换或追加合并到匹配条件中，自动按大小写无关去重
+export function mergePatternPreset(
+  currentPattern: string,
+  presetPattern: string,
+  mode: "replace" | "append" = "replace",
+): string {
+  if (mode === "replace" || currentPattern.trim().length === 0) {
+    return presetPattern;
+  }
+  const existing = currentPattern.split(";").map((part) => part.trim()).filter(Boolean);
+  const seen = new Set(existing.map((part) => part.toLowerCase()));
+  for (const token of presetPattern.split(";").map((part) => part.trim()).filter(Boolean)) {
+    const key = token.toLowerCase();
+    if (!seen.has(key)) {
+      seen.add(key);
+      existing.push(token);
+    }
+  }
+  return existing.join("; ");
+}
+
+// 修改点(内置预设): 根据指定文件类型预设生成单条安全移动规则（rename_new，不覆盖不删除）
+export function createFileTypePresetRule(
+  existingIds: readonly string[],
+  presetId: FileTypePresetId,
+  t: TranslateFn,
+  rootDir = DEFAULT_PRESET_ROOT_DIR,
+): Rule {
+  const meta = FILE_TYPE_PRESETS.find((item) => item.id === presetId) ?? FILE_TYPE_PRESETS[0];
+  const act: Item = action("move");
+  act.destination = buildPresetDestination(rootDir, meta.folder);
+  act.conflict_policy = "rename_new";
+  return {
+    id: uniqueRuleId(`preset-${meta.id}`, existingIds),
+    name: t("rules.preset_rule_name", { category: t(meta.labelKey) }),
+    enabled: true,
+    target_kind: "file",
+    filter_mode: "all",
+    conditions: [{ type: "name_glob", pattern: meta.pattern, case_sensitive: false }],
+    actions: [act],
+    continue_matching: false,
+  };
+}
+
+// 修改点(内置预设): 批量生成一套或多套内置分类预设规则，保证 ID 全部唯一
+export function createBuiltinPresetRules(
+  existingIds: readonly string[],
+  t: TranslateFn,
+  rootDir = DEFAULT_PRESET_ROOT_DIR,
+  presetIds?: readonly FileTypePresetId[],
+): Rule[] {
+  const ids = [...existingIds];
+  const selected = presetIds && presetIds.length > 0
+    ? presetIds
+    : FILE_TYPE_PRESETS.map((item) => item.id);
+  const rules: Rule[] = [];
+  for (const presetId of selected) {
+    const created = createFileTypePresetRule(ids, presetId, t, rootDir);
+    ids.push(created.id);
+    rules.push(created);
+  }
+  return rules;
+}
+
 // All 3 starter templates use safe rename_new conflict policy, never permanent delete or overwrite,
 // and use absolute Windows paths with supported hajimi-core placeholders.
 export const STARTER_TEMPLATES: readonly StarterTemplateMeta[] = [
