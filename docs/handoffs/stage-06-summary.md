@@ -64,8 +64,17 @@
 
 ---
 
-## 3. 待收尾项（本地执行环境确认）
+## 3. Windows 1.0.0 发行打包与离线签名闭环验收
 
-1. **Tauri NSIS 工具链缓存首次拉取（`nsis-3.13.zip`）**：`hajimi-desktop.exe` 与 `hajimi-drop.exe` 的 Release 二进制已完成离线编译，首次生成 NSIS `.exe` 安装包需在本地代理（如 `127.0.0.1:42000`）下由 Tauri CLI 拉取 `nsis-3.13.zip` 并执行 `apps/desktop/scripts/package-windows-release.ps1` 产出最终 `dist/release-1.0.0/`。
-2. **`sign-release.ps1` 临时密钥闭环复演**：需在本地跑一遍 `keygen -> sign -> verify` 验证脚本封装参数解析。
-3. **GA 发布前常量轮换**：公开发布正式版前按 `docs/release/updater-key-rotation.md` 替换 `DEFAULT_RELEASE_PUBLIC_KEY_B64` 与 `DEFAULT_UPDATE_MANIFEST_URL`。
+<!-- 修改点(S6-08): 补充 1.0.0 NSIS/Portable 打包实测、SHA-256 核验与 sign-release.ps1 闭环结果 -->
+
+1. **Windows 1.0.0 发行产物（`dist/release-1.0.0/`，由 `.gitignore` 忽略不入库）**
+   - 执行 `apps/desktop/scripts/package-windows-release.ps1` 全流程通过：前端生产构建 + 离线 Release CLI (`hajimi-drop.exe`) + Tauri v2 NSIS 打包 (`hajimi-desktop.exe`) + 无探针二进制断言（均确认不含 `lifecycle-probe` / `isolated probe required` / `probe-pipe` / `HAJIMI_DROP_PIPE`）+ `SHA256SUMS.txt` 即时复核 100% 匹配。
+   - 产物清单与 SHA-256：
+     - `HAJIMI-Drop_1.0.0_x64-setup.exe`（6,321,359 bytes / 6.03 MiB）：`a8b5104dfc2506e4bd2ab49df990fd412734154bdc0afbb875748f9171c40980`
+     - `HAJIMI-Drop-1.0.0-windows-x64-portable.zip`（14,911,201 bytes / 14.22 MiB）：`bd355564a12e61fc507d674210387a970e065fcdee2f643feffea6616f3d9b14`
+     - `SHA256SUMS.txt`（209 bytes）
+2. **`S6-06` 离线 Ed25519 签名工具链闭环实测**
+   - 在临时目录执行 `apps/desktop/scripts/sign-release.ps1` 完成 `keygen -> sign -> verify`（基于上述真实 1.0.0 安装包与便携包自动计算 SHA-256 组装清单并验签 `Verification OK`），演练完毕后已清除临时私钥目录。
+3. **GA 公开发布前运维提醒**
+   - `crates/hajimi-core/src/updater.rs` 当前刻意保持安全占位公钥与 `https://updates.hajimi-drop.example/v1/windows-x64.json`；公开发布正式版前按 `docs/release/updater-key-rotation.md` 轮换真实离线 Ed25519 公钥与发布清单 URL。
