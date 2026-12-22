@@ -190,7 +190,9 @@ impl Planner {
         for rule in input.profile.rules.iter().filter(|r| r.enabled) {
             for action in &rule.actions {
                 if let ActionSpec::Encrypt { secret_ref, .. }
-                | ActionSpec::Decrypt { secret_ref, .. } = action
+                | ActionSpec::Decrypt { secret_ref, .. }
+                | ActionSpec::Upload { secret_ref, .. }
+                | ActionSpec::SendMail { secret_ref, .. } = action
                 {
                     validate_secret_ref(secret_ref)?;
                 }
@@ -221,6 +223,62 @@ impl Planner {
                         ..
                     } => {
                         validate_shortcut_params(arguments, description)?;
+                    }
+                    // 修改点(S6-01): 静态预检 Upload / SendMail 全部强制加密与安全字段
+                    ActionSpec::Upload {
+                        protocol,
+                        host,
+                        port,
+                        username,
+                        remote_path,
+                        host_key_sha256,
+                        ..
+                    } => {
+                        let sample = TemplateContext {
+                            filename: "sample.txt",
+                            parent: Some("folder"),
+                            date: Some(Default::default()),
+                            created: Some(Default::default()),
+                            modified: Some(Default::default()),
+                            counter: Some(1),
+                            hash: Some("abcdef"),
+                            id3: Some(&sample_id3),
+                            exif: Some(&sample_exif),
+                        };
+                        validate_upload_spec(
+                            *protocol,
+                            host,
+                            *port,
+                            username,
+                            remote_path,
+                            host_key_sha256.as_deref(),
+                            &sample,
+                        )?;
+                    }
+                    ActionSpec::SendMail {
+                        host,
+                        port,
+                        username,
+                        from,
+                        to,
+                        subject,
+                        body,
+                        ..
+                    } => {
+                        let sample = TemplateContext {
+                            filename: "sample.txt",
+                            parent: Some("folder"),
+                            date: Some(Default::default()),
+                            created: Some(Default::default()),
+                            modified: Some(Default::default()),
+                            counter: Some(1),
+                            hash: Some("abcdef"),
+                            id3: Some(&sample_id3),
+                            exif: Some(&sample_exif),
+                        };
+                        validate_send_mail_spec(
+                            host, *port, username, from, to, subject, body, &sample,
+                        )?;
                     }
                     _ => {}
                 }
@@ -595,7 +653,9 @@ impl Planner {
             for action in &rule.actions {
                 action.ensure_supported()?;
                 if let ActionSpec::Encrypt { secret_ref, .. }
-                | ActionSpec::Decrypt { secret_ref, .. } = action
+                | ActionSpec::Decrypt { secret_ref, .. }
+                | ActionSpec::Upload { secret_ref, .. }
+                | ActionSpec::SendMail { secret_ref, .. } = action
                 {
                     validate_secret_ref(secret_ref)?;
                 }
@@ -911,6 +971,9 @@ fn record_action_risks(chain: &mut PlanChain, action: &ActionSpec) {
         } => risk(chain, "risk.permanent_delete"),
         ActionSpec::OpenWith { .. } => risk(chain, "risk.external_script"),
         ActionSpec::Print { .. } => risk(chain, "risk.print_action"),
+        // 修改点(S6-01): Upload 与 SendMail 强制标高危（预览默认不选、需二次审批、Auto 监控转 Review）
+        ActionSpec::Upload { .. } => risk(chain, "risk.network_upload"),
+        ActionSpec::SendMail { .. } => risk(chain, "risk.network_mail"),
         ActionSpec::Encrypt {
             delete_source: true,
             ..
@@ -949,7 +1012,9 @@ fn on_error(action: &ActionSpec) -> crate::OnError {
         | ActionSpec::OpenWith { on_error, .. }
         | ActionSpec::CreateList { on_error, .. }
         | ActionSpec::CreatePlaylist { on_error, .. }
-        | ActionSpec::CreateGallery { on_error, .. } => *on_error,
+        | ActionSpec::CreateGallery { on_error, .. }
+        | ActionSpec::Upload { on_error, .. }
+        | ActionSpec::SendMail { on_error, .. } => *on_error,
         ActionSpec::Unknown(_) => crate::OnError::Stop,
     }
 }
@@ -1046,8 +1111,15 @@ fn plan_action(
         | ActionSpec::Decrypt { .. }
         | ActionSpec::Split { .. }
         | ActionSpec::Join { .. }
+        | ActionSpec::Upload { .. }
             if source.snapshot.is_dir =>
         {
+            return Err(problem("regular_file_required"));
+        }
+        ActionSpec::SendMail {
+            attach_source: true,
+            ..
+        } if source.snapshot.is_dir => {
             return Err(problem("regular_file_required"));
         }
         ActionSpec::Join { .. } if virtualized => {
@@ -1084,6 +1156,113 @@ fn plan_action(
         exif: (!source.content.exif.is_empty()).then_some(&source.content.exif),
     };
     let from_key = identity(current);
+
+    // 修改点(S6-01): 规划强制加密网络动作（Upload / SendMail），输出仅写入 PlanOutput::RemoteTarget 且 step.to = None
+    if let ActionSpec::Upload {
+        protocol,
+        host,
+        port,
+        username,
+        remote_path,
+        secret_ref,
+        host_key_sha256,
+        overwrite,
+        on_error,
+    } = action
+    {
+        if source.snapshot.size > crate::MAX_UPLOAD_BYTES {
+            return Err(problem("upload_size_limit"));
+        }
+        let expanded_remote = validate_upload_spec(
+            *protocol,
+            host,
+            *port,
+            username,
+            remote_path,
+            host_key_sha256.as_deref(),
+            &context,
+        )
+        .map_err(|e| e.message)?;
+        let scheme = match protocol {
+            crate::UploadProtocol::Sftp => "sftp",
+            crate::UploadProtocol::FtpsExplicit | crate::UploadProtocol::FtpsImplicit => "ftps",
+        };
+        let host_display = if host.contains(':') {
+            format!("[{host}]")
+        } else {
+            host.clone()
+        };
+        step.to = None;
+        step.output =
+            PlanOutput::RemoteTarget(format!("{scheme}://{host_display}:{port}{expanded_remote}"));
+        step.action = ActionSpec::Upload {
+            protocol: *protocol,
+            host: host.clone(),
+            port: *port,
+            username: username.clone(),
+            remote_path: expanded_remote,
+            secret_ref: secret_ref.clone(),
+            host_key_sha256: host_key_sha256.clone(),
+            overwrite: *overwrite,
+            on_error: *on_error,
+        };
+        return Ok(Effect::Unchanged);
+    }
+
+    if let ActionSpec::SendMail {
+        security,
+        host,
+        port,
+        username,
+        from,
+        to,
+        subject,
+        body,
+        attach_source,
+        secret_ref,
+        on_error,
+    } = action
+    {
+        if *attach_source && source.snapshot.size > crate::MAX_MAIL_ATTACHMENT_BYTES {
+            return Err(problem("mail_attachment_limit"));
+        }
+        let (expanded_subject, expanded_body) =
+            validate_send_mail_spec(host, *port, username, from, to, subject, body, &context)
+                .map_err(|e| e.message)?;
+        let scheme = match security {
+            crate::SmtpSecurity::Smtps => "smtps",
+            crate::SmtpSecurity::StartTls => "smtp+starttls",
+        };
+        let host_display = if host.contains(':') {
+            format!("[{host}]")
+        } else {
+            host.clone()
+        };
+        let first_rcpt = to.first().map(String::as_str).unwrap_or_default();
+        let rcpt_summary = if to.len() > 1 {
+            format!("{first_rcpt} (+{})", to.len() - 1)
+        } else {
+            first_rcpt.to_owned()
+        };
+        step.to = None;
+        step.output = PlanOutput::RemoteTarget(format!(
+            "{scheme}://{host_display}:{port} -> {rcpt_summary}"
+        ));
+        step.action = ActionSpec::SendMail {
+            security: *security,
+            host: host.clone(),
+            port: *port,
+            username: username.clone(),
+            from: from.clone(),
+            to: to.clone(),
+            subject: expanded_subject,
+            body: expanded_body,
+            attach_source: *attach_source,
+            secret_ref: secret_ref.clone(),
+            on_error: *on_error,
+        };
+        return Ok(Effect::Unchanged);
+    }
 
     // Multi-output action: Split produces `{stem}.part0001..N` plus `{filename}.hajimi.parts.json`.
     if let ActionSpec::Split {
@@ -1887,4 +2066,95 @@ fn is_blocked_print_target(path: &str) -> bool {
         || BLOCKED_PRINT_EXTENSIONS
             .iter()
             .any(|blocked| ext.eq_ignore_ascii_case(blocked))
+}
+
+// 修改点(S6-01): Upload 动作静态与规划期统一校验，返回展开并规范化后的 POSIX 远程路径
+fn validate_upload_spec(
+    protocol: crate::UploadProtocol,
+    host: &str,
+    port: u16,
+    username: &str,
+    remote_path: &str,
+    host_key_sha256: Option<&str>,
+    context: &crate::TemplateContext<'_>,
+) -> Result<String, CoreError> {
+    crate::validate_network_host(host)?;
+    if port == 0 {
+        return Err(problem("invalid_network_port").into());
+    }
+    if username.is_empty()
+        || username.len() > 256
+        || username.trim() != username
+        || username.chars().any(char::is_control)
+    {
+        return Err(problem("invalid_network_username").into());
+    }
+    match protocol {
+        crate::UploadProtocol::Sftp => {
+            let Some(pin) = host_key_sha256 else {
+                return Err(LocalizedMessage::new("network.host_key_required").into());
+            };
+            crate::parse_host_key_sha256(pin)?;
+        }
+        crate::UploadProtocol::FtpsExplicit | crate::UploadProtocol::FtpsImplicit => {
+            if host_key_sha256.is_some_and(|v| !v.trim().is_empty()) {
+                return Err(LocalizedMessage::new("network.host_key_unexpected").into());
+            }
+        }
+    }
+    let expanded = crate::Template::parse(remote_path)?
+        .expand(context, crate::TemplateMode::Destination)?
+        .value;
+    crate::normalize_remote_path(&expanded)
+}
+
+// 修改点(S6-01): SendMail 动作静态与规划期统一校验，防 CRLF 头注入与超长文本，返回展开后的主题与正文
+#[allow(clippy::too_many_arguments)]
+fn validate_send_mail_spec(
+    host: &str,
+    port: u16,
+    username: &str,
+    from: &str,
+    to: &[String],
+    subject: &str,
+    body: &str,
+    context: &crate::TemplateContext<'_>,
+) -> Result<(String, String), CoreError> {
+    crate::validate_network_host(host)?;
+    if port == 0 {
+        return Err(problem("invalid_network_port").into());
+    }
+    if username.is_empty()
+        || username.len() > 256
+        || username.trim() != username
+        || username.chars().any(char::is_control)
+    {
+        return Err(problem("invalid_network_username").into());
+    }
+    crate::validate_email_address(from)?;
+    if to.is_empty() || to.len() > crate::MAX_MAIL_RECIPIENTS {
+        return Err(LocalizedMessage::new("network.recipients_invalid").into());
+    }
+    for rcpt in to {
+        crate::validate_email_address(rcpt)?;
+    }
+    let expanded_subject = crate::Template::parse(subject)?
+        .expand(context, crate::TemplateMode::Text)?
+        .value;
+    if expanded_subject.len() > crate::MAX_MAIL_SUBJECT_BYTES
+        || expanded_subject.chars().any(char::is_control)
+    {
+        return Err(LocalizedMessage::new("network.mail_subject_invalid").into());
+    }
+    let expanded_body = crate::Template::parse(body)?
+        .expand(context, crate::TemplateMode::Text)?
+        .value;
+    if expanded_body.len() > crate::MAX_MAIL_BODY_BYTES
+        || expanded_body
+            .chars()
+            .any(|c| c.is_control() && !matches!(c, '\t' | '\r' | '\n'))
+    {
+        return Err(LocalizedMessage::new("network.mail_body_invalid").into());
+    }
+    Ok((expanded_subject, expanded_body))
 }

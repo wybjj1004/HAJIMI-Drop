@@ -16,7 +16,35 @@ use std::{
     time::{SystemTime, UNIX_EPOCH},
 };
 
-/// Injectable platform services for M2 actions (credential store and 5 OS system actions).
+/// 修改点(S6-01): 远程加密上传请求参数（仅经由 `FsPlatform` 绑定文件句柄读取，凭据使用 `Zeroizing` 托管）
+pub struct UploadFileRequest<'a> {
+    pub protocol: crate::UploadProtocol,
+    pub host: &'a str,
+    pub port: u16,
+    pub username: &'a str,
+    pub remote_path: &'a str,
+    pub host_key_sha256: Option<[u8; 32]>,
+    pub overwrite: bool,
+    pub secret: &'a zeroize::Zeroizing<Vec<u8>>,
+    pub content_len: u64,
+}
+
+/// 修改点(S6-01): 加密邮件发送请求参数（附件经由 `FsPlatform` 绑定只读句柄提供，凭据使用 `Zeroizing` 托管）
+pub struct MailSendRequest<'a> {
+    pub security: crate::SmtpSecurity,
+    pub host: &'a str,
+    pub port: u16,
+    pub username: &'a str,
+    pub from: &'a str,
+    pub to: &'a [String],
+    pub subject: &'a str,
+    pub body: &'a str,
+    pub attachment_name: Option<&'a str>,
+    pub attachment_len: u64,
+    pub secret: &'a zeroize::Zeroizing<Vec<u8>>,
+}
+
+/// Injectable platform services for M2/M3 actions (credential store, OS system actions, and encrypted network actions).
 /// Implementations must never leak secret references or credential bytes in errors or diagnostics.
 pub trait M2Services: Send + Sync {
     fn get_secret(
@@ -62,6 +90,26 @@ pub trait M2Services: Send + Sync {
         arguments: &[String],
         target: &Path,
     ) -> Result<(), LocalizedMessage>;
+
+    // 修改点(S6-01): 强制加密上传钩子，默认 fail-closed 返回服务不可用，避免破坏已有测试桩
+    fn upload_file(
+        &self,
+        _request: &UploadFileRequest<'_>,
+        _reader: &mut dyn std::io::Read,
+        _control: &mut dyn OperationControl,
+    ) -> Result<(), LocalizedMessage> {
+        Err(LocalizedMessage::new("executor.service_unavailable"))
+    }
+
+    // 修改点(S6-01): 强制加密邮件发送钩子，默认 fail-closed 返回服务不可用，避免破坏已有测试桩
+    fn send_mail(
+        &self,
+        _request: &MailSendRequest<'_>,
+        _attachment: Option<&mut dyn std::io::Read>,
+        _control: &mut dyn OperationControl,
+    ) -> Result<(), LocalizedMessage> {
+        Err(LocalizedMessage::new("executor.service_unavailable"))
+    }
 }
 
 #[derive(Debug, Default)]
@@ -233,7 +281,8 @@ fn batch_key(step: &PlanStep) -> Option<BatchKey> {
     }
 }
 
-fn is_high_risk_step(step: &PlanStep) -> bool {
+// 修改点(S6-01): 公开为高危审批单一真源（桌面后端与核心执行器共用），纳入 Upload 与 SendMail
+pub fn is_high_risk_step(step: &PlanStep) -> bool {
     matches!(
         step.action,
         ActionSpec::Delete {
@@ -241,6 +290,8 @@ fn is_high_risk_step(step: &PlanStep) -> bool {
             ..
         } | ActionSpec::OpenWith { .. }
             | ActionSpec::Print { .. }
+            | ActionSpec::Upload { .. }
+            | ActionSpec::SendMail { .. }
             | ActionSpec::Encrypt {
                 delete_source: true,
                 ..
@@ -553,6 +604,11 @@ fn execute_single_step(
             path: step.from.clone(),
             ..Default::default()
         });
+    // 修改点(S6-03): 远程网络动作将脱敏 RemoteTarget 写入账本 target 以便历史审计展示（零明文凭据）
+    let ledger_target = step.to.clone().or_else(|| match &step.output {
+        crate::PlanOutput::RemoteTarget(uri) => Some(uri.clone()),
+        _ => None,
+    });
     let mut event = ActionRecordDraft {
         run_id,
         chain_index: id as u32,
@@ -560,7 +616,7 @@ fn execute_single_step(
         rule_id,
         action: step.action.clone(),
         source,
-        target: step.to.clone(),
+        target: ledger_target,
         verification: None,
         status: ActionStatus::Started,
         phase: RecordPhase::Execution,
@@ -678,7 +734,9 @@ fn execute_single_step(
             ActionSpec::Delete { .. }
             | ActionSpec::ChangeProperties { .. }
             | ActionSpec::Print { .. }
-            | ActionSpec::OpenWith { .. } => {
+            | ActionSpec::OpenWith { .. }
+            | ActionSpec::Upload { .. }
+            | ActionSpec::SendMail { .. } => {
                 event.committed = true;
             }
             ActionSpec::Ignore { .. } => {}
@@ -1425,7 +1483,9 @@ fn on_error(action: &ActionSpec) -> OnError {
         | ActionSpec::OpenWith { on_error, .. }
         | ActionSpec::CreateList { on_error, .. }
         | ActionSpec::CreatePlaylist { on_error, .. }
-        | ActionSpec::CreateGallery { on_error, .. } => *on_error,
+        | ActionSpec::CreateGallery { on_error, .. }
+        | ActionSpec::Upload { on_error, .. }
+        | ActionSpec::SendMail { on_error, .. } => *on_error,
         ActionSpec::Unknown(_) => OnError::Stop,
     }
 }
@@ -1569,6 +1629,135 @@ fn execute_action(
             let svc = services.ok_or_else(service_unavailable)?;
             svc.open_with(Path::new(executable), arguments, from)
                 .map_err(|e| fs_from_localized(e, false))
+        }
+        // 修改点(S6-03): 执行加密远程上传（强制经 FsPlatform::open_read 绑定源快照与体积上限，零明文凭据日志）
+        ActionSpec::Upload {
+            protocol,
+            host,
+            port,
+            username,
+            remote_path,
+            secret_ref,
+            host_key_sha256,
+            overwrite,
+            ..
+        } => {
+            let svc = services.ok_or_else(service_unavailable)?;
+            let secret = svc
+                .get_secret(secret_ref)
+                .map_err(|e| fs_from_localized(e, false))?
+                .ok_or_else(secret_missing)?;
+            let parsed_pin = match host_key_sha256.as_deref() {
+                Some(raw) => Some(
+                    crate::parse_host_key_sha256(raw)
+                        .map_err(|e| fs_from_localized(e.message, false))?,
+                ),
+                None => None,
+            };
+            let expected_entry = expected
+                .entries
+                .get(Path::new(""))
+                .ok_or_else(|| error(FsErrorKind::InvalidPath, false))?;
+            if expected_entry.metadata.kind != NodeKind::File {
+                return Err(error(FsErrorKind::InvalidPath, false));
+            }
+            if expected_entry.metadata.size > crate::MAX_UPLOAD_BYTES {
+                return Err(fs_from_localized(
+                    LocalizedMessage::new("network.upload_size_limit"),
+                    false,
+                ));
+            }
+            let mut file = platform
+                .open_read(from, &expected_entry.metadata)
+                .map_err(|_| error(FsErrorKind::SourceChanged, false))?;
+            let req = UploadFileRequest {
+                protocol: *protocol,
+                host,
+                port: *port,
+                username,
+                remote_path,
+                host_key_sha256: parsed_pin,
+                overwrite: *overwrite,
+                secret: &secret,
+                content_len: expected_entry.metadata.size,
+            };
+            let mut bounded = std::io::Read::take(&mut file, crate::MAX_UPLOAD_BYTES);
+            svc.upload_file(&req, &mut bounded, control)
+                .map_err(|e| fs_from_localized(e, false))
+        }
+        // 修改点(S6-03): 执行加密邮件发送（附件经 FsPlatform::open_read 绑定源快照并严格限制 25 MiB 上限）
+        ActionSpec::SendMail {
+            security,
+            host,
+            port,
+            username,
+            from: mail_from,
+            to: mail_to,
+            subject,
+            body,
+            attach_source,
+            secret_ref,
+            ..
+        } => {
+            let svc = services.ok_or_else(service_unavailable)?;
+            let secret = svc
+                .get_secret(secret_ref)
+                .map_err(|e| fs_from_localized(e, false))?
+                .ok_or_else(secret_missing)?;
+            if *attach_source {
+                let expected_entry = expected
+                    .entries
+                    .get(Path::new(""))
+                    .ok_or_else(|| error(FsErrorKind::InvalidPath, false))?;
+                if expected_entry.metadata.kind != NodeKind::File {
+                    return Err(error(FsErrorKind::InvalidPath, false));
+                }
+                if expected_entry.metadata.size > crate::MAX_MAIL_ATTACHMENT_BYTES {
+                    return Err(fs_from_localized(
+                        LocalizedMessage::new("network.mail_attachment_limit"),
+                        false,
+                    ));
+                }
+                let mut file = platform
+                    .open_read(from, &expected_entry.metadata)
+                    .map_err(|_| error(FsErrorKind::SourceChanged, false))?;
+                let attachment_name = from
+                    .file_name()
+                    .and_then(|n| n.to_str())
+                    .filter(|s| !s.is_empty());
+                let req = MailSendRequest {
+                    security: *security,
+                    host,
+                    port: *port,
+                    username,
+                    from: mail_from,
+                    to: mail_to,
+                    subject,
+                    body,
+                    attachment_name,
+                    attachment_len: expected_entry.metadata.size,
+                    secret: &secret,
+                };
+                let mut bounded = std::io::Read::take(&mut file, crate::MAX_MAIL_ATTACHMENT_BYTES);
+                svc.send_mail(&req, Some(&mut bounded), control)
+                    .map_err(|e| fs_from_localized(e, false))
+            } else {
+                let req = MailSendRequest {
+                    security: *security,
+                    host,
+                    port: *port,
+                    username,
+                    from: mail_from,
+                    to: mail_to,
+                    subject,
+                    body,
+                    attachment_name: None,
+                    attachment_len: 0,
+                    secret: &secret,
+                };
+                svc.send_mail(&req, None, control)
+                    .map_err(|e| fs_from_localized(e, false))
+            }
         }
         _ => {
             if let Some(old) = step

@@ -330,6 +330,10 @@ fn all_errors_have_stable_keys_and_only_code_parameters() {
     ] {
         for (kind, reason) in [
             (PlatformErrorKind::Unavailable, "unavailable"),
+            (
+                PlatformErrorKind::ResourceManagerUnavailable,
+                "resource_manager_unavailable",
+            ),
             (PlatformErrorKind::PermissionDenied, "permission_denied"),
             (PlatformErrorKind::InvalidInput, "invalid_input"),
             (PlatformErrorKind::Io, "io"),

@@ -8,6 +8,8 @@ use std::fmt;
 use std::path::{Path, PathBuf};
 
 pub mod mock;
+// 修改点(S6-02): 新增强制加密网络传输模块（SFTP / FTPS / SMTPS / STARTTLS）
+pub mod network_actions;
 #[cfg(windows)]
 pub mod windows;
 #[cfg(windows)]
@@ -46,6 +48,9 @@ pub enum PlatformOperation {
     FileProperties,
     Print,
     OpenWith,
+    // 修改点(S6-02): 新增远程加密上传与加密邮件发送操作码
+    NetworkUpload,
+    MailSend,
 }
 
 impl PlatformOperation {
@@ -67,6 +72,8 @@ impl PlatformOperation {
             Self::FileProperties => "file_properties",
             Self::Print => "print",
             Self::OpenWith => "open_with",
+            Self::NetworkUpload => "network_upload",
+            Self::MailSend => "mail_send",
         }
     }
 }
@@ -75,6 +82,13 @@ impl PlatformOperation {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum PlatformErrorKind {
     Unavailable,
+    /// The Windows Kernel Transaction Manager resource manager is not available
+    /// (`ERROR_RM_NOT_ACTIVE`).
+    ///
+    /// 修改点(S5-R6): 对齐实际自启契约——在 Win32 `6801` 且 `KtmRm` 未启用时，
+    /// `WindowsPlatform::set_autostart_enabled` 仅在 `RunKeyMutex` 命名互斥锁保护与同等
+    /// 异源值拒绝检查下回退非事务注册表写入；其余调用方遇到此错误仍应提示用户修复。
+    ResourceManagerUnavailable,
     PermissionDenied,
     InvalidInput,
     Io,
@@ -84,6 +98,7 @@ impl PlatformErrorKind {
     pub fn code(self) -> &'static str {
         match self {
             Self::Unavailable => "unavailable",
+            Self::ResourceManagerUnavailable => "resource_manager_unavailable",
             Self::PermissionDenied => "permission_denied",
             Self::InvalidInput => "invalid_input",
             Self::Io => "io",
@@ -258,6 +273,26 @@ pub trait OpenWithProvider: Send + Sync {
         arguments: &[String],
         target: &Path,
     ) -> Result<(), PlatformError>;
+}
+
+/// 修改点(S6-02): 强制加密远程文件上传端口（仅 SFTP / FTPS Explicit / FTPS Implicit）
+pub trait NetworkUploadProvider: Send + Sync {
+    fn upload_file(
+        &self,
+        request: &hajimi_core::UploadFileRequest<'_>,
+        reader: &mut dyn std::io::Read,
+        control: &mut dyn hajimi_core::OperationControl,
+    ) -> Result<(), hajimi_core::LocalizedMessage>;
+}
+
+/// 修改点(S6-02): 强制加密邮件发送端口（仅 SMTPS / STARTTLS）
+pub trait MailSendProvider: Send + Sync {
+    fn send_mail(
+        &self,
+        request: &hajimi_core::MailSendRequest<'_>,
+        attachment: Option<&mut dyn std::io::Read>,
+        control: &mut dyn hajimi_core::OperationControl,
+    ) -> Result<(), hajimi_core::LocalizedMessage>;
 }
 
 /// Object-safe bundle for M2 system action providers; individual providers remain usable separately.

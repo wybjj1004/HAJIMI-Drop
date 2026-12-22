@@ -177,6 +177,25 @@ test("summarizeActions extracts action chain, target destination, and permanent-
     summarizeActions({ ...moveRule, actions: [{ type: "encrypt", destination: "D:\\Out\\{filename}.hajimi", delete_source: false }] }, actionName).highRisk,
     false,
   );
+  // 修改点(S6-04): 验证 upload / send_mail 强制高危且产出脱敏远程摘要
+  const uploadSummary = summarizeActions(
+    {
+      ...moveRule,
+      actions: [{ type: "upload", protocol: "sftp", host: "nas.local", port: 22, remote_path: "/backup/{filename}" }],
+    },
+    actionName,
+  );
+  assert.equal(uploadSummary.highRisk, true);
+  assert.equal(uploadSummary.destination, "sftp://nas.local/backup/{filename}");
+  const mailSummary = summarizeActions(
+    {
+      ...moveRule,
+      actions: [{ type: "send_mail", security: "smtps", host: "smtp.example.com", port: 465, to: ["a@example.com", "b@example.com"] }],
+    },
+    actionName,
+  );
+  assert.equal(mailSummary.highRisk, true);
+  assert.equal(mailSummary.destination, "a@example.com (+1)");
   assert.equal(
     summarizeActions({ ...moveRule, actions: [{ type: "join", destination: "D:\\Out\\file.bin", delete_parts: true }] }, actionName).highRisk,
     true,

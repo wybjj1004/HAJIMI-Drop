@@ -105,6 +105,9 @@ export const QUICK_ACTIONS = [
   "create_list",
   "create_playlist",
   "create_gallery",
+  // 修改点(S6-04): 快速动作列表纳入加密上传与加密发信
+  "upload",
+  "send_mail",
 ] as const;
 
 const DESTINATION_ACTIONS = new Set([
@@ -265,7 +268,7 @@ export function hasAdvancedConfig(rule: Rule): boolean {
   return (
     rule.actions.some((item) => item.delete_source === true || item.delete_parts === true
       || item.conflict_policy === "overwrite" || item.conflict_policy === "trash_existing"
-      || ["encrypt", "decrypt", "split", "copy_to_clipboard", "change_properties", "open_with"].includes(item.type))
+      || ["encrypt", "decrypt", "split", "copy_to_clipboard", "change_properties", "open_with", "upload", "send_mail"].includes(item.type))
     || extraConditions > 0
     || rule.actions.length > 1
     || rule.filter_mode !== "all"

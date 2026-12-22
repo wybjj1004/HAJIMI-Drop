@@ -74,6 +74,9 @@ export function renderStep(step: DropPreviewStep, activeLocale: Locale) {
     head.append(badge(t("settings.preview_output_multi", { count: step.output.value.length }), "accent"));
   } else if (step.output?.kind === "batch_aggregate") {
     head.append(badge(t("settings.preview_output_batch"), "accent"));
+  } else if (step.output?.kind === "remote_target") {
+    // 修改点(S6-04): 为远程加密传输步骤渲染专属远程目标徽章
+    head.append(badge(t("settings.preview_output_remote"), "accent"));
   } else if (step.output?.kind === "side_effect_only") {
     head.append(badge(t("settings.preview_output_side_effect"), "neutral"));
   }
@@ -97,6 +100,9 @@ export function renderStep(step: DropPreviewStep, activeLocale: Locale) {
     }
   } else if (step.output?.kind === "batch_aggregate") {
     block.append(pathFlow(step.from, step.output.value || step.to, t("settings.preview_no_destination")));
+  } else if (step.output?.kind === "remote_target") {
+    // 修改点(S6-04): 渲染脱敏后的远程 URI 目标，确保不回退为“无目标”
+    block.append(pathFlow(step.from, step.output.value, t("settings.preview_no_destination")));
   } else if (step.output?.kind === "side_effect_only") {
     block.append(pathFlow(step.from, null, t("settings.preview_output_side_effect")));
   } else {

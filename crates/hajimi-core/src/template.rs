@@ -6,10 +6,13 @@ use serde_json::{json, Value};
 use std::collections::BTreeMap;
 
 /// Rename produces exactly one portable component. Destination preserves trusted path structure.
+/// Text expands plain-text templates (e.g. email subject/body) without path-component restrictions.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum TemplateMode {
     Rename,
     Destination,
+    // 修改点(S6-01): 支持纯文本模板展开（用于 SendMail 主题与正文，保留空格/标点/换行，不按路径校验）
+    Text,
 }
 
 /// All values are caller-supplied. No clock, filesystem, hash calculation or counter mutation.
@@ -250,6 +253,23 @@ impl Template {
                     (key, value.to_owned())
                 }
             };
+            // 修改点(S6-01): TemplateMode::Text 不按文件系统路径清洗，直接剥离 NUL 控制字符保留可读文本
+            if mode == TemplateMode::Text {
+                let cleaned: String = raw
+                    .chars()
+                    .filter(|ch| !ch.is_control() || matches!(*ch, '\t' | '\n' | '\r'))
+                    .filter(|ch| !is_bidi_control(*ch))
+                    .collect();
+                if cleaned != raw {
+                    result.warnings.push(message(
+                        "template.value_sanitized",
+                        "field",
+                        json!(field),
+                    ));
+                }
+                result.value.push_str(&cleaned);
+                continue;
+            }
             component_has_field = true;
             let cleaned = sanitize(&raw, field == "ext");
             if cleaned != raw {
@@ -258,6 +278,9 @@ impl Template {
                     .push(message("template.value_sanitized", "field", json!(field)));
             }
             result.value.push_str(&cleaned);
+        }
+        if mode == TemplateMode::Text {
+            return Ok(result);
         }
         if component_has_field && result.value.len() == component_start {
             return Err(path_error("empty_interpolation_component"));

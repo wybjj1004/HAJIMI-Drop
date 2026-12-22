@@ -506,3 +506,51 @@ test("M2 action factories enforce safe defaults and preserve 64-bit integer boun
   rule.actions = [{ ...action("split"), chunk_bytes: "-1" }];
   assert.throws(() => encode(profile), /rules\.integer/);
 });
+
+// 修改点(S6-04): 验证 upload / send_mail 动作工厂默认值、端口归一化与 host_key_sha256 处理
+test("M3 network action factories default to encrypted protocols and validate port bounds", () => {
+  const up = action("upload");
+  assert.equal(up.protocol, "sftp");
+  assert.equal(up.port, 22);
+  assert.equal(up.overwrite, false);
+  const mail = action("send_mail");
+  assert.equal(mail.security, "smtps");
+  assert.equal(mail.port, 465);
+  assert.equal(mail.attach_source, true);
+
+  const profile = parse(saved.json);
+  const rule = newRule(profile, "M3");
+  rule.actions = [
+    {
+      ...up,
+      protocol: "ftps_explicit",
+      host: "nas.example.com",
+      port: "21",
+      username: "u",
+      remote_path: "/out/{filename}",
+      secret_ref: "k1",
+      host_key_sha256: "   ",
+    },
+    {
+      ...mail,
+      security: "starttls",
+      host: "smtp.example.com",
+      port: "587",
+      username: "u@example.com",
+      from: "u@example.com",
+      to: ["a@example.com"],
+      subject: "Hi",
+      body: "Body",
+      secret_ref: "k2",
+    },
+  ];
+  profile.rules.push(rule);
+  const encoded = encode(profile);
+  const reparsed = parse(encoded);
+  assert.equal(reparsed.rules[0].actions[0].port, 21);
+  assert.equal(reparsed.rules[0].actions[0].host_key_sha256, null);
+  assert.equal(reparsed.rules[0].actions[1].port, 587);
+
+  rule.actions = [{ ...up, port: "70000" }];
+  assert.throws(() => encode(profile), /rules\.integer/);
+});

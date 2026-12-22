@@ -929,38 +929,8 @@ fn needs_review(chain: &hajimi_core::planner::PlanChain) -> bool {
 }
 
 fn requires_approval(chain: &hajimi_core::planner::PlanChain) -> bool {
-    !chain.risks.is_empty()
-        || chain.steps.iter().any(|step| {
-            matches!(
-                step.action,
-                ActionSpec::Delete {
-                    permanent: true,
-                    ..
-                } | ActionSpec::OpenWith { .. }
-                    | ActionSpec::Print { .. }
-                    | ActionSpec::Encrypt {
-                        delete_source: true,
-                        ..
-                    }
-                    | ActionSpec::Decrypt {
-                        delete_source: true,
-                        ..
-                    }
-                    | ActionSpec::Split {
-                        delete_source: true,
-                        ..
-                    }
-                    | ActionSpec::Join {
-                        delete_parts: true,
-                        ..
-                    }
-            ) || step.conflict.as_ref().is_some_and(|c| {
-                matches!(
-                    c.policy,
-                    ConflictPolicy::Overwrite | ConflictPolicy::TrashExisting
-                )
-            })
-        })
+    // 修改点(S6-04): 复用 hajimi_core::is_high_risk_step 单真源，自动覆盖 Upload / SendMail 等高危动作
+    !chain.risks.is_empty() || chain.steps.iter().any(hajimi_core::is_high_risk_step)
 }
 
 fn preview_summary(id: &str, pending: &PendingDrop) -> DropPreview {
@@ -1239,6 +1209,9 @@ fn action_key(action: &ActionSpec) -> &'static str {
         ActionSpec::CreateList { .. } => "action.create_list",
         ActionSpec::CreatePlaylist { .. } => "action.create_playlist",
         ActionSpec::CreateGallery { .. } => "action.create_gallery",
+        // 修改点(S6-04): 补齐桌面端动作本地化键映射（加密上传与加密邮件）
+        ActionSpec::Upload { .. } => "action.upload",
+        ActionSpec::SendMail { .. } => "action.send_mail",
         ActionSpec::Unknown(_) => "action.unsupported",
     }
 }

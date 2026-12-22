@@ -79,8 +79,9 @@ const MAX_PATH_UTF16: usize = 32_000;
 const MAX_CMD_LINE_UTF16: usize = 32_767;
 const MAX_LINK_TEXT: usize = 32_768;
 const MAX_SHORTCUT_BYTES: usize = 1024 * 1024;
-const CLIPBOARD_OPEN_ATTEMPTS: usize = 10;
-const CLIPBOARD_RETRY_DELAY: Duration = Duration::from_millis(10);
+// 修改点：适当放宽剪贴板打开争用重试窗口（总上限 ~500ms），仅对 ERROR_ACCESS_DENIED 重试，缓解 Windows 剪贴板监听器瞬时锁争用
+const CLIPBOARD_OPEN_ATTEMPTS: usize = 25;
+const CLIPBOARD_RETRY_DELAY: Duration = Duration::from_millis(20);
 const WINDOWS_TO_UNIX_EPOCH_SECS: i128 = 11_644_473_600;
 const TICKS_PER_SECOND: i128 = 10_000_000;
 const DRIVE_REMOVABLE: u32 = 2;
@@ -689,9 +690,13 @@ impl ClipboardGuard {
             match unsafe { OpenClipboard(HWND::default()) } {
                 Ok(()) => return Ok(Self),
                 Err(err) => {
+                    // 修改点：仅当 ERROR_ACCESS_DENIED（另一进程短暂占用剪贴板）时重试，其它错误立即返回
+                    let is_busy = err.code() == ERROR_ACCESS_DENIED.to_hresult();
                     last_err = Some(err);
-                    if attempt + 1 < CLIPBOARD_OPEN_ATTEMPTS {
+                    if is_busy && attempt + 1 < CLIPBOARD_OPEN_ATTEMPTS {
                         std::thread::sleep(CLIPBOARD_RETRY_DELAY);
+                    } else {
+                        break;
                     }
                 }
             }
@@ -866,7 +871,8 @@ pub fn read_clipboard_text() -> Result<Option<String>, PlatformError> {
     // SAFETY: locked buffer is readable for `byte_len` bytes until `lock` drops.
     let raw_bytes = unsafe { std::slice::from_raw_parts(lock.ptr.cast::<u8>(), unit_len * 2) };
     let mut units = Vec::with_capacity(unit_len);
-    for pair in raw_bytes.chunks_exact(2) {
+    // 修改点(S6-02): 按 rust 1.93 Clippy 要求改为 as_chunks::<2>()
+    for pair in raw_bytes.as_chunks::<2>().0 {
         let u = u16::from_le_bytes([pair[0], pair[1]]);
         if u == 0 {
             break;
@@ -1206,17 +1212,18 @@ fn quote_windows_arg(out: &mut Vec<u16>, arg: &str) {
             slashes += 1;
             continue;
         }
+        // 修改点(S6-02): 按 rust 1.93 Clippy 要求改为 repeat_n
         if unit == u16::from(b'"') {
-            out.extend(std::iter::repeat(u16::from(b'\\')).take(slashes * 2 + 1));
+            out.extend(std::iter::repeat_n(u16::from(b'\\'), slashes * 2 + 1));
             out.push(unit);
             slashes = 0;
         } else {
-            out.extend(std::iter::repeat(u16::from(b'\\')).take(slashes));
+            out.extend(std::iter::repeat_n(u16::from(b'\\'), slashes));
             out.push(unit);
             slashes = 0;
         }
     }
-    out.extend(std::iter::repeat(u16::from(b'\\')).take(slashes * 2));
+    out.extend(std::iter::repeat_n(u16::from(b'\\'), slashes * 2));
     out.push(u16::from(b'"'));
 }
 

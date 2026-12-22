@@ -59,6 +59,20 @@ function normalizeRuleIntegers(rule: Rule) {
         const trimmed = a.modified_unix_seconds.trim();
         a.modified_unix_seconds = trimmed.length === 0 ? null : parseBoundedInteger(trimmed, true);
       }
+    } else if (a.type === "upload" || a.type === "send_mail") {
+      // 修改点(S6-04): 规范化网络动作端口为 1..=65535 整数，并在非 SFTP 协议下清理 host_key_sha256
+      if (typeof a.port === "string") {
+        const parsed = parseBoundedInteger(a.port, false);
+        if (typeof parsed !== "number" || parsed < 1 || parsed > 65535) throw "rules.integer";
+        a.port = parsed;
+      }
+      if (a.type === "upload") {
+        if (a.protocol !== "sftp") {
+          a.host_key_sha256 = null;
+        } else if (typeof a.host_key_sha256 === "string" && a.host_key_sha256.trim().length === 0) {
+          a.host_key_sha256 = null;
+        }
+      }
     }
   }
 }
@@ -114,6 +128,9 @@ export const actions = [
   "create_list",
   "create_playlist",
   "create_gallery",
+  // 修改点(S6-04): 补齐 21/21 动作：强制加密远程上传与加密邮件发送
+  "upload",
+  "send_mail",
 ];
 export function action(type: string): Item {
   const base: Item = { type, on_error: "stop" };
@@ -160,6 +177,34 @@ export function action(type: string): Item {
       return { ...base, destination: "", format: "m3u8", conflict_policy: "rename_new" };
     case "create_gallery":
       return { ...base, destination: "", title: "", conflict_policy: "rename_new" };
+    case "upload":
+      // 修改点(S6-04): 默认强制加密上传为 SFTP，禁止明文 FTP
+      return {
+        ...base,
+        protocol: "sftp",
+        host: "",
+        port: 22,
+        username: "",
+        remote_path: "/uploads/{filename}",
+        secret_ref: "",
+        host_key_sha256: "",
+        overwrite: false,
+      };
+    case "send_mail":
+      // 修改点(S6-04): 默认强制加密发信为 SMTPS，禁止明文 SMTP
+      return {
+        ...base,
+        security: "smtps",
+        host: "",
+        port: 465,
+        username: "",
+        from: "",
+        to: [],
+        subject: "[HAJIMI-Drop] {filename}",
+        body: "{filename}",
+        attach_source: true,
+        secret_ref: "",
+      };
     default:
       return { ...base, destination: "", conflict_policy: "rename_new" };
   }

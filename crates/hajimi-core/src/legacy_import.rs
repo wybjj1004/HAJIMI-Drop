@@ -346,6 +346,13 @@ pub fn import_legacy_dropit_ini(input: &str) -> Result<LegacyImport, CoreError> 
                         "unsafe_unknown_or_incomplete_action",
                     )?,
                 },
+                // 修改点(S6-01): 旧版 DropIt Upload / Send by Mail 含明文或 RC4 凭据与不确定加密模式，
+                // 一律 fail-closed 降级为不透明未审批动作并提示用户手工配置加密通道与 secret_ref，绝不自动外联。
+                "upload" | "send by mail" => downgrade_to_unknown(
+                    &mut result.warnings,
+                    "legacy_network_rejected",
+                    "legacy_network_action_requires_manual_setup",
+                )?,
                 // All old Delete modes remain opaque, including missing/unknown recycle settings.
                 // This cannot become permanent-delete or external-script authority on re-enable.
                 _ => downgrade_to_unknown(

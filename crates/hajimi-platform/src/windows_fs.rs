@@ -123,7 +123,8 @@ impl WindowsFs {
                 use crate::PlatformErrorKind;
                 io::Error::from(match e.kind {
                     PlatformErrorKind::PermissionDenied => io::ErrorKind::PermissionDenied,
-                    PlatformErrorKind::Unavailable => io::ErrorKind::Unsupported,
+                    PlatformErrorKind::Unavailable
+                    | PlatformErrorKind::ResourceManagerUnavailable => io::ErrorKind::Unsupported,
                     PlatformErrorKind::InvalidInput => io::ErrorKind::InvalidInput,
                     PlatformErrorKind::Io => io::ErrorKind::Other,
                 })

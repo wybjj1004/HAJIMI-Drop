@@ -931,6 +931,18 @@ fn rule_action_template_needs(rule: &Rule) -> ActionTemplateNeeds {
                 destination_dir, ..
             } => destination_dir,
             ActionSpec::Rename { template, .. } => template,
+            // 修改点(S6-01): 识别 Upload 远程路径与 SendMail 主题/正文模板中的惰性元数据需求
+            ActionSpec::Upload { remote_path, .. } => remote_path,
+            ActionSpec::SendMail { subject, body, .. } => {
+                for tpl in [subject, body] {
+                    if let Ok(parsed) = Template::parse(tpl) {
+                        needs.uses_hash |= parsed.uses_hash();
+                        needs.uses_id3 |= parsed.uses_id3();
+                        needs.uses_exif |= parsed.uses_exif();
+                    }
+                }
+                continue;
+            }
             ActionSpec::Delete { .. }
             | ActionSpec::Ignore { .. }
             | ActionSpec::CopyToClipboard { .. }

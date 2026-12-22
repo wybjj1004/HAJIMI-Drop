@@ -131,6 +131,7 @@
     "preview_output_multi": "Multi-file output ({count})",
     "preview_output_multi_list": "View all {count} planned output files",
     "preview_output_batch": "Batch aggregate output",
+    "preview_output_remote": "Encrypted remote target",
     "preview_output_side_effect": "Side effect only (no destination file)",
     "updater_title": "Application Updates",
     "updater_card_title": "Manual signed update check",
@@ -341,6 +342,8 @@
     "create_list": "Create List",
     "create_playlist": "Create Playlist",
     "create_gallery": "Create Gallery",
+    "upload": "Encrypted Upload",
+    "send_mail": "Encrypted Email",
     "secret_ref_invalid": "Invalid credential reference: use 1–128 ASCII letters, digits, or . _ -",
     "unsupported": "Unsupported action: {action_type}; execution is blocked"
   },
@@ -412,7 +415,11 @@
       "invalid_shortcut_extension": "Shortcut destination must end with .lnk",
       "print_target_blocked": "Executable and script files cannot be sent to Print",
       "split_rename_unsupported": "Split cannot automatically rename colliding part files; choose Skip, Overwrite, or TrashExisting",
-      "join_parts_invalid": "Split parts or manifest could not be verified for joining"
+      "join_parts_invalid": "Split parts or manifest could not be verified for joining",
+      "invalid_network_port": "Invalid network port (must be 1–65535)",
+      "invalid_network_username": "Network username cannot be empty or contain control characters",
+      "upload_size_limit": "File exceeds the 256 MiB encrypted upload size limit",
+      "mail_attachment_limit": "Email attachment exceeds the 25 MiB size limit"
     }
   },
   "legacy_import": {
@@ -459,10 +466,13 @@
       "clipboard_write": "Write clipboard",
       "file_properties": "Change file properties",
       "print": "Print file",
-      "open_with": "Open with application"
+      "open_with": "Open with application",
+      "network_upload": "Encrypted remote upload",
+      "mail_send": "Encrypted email send"
     },
     "reasons": {
       "unavailable": "System feature unavailable",
+      "resource_manager_unavailable": "Windows transaction manager is unavailable; enable the KtmRm service and try again",
       "permission_denied": "Permission denied",
       "invalid_input": "Invalid input",
       "io": "System I/O error"
@@ -495,7 +505,9 @@
     "external_script": "High Risk: Runs external program or script",
     "print_action": "High Risk: Sends files to the system print queue",
     "delete_source": "High Risk: Deletes the source file or parts after completion",
-    "replace_existing": "High Risk: Replaces or trashes an existing target"
+    "replace_existing": "High Risk: Replaces or trashes an existing target",
+    "network_upload": "High Risk: Uploads files to a remote server over an encrypted channel (cannot be undone)",
+    "network_mail": "High Risk: Sends files or messages to external email recipients over TLS (cannot be undone)"
   },
   "fs": {
     "operation_failed": "File operation failed: {reason}; target committed: {committed}",
@@ -571,6 +583,7 @@
       "unsupported_or_missing_rules": "Conditions are missing or unsupported",
       "unsafe_unknown_or_incomplete_action": "Action is unsupported, incomplete or requires authorization",
       "legacy_rc4_crypto_unsupported": "Legacy RC4 / .fcrt encryption is insecure and was refused; configure modern AEAD encryption with a credential reference instead",
+      "legacy_network_action_requires_manual_setup": "Legacy upload or email action may use plaintext transport or lack encryption settings and was disabled; configure an encrypted Upload (SFTP/FTPS) or SendMail (SMTPS/STARTTLS) rule manually",
       "high_risk_action_requires_review": "High-risk action remains disabled and requires manual review before enabling",
       "import_disabled_pending_review": "Imported rule is disabled pending review",
       "profile_metadata_not_imported": "Profile metadata was not imported",
@@ -677,7 +690,20 @@
       "hidden": "Hidden",
       "modified_unix_seconds": "Modified time (Unix seconds)",
       "executable": "Executable (.exe)",
-      "title": "Gallery title"
+      "title": "Gallery title",
+      "protocol": "Encrypted protocol",
+      "security": "TLS security",
+      "host": "Server host",
+      "port": "Port",
+      "username": "Username",
+      "remote_path": "Remote path template",
+      "host_key_sha256": "Host key SHA-256 fingerprint",
+      "overwrite": "Overwrite existing remote file",
+      "from": "Sender email",
+      "to": "Recipients",
+      "subject": "Subject",
+      "body": "Message body",
+      "attach_source": "Attach matched file"
     },
     "enum": {
       "equal": "Equal",
@@ -717,7 +743,12 @@
       "album": "Album",
       "year": "Year",
       "genre": "Genre",
-      "track": "Track"
+      "track": "Track",
+      "sftp": "SFTP (SSH encrypted)",
+      "ftps_explicit": "FTPS Explicit TLS (AUTH TLS)",
+      "ftps_implicit": "FTPS Implicit TLS (port 990)",
+      "smtps": "SMTPS Implicit TLS (port 465)",
+      "starttls": "SMTP Mandatory STARTTLS (port 587)"
     },
     "conditions": "Match conditions",
     "actions": "Actions in order",
@@ -836,6 +867,19 @@
     "secret_dialog_deleted": "Credential removed from Windows Credential Manager.",
     "secret_dialog_mismatch": "Passphrases do not match. Please try again.",
     "secret_dialog_failed": "Could not update Windows Credential Manager. Check Windows Credential Vault availability.",
+    "secret_dialog_mode": "Credential type",
+    "secret_dialog_mode_password": "Password / Passphrase",
+    "secret_dialog_mode_ssh_key": "SSH Private Key (PEM)",
+    "secret_dialog_ssh_key": "SSH private key (PEM)",
+    "secret_dialog_ssh_key_placeholder": "Paste -----BEGIN OPENSSH PRIVATE KEY----- private key",
+    "secret_dialog_ssh_key_hint": "Ed25519 private keys (~419 bytes) are recommended; total credential size must not exceed the 2560-byte Windows Credential Manager limit.",
+    "secret_dialog_ssh_key_empty": "SSH private key cannot be empty.",
+    "secret_dialog_ssh_passphrase": "Key passphrase (optional)",
+    "secret_dialog_ssh_passphrase_placeholder": "Leave blank if key is unencrypted",
+    "host_key_sha256_hint": "Required: server SSH host key SHA-256 fingerprint (SHA256:<base64> or 64-char hex) to prevent MITM attacks.",
+    "remote_path_hint": "POSIX remote path template (supports template variables such as date and filename); '..' traversal is blocked.",
+    "mail_to_hint": "One recipient email per line or separated by commas (up to 20)",
+    "mail_body_hint": "Plain text body; supports template variables such as filename, date, and parent folder.",
     "advanced_toggle": "Advanced conditions & multi-step pipeline",
     "advanced_summary": "{conditions} condition(s) · {actions} action(s)",
     "opaque_quick_hint": "The primary action is a preserved custom action. Inspect it in Advanced below.",
@@ -878,7 +922,33 @@
     "rng_failed": "Could not obtain cryptographically secure random bytes from the operating system.",
     "kdf_failed": "Key derivation failed.",
     "secret_missing": "Referenced credential was not found in the system vault.",
+    "secret_too_large": "Credential exceeds the Windows Credential Manager size limit ({max_bytes} bytes); for SSH keys, use a compact Ed25519 key.",
     "store_unavailable": "System credential vault is currently unavailable. Check Windows Credential Manager."
+  },
+  "network": {
+    "host_invalid": "Server hostname is invalid or contains disallowed characters.",
+    "host_blocked": "Target host address was blocked by security policy (loopback, link-local, cloud metadata, broadcast, and multicast addresses are forbidden).",
+    "host_key_required": "SFTP requires a pinned server host key SHA-256 fingerprint.",
+    "host_key_invalid": "Invalid SSH host key fingerprint format (expected SHA256:<base64> or 64-char hex).",
+    "host_key_unexpected": "FTPS uses TLS certificate verification and does not accept an SSH host key fingerprint.",
+    "host_key_mismatch": "Server SSH host key fingerprint did not match the pinned fingerprint; connection aborted before authentication.",
+    "remote_path_invalid": "Invalid remote path (must be a non-empty POSIX file path without '..' or control characters).",
+    "invalid_remote_path": "Invalid remote path (must be a non-empty POSIX file path without '..' or control characters).",
+    "email_invalid": "Invalid email address or disallowed newline/control characters.",
+    "recipients_invalid": "Invalid recipient count (1–20 valid email addresses required).",
+    "mail_subject_invalid": "Invalid email subject (no control/newline characters; maximum 256 bytes).",
+    "mail_body_invalid": "Invalid email body (no disallowed control characters; maximum 64 KiB).",
+    "mail_build_failed": "Could not construct a safe MIME email message. Check sender, recipients, subject, and body.",
+    "invalid_credential": "Credential payload is invalid or contains disallowed characters; update it in the system vault.",
+    "resolve_failed": "Could not resolve the remote server hostname. Check the hostname and network connectivity.",
+    "connect_failed": "Could not connect to the remote server. Check the host, port, and firewall settings.",
+    "tls_failed": "TLS handshake or certificate verification failed; plaintext fallback is never allowed.",
+    "auth_failed": "Remote server authentication failed. Verify the username and stored vault credential.",
+    "remote_exists": "Remote file already exists and overwrite is disabled.",
+    "payload_too_large": "Transfer payload exceeds the safety size limit.",
+    "transfer_failed": "An error occurred during encrypted transfer. Check remote permissions and network connectivity.",
+    "timeout": "Remote network operation timed out and was aborted safely.",
+    "cancelled": "Remote network operation was cancelled."
   },
   "split_join": {
     "invalid_chunk_size": "Chunk size is invalid (minimum 4096 bytes).",

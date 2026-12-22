@@ -16,6 +16,9 @@ export const choices: Record<string, string[]> = {
   conflict_policy: ["rename_new", "skip", "overwrite", "trash_existing"],
   mode: ["paths", "names", "files"],
   audio_tag: ["title", "artist", "album", "year", "genre", "track"],
+  // 修改点(S6-04): 强制加密传输协议选项（无明文 FTP / 无明文 SMTP）
+  protocol: ["sftp", "ftps_explicit", "ftps_implicit"],
+  security: ["smtps", "starttls"],
 };
 
 export const listFormats = ["txt", "csv", "json", "markdown", "html"] as const;

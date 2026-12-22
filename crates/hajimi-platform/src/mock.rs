@@ -2,11 +2,15 @@
 
 use crate::{
     AutostartProvider, ClipboardContent, ClipboardProvider, FileLockProbe, FilePropertiesProvider,
-    FilePropertiesUpdate, HttpsClient, OpenWithProvider, PlatformError, PlatformErrorKind,
-    PlatformOperation, PrintProvider, SecretStore, SendToProvider, ShortcutProvider,
-    ShortcutRequest, TrashProvider, UpdaterError,
+    FilePropertiesUpdate, HttpsClient, MailSendProvider, NetworkUploadProvider, OpenWithProvider,
+    PlatformError, PlatformErrorKind, PlatformOperation, PrintProvider, SecretStore,
+    SendToProvider, ShortcutProvider, ShortcutRequest, TrashProvider, UpdaterError,
 };
 use hajimi_core::updater::validate_https_url;
+use hajimi_core::{
+    LocalizedMessage, MailSendRequest, OperationControl, SmtpSecurity, UploadFileRequest,
+    UploadProtocol,
+};
 use std::collections::{BTreeMap, BTreeSet};
 use std::fs::{self, OpenOptions};
 use std::io::Write;
@@ -39,6 +43,34 @@ pub struct RecordedOpenWith {
     pub target: PathBuf,
 }
 
+/// 修改点(S6-02): 记录脱敏后的模拟加密上传调用（严禁记录任何凭据载荷）
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct RecordedUpload {
+    pub protocol: UploadProtocol,
+    pub host: String,
+    pub port: u16,
+    pub username: String,
+    pub remote_path: String,
+    pub host_key_sha256: Option<[u8; 32]>,
+    pub overwrite: bool,
+    pub payload: Vec<u8>,
+}
+
+/// 修改点(S6-02): 记录脱敏后的模拟加密邮件发送调用（严禁记录任何凭据载荷）
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct RecordedMail {
+    pub security: SmtpSecurity,
+    pub host: String,
+    pub port: u16,
+    pub username: String,
+    pub from: String,
+    pub to: Vec<String>,
+    pub subject: String,
+    pub body: String,
+    pub attachment_name: Option<String>,
+    pub attachment_bytes: Option<Vec<u8>>,
+}
+
 #[derive(Default)]
 struct MockActionState {
     shortcuts: Vec<RecordedShortcut>,
@@ -46,6 +78,8 @@ struct MockActionState {
     property_changes: Vec<RecordedPropertyChange>,
     prints: Vec<PathBuf>,
     open_with: Vec<RecordedOpenWith>,
+    uploads: Vec<RecordedUpload>,
+    mails: Vec<RecordedMail>,
 }
 
 /// In-memory test support, not a production credential vault. Deliberately has no
@@ -124,6 +158,23 @@ impl MockPlatform {
             .lock()
             .unwrap_or_else(|e| e.into_inner())
             .open_with
+            .clone()
+    }
+
+    // 修改点(S6-02): 暴露模拟上传与模拟发信记录供核心与 CLI 测试断言
+    pub fn recorded_uploads(&self) -> Vec<RecordedUpload> {
+        self.actions
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .uploads
+            .clone()
+    }
+
+    pub fn recorded_mails(&self) -> Vec<RecordedMail> {
+        self.actions
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .mails
             .clone()
     }
 
@@ -437,6 +488,116 @@ impl hajimi_core::M2Services for MockPlatform {
     ) -> Result<(), hajimi_core::LocalizedMessage> {
         OpenWithProvider::open_with(self, executable, arguments, target)
             .map_err(crate::platform_error_to_localized)
+    }
+
+    // 修改点(S6-02): MockPlatform 接入加密上传与加密发信 M2Services 钩子
+    fn upload_file(
+        &self,
+        request: &UploadFileRequest<'_>,
+        reader: &mut dyn std::io::Read,
+        control: &mut dyn OperationControl,
+    ) -> Result<(), LocalizedMessage> {
+        NetworkUploadProvider::upload_file(self, request, reader, control)
+    }
+
+    fn send_mail(
+        &self,
+        request: &MailSendRequest<'_>,
+        attachment: Option<&mut dyn std::io::Read>,
+        control: &mut dyn OperationControl,
+    ) -> Result<(), LocalizedMessage> {
+        MailSendProvider::send_mail(self, request, attachment, control)
+    }
+}
+
+// 修改点(S6-02): MockPlatform 的离线加密上传与邮件发送测试双实现（支持故障注入与取消检查，不触网）
+fn check_mock_cancelled(control: &mut dyn OperationControl) -> Result<(), LocalizedMessage> {
+    let empty = std::path::Path::new("");
+    control
+        .checkpoint(hajimi_core::Checkpoint::CopyChunk, empty, empty)
+        .map_err(|_| LocalizedMessage::new("network.cancelled"))
+}
+
+impl NetworkUploadProvider for MockPlatform {
+    fn upload_file(
+        &self,
+        request: &UploadFileRequest<'_>,
+        reader: &mut dyn std::io::Read,
+        control: &mut dyn OperationControl,
+    ) -> Result<(), LocalizedMessage> {
+        check_mock_cancelled(control)?;
+        let valid = !request.host.is_empty()
+            && request.port > 0
+            && !request.username.is_empty()
+            && !request.remote_path.is_empty()
+            && !request.secret.is_empty();
+        self.check(PlatformOperation::NetworkUpload, valid)
+            .map_err(crate::platform_error_to_localized)?;
+        let mut payload = Vec::new();
+        reader
+            .read_to_end(&mut payload)
+            .map_err(|_| LocalizedMessage::new("network.transfer_failed"))?;
+        self.actions
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .uploads
+            .push(RecordedUpload {
+                protocol: request.protocol,
+                host: request.host.to_owned(),
+                port: request.port,
+                username: request.username.to_owned(),
+                remote_path: request.remote_path.to_owned(),
+                host_key_sha256: request.host_key_sha256,
+                overwrite: request.overwrite,
+                payload,
+            });
+        Ok(())
+    }
+}
+
+impl MailSendProvider for MockPlatform {
+    fn send_mail(
+        &self,
+        request: &MailSendRequest<'_>,
+        attachment: Option<&mut dyn std::io::Read>,
+        control: &mut dyn OperationControl,
+    ) -> Result<(), LocalizedMessage> {
+        check_mock_cancelled(control)?;
+        let valid = !request.host.is_empty()
+            && request.port > 0
+            && !request.username.is_empty()
+            && !request.from.is_empty()
+            && !request.to.is_empty()
+            && !request.secret.is_empty();
+        self.check(PlatformOperation::MailSend, valid)
+            .map_err(crate::platform_error_to_localized)?;
+        let attachment_bytes = match attachment {
+            Some(reader) => {
+                let mut bytes = Vec::new();
+                reader
+                    .read_to_end(&mut bytes)
+                    .map_err(|_| LocalizedMessage::new("network.transfer_failed"))?;
+                Some(bytes)
+            }
+            None => None,
+        };
+        self.actions
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .mails
+            .push(RecordedMail {
+                security: request.security,
+                host: request.host.to_owned(),
+                port: request.port,
+                username: request.username.to_owned(),
+                from: request.from.to_owned(),
+                to: request.to.to_vec(),
+                subject: request.subject.to_owned(),
+                body: request.body.to_owned(),
+                attachment_name: request.attachment_name.map(str::to_owned),
+                attachment_bytes,
+            });
+        Ok(())
     }
 }
 

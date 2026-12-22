@@ -157,6 +157,9 @@ export function isHighRiskAction(a: Item): boolean {
     || a.type === "print"
     || ((a.type === "encrypt" || a.type === "decrypt" || a.type === "split") && a.delete_source === true)
     || (a.type === "join" && a.delete_parts === true)
+    // 修改点(S6-04): 远程上传与加密发信均视为高危动作，需人工二次确认
+    || a.type === "upload"
+    || a.type === "send_mail"
   );
 }
 
@@ -168,7 +171,19 @@ export function summarizeActions(
   let destination: string | undefined;
   for (let i = rule.actions.length - 1; i >= 0; i--) {
     const a = rule.actions[i];
-    const target = typeof a.destination === "string"
+    const target = a.type === "upload"
+      ? (typeof a.host === "string" && a.host.trim()
+        ? `${String(a.protocol ?? "sftp")}://${a.host.trim()}${typeof a.remote_path === "string" ? a.remote_path.trim() : ""}`
+        : typeof a.remote_path === "string"
+        ? a.remote_path.trim()
+        : "")
+      : a.type === "send_mail"
+      ? (Array.isArray(a.to) && a.to.length > 0
+        ? `${String(a.to[0])}${a.to.length > 1 ? ` (+${a.to.length - 1})` : ""}`
+        : typeof a.host === "string"
+        ? a.host.trim()
+        : "")
+      : typeof a.destination === "string"
       ? a.destination.trim()
       : typeof a.destination_dir === "string"
       ? a.destination_dir.trim()

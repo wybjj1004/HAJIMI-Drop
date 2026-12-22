@@ -422,7 +422,14 @@ function browseExecutableButton(
   });
 }
 
-function openSecretRefDialog(secretRef: string, onStatusChange: (present: boolean) => void) {
+// 修改点(S6-04): 凭据对话框支持密码与 SFTP SSH 私钥切换，并前置校验 Win32 2560B 上限与销毁清空
+const MAX_WINDOWS_CREDENTIAL_BYTES = 2560;
+
+function openSecretRefDialog(
+  secretRef: string,
+  onStatusChange: (present: boolean) => void,
+  allowSshKey = false,
+) {
   const ref = secretRef.trim();
   const dialog = el("dialog", "", "secret-dialog");
   const title = el("h3", r("secret_dialog_title"));
@@ -432,6 +439,8 @@ function openSecretRefDialog(secretRef: string, onStatusChange: (present: boolea
 
   const statusLine = el("p", "", "secret-dialog-status");
   statusLine.setAttribute("role", "status");
+
+  let mode: "password" | "ssh_key" = "password";
 
   const passInput = el("input");
   passInput.type = "password";
@@ -445,9 +454,37 @@ function openSecretRefDialog(secretRef: string, onStatusChange: (present: boolea
   confirmInput.spellcheck = false;
   confirmInput.placeholder = r("secret_dialog_confirm_placeholder");
 
+  const passFields = el("div", "", "rule-grid");
+  passFields.append(
+    field(r("secret_dialog_passphrase"), passInput),
+    field(r("secret_dialog_confirm"), confirmInput),
+  );
+
+  const pemInput = el("textarea");
+  pemInput.autocomplete = "off";
+  pemInput.spellcheck = false;
+  pemInput.className = "mono-input";
+  pemInput.placeholder = r("secret_dialog_ssh_key_placeholder");
+
+  const keyPassInput = el("input");
+  keyPassInput.type = "password";
+  keyPassInput.autocomplete = "new-password";
+  keyPassInput.spellcheck = false;
+  keyPassInput.placeholder = r("secret_dialog_ssh_passphrase_placeholder");
+
+  const sshFields = el("div", "", "rule-grid");
+  sshFields.hidden = true;
+  sshFields.append(
+    field(r("secret_dialog_ssh_key"), pemInput),
+    el("p", r("secret_dialog_ssh_key_hint"), "field-hint"),
+    field(r("secret_dialog_ssh_passphrase"), keyPassInput),
+  );
+
   const clearInputs = () => {
     passInput.value = "";
     confirmInput.value = "";
+    pemInput.value = "";
+    keyPassInput.value = "";
   };
   const closeDialog = () => {
     clearInputs();
@@ -457,21 +494,41 @@ function openSecretRefDialog(secretRef: string, onStatusChange: (present: boolea
 
   const saveBtn = button(r("secret_dialog_save"), () => {
     void (async () => {
-      const value = passInput.value;
-      const confirm = confirmInput.value;
-      clearInputs();
-      if (!value) {
-        statusLine.textContent = t("crypto.empty_passphrase");
-        return;
+      let payload = "";
+      if (mode === "ssh_key") {
+        const pem = pemInput.value.trim();
+        const passphrase = keyPassInput.value;
+        clearInputs();
+        if (!pem) {
+          statusLine.textContent = r("secret_dialog_ssh_key_empty");
+          return;
+        }
+        const encodedObj: Record<string, string> = { kind: "ssh_key", private_key_pem: pem };
+        if (passphrase) encodedObj.passphrase = passphrase;
+        payload = JSON.stringify(encodedObj);
+      } else {
+        const value = passInput.value;
+        const confirm = confirmInput.value;
+        clearInputs();
+        if (!value) {
+          statusLine.textContent = t("crypto.empty_passphrase");
+          return;
+        }
+        if (value !== confirm) {
+          statusLine.textContent = r("secret_dialog_mismatch");
+          return;
+        }
+        payload = value;
       }
-      if (value !== confirm) {
-        statusLine.textContent = r("secret_dialog_mismatch");
+      const byteLength = new TextEncoder().encode(payload).length;
+      if (byteLength > MAX_WINDOWS_CREDENTIAL_BYTES) {
+        statusLine.textContent = t("crypto.secret_too_large", { max_bytes: MAX_WINDOWS_CREDENTIAL_BYTES });
         return;
       }
       saveBtn.disabled = true;
       deleteBtn.disabled = true;
       try {
-        await secretRefApi.set(ref, value);
+        await secretRefApi.set(ref, payload);
         onStatusChange(true);
         statusLine.textContent = r("secret_dialog_saved");
         closeDialog();
@@ -518,15 +575,23 @@ function openSecretRefDialog(secretRef: string, onStatusChange: (present: boolea
     dialog.remove();
   });
 
-  dialog.append(
-    title,
-    desc,
-    refRow,
-    field(r("secret_dialog_passphrase"), passInput),
-    field(r("secret_dialog_confirm"), confirmInput),
-    statusLine,
-    row(deleteBtn, cancelBtn, saveBtn),
-  );
+  dialog.append(title, desc, refRow);
+  if (allowSshKey) {
+    const modeSelect = select(
+      mode,
+      ["password", "ssh_key"],
+      (next) => {
+        mode = next === "ssh_key" ? "ssh_key" : "password";
+        clearInputs();
+        passFields.hidden = mode !== "password";
+        sshFields.hidden = mode !== "ssh_key";
+        statusLine.textContent = "";
+      },
+      (v) => r(v === "ssh_key" ? "secret_dialog_mode_ssh_key" : "secret_dialog_mode_password"),
+    );
+    dialog.append(field(r("secret_dialog_mode"), modeSelect));
+  }
+  dialog.append(passFields, sshFields, statusLine, row(deleteBtn, cancelBtn, saveBtn));
   document.body.append(dialog);
   dialog.showModal();
   passInput.focus();
@@ -595,12 +660,16 @@ function secretRefField(item: Item, hooks: SyncHooks) {
       text.focus();
       return;
     }
-    openSecretRefDialog(currentRef, (present) => {
-      if (item.secret_ref !== currentRef) return;
-      ++statusSequence;
-      statusBadge.textContent = r(present ? "secret_status_saved" : "secret_status_missing");
-      statusBadge.dataset.tone = present ? "ok" : "caution";
-    });
+    openSecretRefDialog(
+      currentRef,
+      (present) => {
+        if (item.secret_ref !== currentRef) return;
+        ++statusSequence;
+        statusBadge.textContent = r(present ? "secret_status_saved" : "secret_status_missing");
+        statusBadge.dataset.tone = present ? "ok" : "caution";
+      },
+      item.type === "upload" && item.protocol === "sftp",
+    );
   });
 
   const bar = el("div", "", "target-input-bar");
@@ -685,9 +754,19 @@ function editFields(item: Item, isPrimaryCondition: boolean, isPrimaryAction: bo
     fields.append(banner("warning", t("risk.print_action"), "error"));
   } else if (item.type === "open_with") {
     fields.append(banner("warning", t("risk.external_script"), "error"));
+  } else if (item.type === "upload") {
+    // 修改点(S6-04): 远程上传动作展示强制高危提示
+    fields.append(banner("warning", t("risk.network_upload"), "error"));
+  } else if (item.type === "send_mail") {
+    // 修改点(S6-04): 加密邮件动作展示强制高危提示
+    fields.append(banner("warning", t("risk.network_mail"), "error"));
   }
   for (const [key, value] of Object.entries(item)) {
     if (key === "type") continue;
+    // 修改点(S6-04): FTPS 走 TLS PKI，无需显示 SFTP 主机公钥指纹字段
+    if (item.type === "upload" && key === "host_key_sha256" && item.protocol !== "sftp") {
+      continue;
+    }
     const label = r(`action_fields.${key}`);
     const update = (v: unknown) => {
       item[key] = v;
@@ -768,6 +847,41 @@ function editFields(item: Item, isPrimaryCondition: boolean, isPrimaryAction: bo
       ctrl.classList.add("mono-input");
       box.append(field(label, ctrl), el("p", r("chunk_bytes_hint"), "field-hint"));
       fields.append(box);
+    } else if (key === "host_key_sha256" && item.type === "upload") {
+      // 修改点(S6-04): SFTP 主机公钥 SHA-256 指纹输入框与格式提示
+      const box = el("div", "", "template-field");
+      const ctrl = input(String(value ?? ""), (v) => update(v.trim()));
+      ctrl.classList.add("mono-input");
+      ctrl.placeholder = "SHA256:...";
+      box.append(field(label, ctrl), el("p", r("host_key_sha256_hint"), "field-hint"));
+      fields.append(box);
+    } else if (key === "remote_path" && item.type === "upload") {
+      // 修改点(S6-04): 远程上传路径模板输入框
+      const box = el("div", "", "template-field");
+      const ctrl = input(String(value ?? "/uploads/{filename}"), (v) => update(v));
+      ctrl.classList.add("mono-input");
+      ctrl.placeholder = "/uploads/{filename}";
+      box.append(field(label, ctrl), el("p", r("remote_path_hint"), "field-hint"));
+      fields.append(box);
+    } else if (key === "to" && item.type === "send_mail") {
+      // 修改点(S6-04): 邮件收件人列表（支持换行或逗号分隔）
+      const lines = Array.isArray(value) ? value.map((v) => String(v)).join("\n") : "";
+      const area = input(lines, (v) => {
+        const parsed = v.split(/[\r\n,]+/).map((line) => line.trim()).filter((line) => line.length > 0);
+        update(parsed);
+      }, true);
+      area.classList.add("mono-input");
+      area.placeholder = r("mail_to_hint");
+      fields.append(field(label, area));
+    } else if (key === "body" && item.type === "send_mail") {
+      // 修改点(S6-04): 邮件纯文本正文模板
+      const area = input(String(value ?? ""), (v) => update(v), true);
+      area.placeholder = r("mail_body_hint");
+      fields.append(field(label, area));
+    } else if (key === "port" && (item.type === "upload" || item.type === "send_mail")) {
+      const ctrl = input(String(value ?? ""), (v) => update(v.trim()));
+      ctrl.classList.add("mono-input");
+      fields.append(field(label, ctrl));
     } else if (typeof value === "boolean") {
       fields.append(check(label, value, (v) => {
         update(v);
@@ -784,8 +898,26 @@ function editFields(item: Item, isPrimaryCondition: boolean, isPrimaryAction: bo
         label,
         select(String(value), keyChoices, (v) => {
           update(v);
-          if (isPrimaryAction && key === "format") redraw();
-          else changed();
+          // 修改点(S6-04): 切换上传/邮件加密协议时自动同步标准默认端口并刷新可见字段
+          if (item.type === "upload" && key === "protocol") {
+            const curPort = Number(item.port);
+            if (!Number.isFinite(curPort) || [22, 21, 990].includes(curPort)) {
+              item.port = v === "sftp" ? 22 : v === "ftps_implicit" ? 990 : 21;
+            }
+            if (v !== "sftp") item.host_key_sha256 = null;
+            else if (item.host_key_sha256 === null || item.host_key_sha256 === undefined) item.host_key_sha256 = "";
+            redraw();
+          } else if (item.type === "send_mail" && key === "security") {
+            const curPort = Number(item.port);
+            if (!Number.isFinite(curPort) || [465, 587].includes(curPort)) {
+              item.port = v === "smtps" ? 465 : 587;
+            }
+            redraw();
+          } else if (isPrimaryAction && key === "format") {
+            redraw();
+          } else {
+            changed();
+          }
         }, (v) => r(`enum.${v}`)),
       ));
     } else {

@@ -51,6 +51,9 @@ impl Catalog {
                         ActionSpec::CreateList { .. } => "action.create_list",
                         ActionSpec::CreatePlaylist { .. } => "action.create_playlist",
                         ActionSpec::CreateGallery { .. } => "action.create_gallery",
+                        // 修改点(S6-03): 补齐 CLI 预览标签映射（加密上传与加密邮件）
+                        ActionSpec::Upload { .. } => "action.upload",
+                        ActionSpec::SendMail { .. } => "action.send_mail",
                         ActionSpec::Unknown(_) => "action.unsupported",
                     };
                     let (status, reason) = match &s.status {

@@ -180,6 +180,9 @@ pub(crate) fn has_secret_ref_with(
     Ok(present)
 }
 
+/// Win32 `CredWriteW` 凭据载荷上限（`CRED_MAX_CREDENTIAL_BLOB_SIZE` = 2560 字节）。
+pub(crate) const MAX_WINDOWS_CREDENTIAL_BLOB_BYTES: usize = 2560;
+
 pub(crate) fn set_secret_ref_with(
     store: &mut dyn SecretStore,
     secret_ref: &str,
@@ -188,6 +191,15 @@ pub(crate) fn set_secret_ref_with(
     validate_secret_ref(secret_ref).map_err(|e| e.message)?;
     if secret_bytes.is_empty() {
         return Err(LocalizedMessage::new("crypto.empty_passphrase"));
+    }
+    // 修改点(S6-04): 校验凭据体积不超过 Win32 Credential Manager 2560 字节上限，优先提示使用 Ed25519 私钥
+    if secret_bytes.len() > MAX_WINDOWS_CREDENTIAL_BLOB_BYTES {
+        let mut msg = LocalizedMessage::new("crypto.secret_too_large");
+        msg.params.insert(
+            "max_bytes".into(),
+            serde_json::json!(MAX_WINDOWS_CREDENTIAL_BLOB_BYTES),
+        );
+        return Err(msg);
     }
     store
         .set_secret(secret_ref, secret_bytes)
@@ -675,6 +687,21 @@ mod tests {
 
         // Empty passphrase is rejected cleanly without writing to store.
         let empty_secret = Zeroizing::new(Vec::new());
+        // 修改点(S6-04): 超出 Win32 CredWriteW 2560 字节上限时必须在落盘前返回 crypto.secret_too_large
+        let oversized = Zeroizing::new(vec![b'x'; MAX_WINDOWS_CREDENTIAL_BLOB_BYTES + 1]);
+        let too_large_err = match set_secret_ref_with(&mut store, "vault.big", &oversized) {
+            Err(err) => err,
+            Ok(()) => panic!("oversized secret must fail"),
+        };
+        assert_eq!(too_large_err.key, "crypto.secret_too_large");
+        assert_eq!(
+            too_large_err
+                .params
+                .get("max_bytes")
+                .and_then(|v| v.as_u64()),
+            Some(MAX_WINDOWS_CREDENTIAL_BLOB_BYTES as u64)
+        );
+        assert_eq!(has_secret_ref_with(&store, "vault.big"), Ok(false));
         let empty_err = match set_secret_ref_with(&mut store, "vault-key-1", &empty_secret) {
             Err(err) => err,
             Ok(_) => panic!("empty secret must fail"),

@@ -131,6 +131,7 @@
     "preview_output_multi": "多文件输出（{count} 个）",
     "preview_output_multi_list": "查看全部 {count} 个计划输出文件",
     "preview_output_batch": "批次汇总输出",
+    "preview_output_remote": "远程加密目标",
     "preview_output_side_effect": "仅执行副作用（不生成目标文件）",
     "updater_title": "应用更新",
     "updater_card_title": "手动检查签名更新",
@@ -341,6 +342,8 @@
     "create_list": "生成文件列表",
     "create_playlist": "生成播放列表",
     "create_gallery": "生成图片画廊",
+    "upload": "加密上传",
+    "send_mail": "加密发送邮件",
     "secret_ref_invalid": "密钥引用无效：仅允许 1–128 位 ASCII 字母、数字及 . _ -",
     "unsupported": "不支持的动作：{action_type}；已阻止执行"
   },
@@ -412,7 +415,11 @@
       "invalid_shortcut_extension": "快捷方式目标路径必须以 .lnk 结尾",
       "print_target_blocked": "出于安全保护，禁止将可执行文件或脚本发送到打印",
       "split_rename_unsupported": "分卷输出不支持自动重命名冲突分卷，请改用跳过、覆盖或移入回收站",
-      "join_parts_invalid": "无法校验用于合并的分卷清单或分卷文件"
+      "join_parts_invalid": "无法校验用于合并的分卷清单或分卷文件",
+      "invalid_network_port": "网络端口无效（必须为 1–65535）",
+      "invalid_network_username": "网络登录用户名不能为空且不能包含控制字符",
+      "upload_size_limit": "待上传文件超出 256 MiB 安全上限",
+      "mail_attachment_limit": "邮件附件超出 25 MiB 安全上限"
     }
   },
   "legacy_import": {
@@ -459,10 +466,13 @@
       "clipboard_write": "写入剪贴板",
       "file_properties": "修改文件属性",
       "print": "系统打印",
-      "open_with": "外部程序打开"
+      "open_with": "外部程序打开",
+      "network_upload": "远程加密上传",
+      "mail_send": "加密发送邮件"
     },
     "reasons": {
       "unavailable": "系统功能不可用",
+      "resource_manager_unavailable": "Windows 事务管理器不可用；请启用 KtmRm 服务后重试",
       "permission_denied": "权限不足",
       "invalid_input": "参数无效",
       "io": "系统读写错误"
@@ -495,7 +505,9 @@
     "external_script": "高危：运行外部程序或脚本",
     "print_action": "高危：发送文件到系统打印队列",
     "delete_source": "高危：处理完成后删除源文件或分卷",
-    "replace_existing": "高危：覆盖现有目标或将其移至回收站"
+    "replace_existing": "高危：覆盖现有目标或将其移至回收站",
+    "network_upload": "高危：通过加密网络将文件上传至远程服务器，不可撤销",
+    "network_mail": "高危：通过加密邮件将文件或信息发送给外部收件人，不可撤销"
   },
   "fs": {
     "operation_failed": "文件操作失败：{reason}；目标已提交：{committed}",
@@ -571,6 +583,7 @@
       "unsupported_or_missing_rules": "条件缺失或不支持",
       "unsafe_unknown_or_incomplete_action": "动作不支持、不完整或需要授权",
       "legacy_rc4_crypto_unsupported": "旧版 RC4 / .fcrt 加解密存在严重安全缺陷，已拒绝迁移；请改用现代 AEAD 加密并重新配置密钥引用",
+      "legacy_network_action_requires_manual_setup": "旧版上传或邮件动作可能含明文协议或缺失加密参数，已安全降级禁用；请手动新建加密上传（SFTP/FTPS）或加密发信（SMTPS/STARTTLS）规则",
       "high_risk_action_requires_review": "高危动作已保持禁用，启用前请人工核对目标与权限",
       "import_disabled_pending_review": "导入规则已禁用，须人工复核",
       "profile_metadata_not_imported": "Profile 元数据未导入",
@@ -677,7 +690,20 @@
       "hidden": "隐藏属性",
       "modified_unix_seconds": "修改时间（Unix 秒）",
       "executable": "可执行程序 (.exe)",
-      "title": "画廊标题"
+      "title": "画廊标题",
+      "protocol": "加密协议",
+      "security": "加密方式",
+      "host": "服务器地址",
+      "port": "端口",
+      "username": "用户名",
+      "remote_path": "远程路径模板",
+      "host_key_sha256": "主机公钥 SHA-256 指纹",
+      "overwrite": "覆盖远程同名文件",
+      "from": "发件人邮箱",
+      "to": "收件人列表",
+      "subject": "邮件主题",
+      "body": "邮件正文",
+      "attach_source": "将匹配文件作为附件发送"
     },
     "enum": {
       "equal": "等于",
@@ -717,7 +743,12 @@
       "album": "专辑",
       "year": "年份",
       "genre": "流派",
-      "track": "音轨号"
+      "track": "音轨号",
+      "sftp": "SFTP (SSH 加密)",
+      "ftps_explicit": "FTPS 显式 TLS (AUTH TLS)",
+      "ftps_implicit": "FTPS 隐式 TLS (端口 990)",
+      "smtps": "SMTPS 隐式 TLS (端口 465)",
+      "starttls": "SMTP 强制 STARTTLS (端口 587)"
     },
     "conditions": "匹配条件",
     "actions": "按顺序执行",
@@ -836,6 +867,19 @@
     "secret_dialog_deleted": "已从 Windows 凭据管理器删除该凭据。",
     "secret_dialog_mismatch": "两次输入的口令不一致，请重新确认。",
     "secret_dialog_failed": "无法更新 Windows 凭据管理器，请检查系统凭据服务状态。",
+    "secret_dialog_mode": "凭据类型",
+    "secret_dialog_mode_password": "密码 / 口令",
+    "secret_dialog_mode_ssh_key": "SSH 私钥 (PEM)",
+    "secret_dialog_ssh_key": "SSH 私钥内容 (PEM)",
+    "secret_dialog_ssh_key_placeholder": "粘贴 -----BEGIN OPENSSH PRIVATE KEY----- 私钥内容",
+    "secret_dialog_ssh_key_hint": "建议使用 Ed25519 私钥（约 419 字节），总长度须不超过 Windows 凭据库 2560 字节上限。",
+    "secret_dialog_ssh_key_empty": "SSH 私钥内容不能为空。",
+    "secret_dialog_ssh_passphrase": "私钥解密口令（可选）",
+    "secret_dialog_ssh_passphrase_placeholder": "若私钥未加密可留空",
+    "host_key_sha256_hint": "必填：填写服务端 SSH 主机公钥 SHA-256 指纹（支持 SHA256:<Base64> 或 64 位十六进制），防中间人攻击。",
+    "remote_path_hint": "POSIX 风格远程路径模板（如 /uploads/日期/文件名，可使用右侧模板变量），禁止包含 ..。",
+    "mail_to_hint": "每行或用逗号分隔一个收件人邮箱（最多 20 个）",
+    "mail_body_hint": "纯文本正文，支持文件名、日期、父目录等模板变量。",
     "advanced_toggle": "高级条件与多步流水线",
     "advanced_summary": "{conditions} 个条件 · {actions} 步动作",
     "opaque_quick_hint": "主要动作属于保留的自定义动作，请展开高级选项编辑。",
@@ -878,7 +922,33 @@
     "rng_failed": "无法从操作系统获取安全随机数。",
     "kdf_failed": "密钥派生失败。",
     "secret_missing": "系统凭据库中未找到指定的密钥引用。",
+    "secret_too_large": "凭据体积超出 Windows 凭据管理器上限（最大 {max_bytes} 字节）；若使用 SSH 私钥，请改用更紧凑的 Ed25519 私钥。",
     "store_unavailable": "系统凭据库暂时不可用，请检查 Windows 凭据管理器服务。"
+  },
+  "network": {
+    "host_invalid": "服务器主机名无效或包含非法字符。",
+    "host_blocked": "目标主机地址已被安全策略拦截（禁止连接环回、链路本地、云元数据或广播/多播地址）。",
+    "host_key_required": "SFTP 必须配置服务端主机公钥 SHA-256 指纹。",
+    "host_key_invalid": "SSH 主机公钥指纹格式无效（需为 SHA256:<Base64> 或 64 位十六进制）。",
+    "host_key_unexpected": "FTPS 使用 TLS 证书链校验，不应配置 SSH 主机公钥指纹。",
+    "host_key_mismatch": "SSH 主机公钥指纹与已固定指纹不匹配，已中止连接且未发送任何凭据。",
+    "remote_path_invalid": "远程路径无效（须为非空 POSIX 文件路径且禁止 .. 或控制字符）。",
+    "invalid_remote_path": "远程路径无效（须为非空 POSIX 文件路径且禁止 .. 或控制字符）。",
+    "email_invalid": "邮箱地址格式无效或包含禁止的换行/控制字符。",
+    "recipients_invalid": "收件人数量无效（需为 1–20 个有效邮箱地址）。",
+    "mail_subject_invalid": "邮件主题无效（不可包含换行/控制字符且最长 256 字节）。",
+    "mail_body_invalid": "邮件正文无效（不可包含非法控制字符且最长 64 KiB）。",
+    "mail_build_failed": "无法构造安全的 MIME 邮件内容，请检查发件人、收件人、主题与正文。",
+    "invalid_credential": "凭据格式无效或包含非法字符，请重新在系统凭据库中设置。",
+    "resolve_failed": "无法解析远程服务器域名，请检查主机名与网络连接。",
+    "connect_failed": "无法连接到远程服务器，请检查服务器地址、端口与防火墙设置。",
+    "tls_failed": "TLS 加密握手或证书校验失败，已拒绝降级为明文传输。",
+    "auth_failed": "远程服务器身份验证失败，请核对用户名与系统凭据库中的口令/私钥。",
+    "remote_exists": "远程目标文件已存在，且规则未允许覆盖。",
+    "payload_too_large": "待传输内容超出安全体积上限。",
+    "transfer_failed": "远程加密传输过程中发生错误，请检查服务端权限与网络状态。",
+    "timeout": "远程网络操作超时，已安全中止。",
+    "cancelled": "远程网络操作已取消。"
   },
   "split_join": {
     "invalid_chunk_size": "分卷大小无效，最小为 4096 字节。",
