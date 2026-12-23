@@ -176,13 +176,24 @@ impl IgnoreFilter {
         Self::parse_lines(&content, false, true)
     }
 
-    /// Returns `true` if `path` (relative to watch root or absolute) should be ignored.
+    /// Returns `true` if `path` (relative to watch root or absolute) should be ignored as a file.
     pub fn is_ignored(&self, path: &Path) -> bool {
         self.ignore_reason(path).is_some()
     }
 
+    /// Returns `true` if directory `path` (relative to watch root or absolute) should be ignored.
+    // 修改点(P1 .dropitignore 仅目录规则): 提供显式目录判定入口，配合 dir_only 规则避免误伤同名普通文件。
+    pub fn is_ignored_dir(&self, path: &Path) -> bool {
+        self.ignore_reason_for(path, true).is_some()
+    }
+
     /// Returns the specific ignore reason (`Builtin` temp/system file vs `.dropitignore` user rule).
     pub fn ignore_reason(&self, path: &Path) -> Option<IgnoreReason> {
+        self.ignore_reason_for(path, false)
+    }
+
+    /// Returns the specific ignore reason while honoring trailing-`/` directory-only rules.
+    pub fn ignore_reason_for(&self, path: &Path, is_dir: bool) -> Option<IgnoreReason> {
         if is_builtin_ignored(path) {
             return Some(IgnoreReason::Builtin);
         }
@@ -196,16 +207,24 @@ impl IgnoreFilter {
             .split('/')
             .filter(|s| !s.is_empty())
             .collect();
+        // 修改点(P1 .dropitignore 仅目录规则): 普通文件自身的末尾段不是目录，仅允许其祖先段参与 dir_only 规则匹配。
+        let dir_segments: &[&str] = if is_dir {
+            &segments[..]
+        } else if segments.len() > 1 {
+            &segments[..segments.len() - 1]
+        } else {
+            &[]
+        };
 
         for rule in &self.rules {
             if rule.dir_only {
                 let matched = if rule.match_full_path {
-                    (1..=segments.len()).any(|len| {
-                        let prefix = segments[..len].join("/");
+                    (1..=dir_segments.len()).any(|len| {
+                        let prefix = dir_segments[..len].join("/");
                         rule.pattern.is_match(&prefix)
                     })
                 } else {
-                    segments.iter().any(|seg| rule.pattern.is_match(seg))
+                    dir_segments.iter().any(|seg| rule.pattern.is_match(seg))
                 };
                 if matched {
                     return Some(IgnoreReason::DropitIgnore);

@@ -1135,3 +1135,123 @@ fn startup_reopen_cleans_orphaned_watch_extra_intents_for_split_parts() {
         0
     );
 }
+
+// 修改点(P1 观测去重/原子事务/目录待审回执前缀回归测试):
+// 1) has_observation 超过 8 条同名文件且分隔符不同仍命中去重；
+// 2) record_observations 遇非法条目原子回滚，不残留 Running 孤立 run；
+// 3) clear_resolved_review_receipts 在待审项为目录时保护其子树下 review_only 回执。
+#[test]
+fn observation_dedup_atomic_rollback_and_dir_review_receipt_prefix_work() {
+    use std::path::Path;
+    let f = Fixture::new();
+    let mut ledger = Ledger::open(f.db()).unwrap();
+
+    // 1. 超过 8 个同名不同子目录的观测记录 + 正反斜杠归一化
+    let mut items = Vec::new();
+    for i in 0..12 {
+        items.push((
+            SourceSnapshot {
+                path: format!(r"C:\Inbox\dir{i}\index.html"),
+                is_dir: false,
+                size: 100 + i as u64,
+                mtime_nanos: 1_000 + i as i128,
+            },
+            "_ignored",
+            LocalizedMessage::new("history.ignored_by_rule"),
+        ));
+    }
+    ledger.record_observations("p1", 1_000, &items).unwrap();
+
+    let slash_variant = SourceSnapshot {
+        path: "C:/Inbox/dir0/index.html".into(),
+        is_dir: false,
+        size: 100,
+        mtime_nanos: 1_000,
+    };
+    assert!(ledger.has_observation("_ignored", &slash_variant).unwrap());
+
+    // 2. 非法条目导致整个事务回滚，不产生 Running 孤立 run
+    let bad_items = vec![
+        (
+            SourceSnapshot {
+                path: r"C:\Inbox\good.txt".into(),
+                is_dir: false,
+                size: 1,
+                mtime_nanos: 2,
+            },
+            "_unmatched",
+            LocalizedMessage::new("history.unmatched"),
+        ),
+        (
+            SourceSnapshot {
+                path: "".into(),
+                is_dir: false,
+                size: 1,
+                mtime_nanos: 2,
+            },
+            "_unmatched",
+            LocalizedMessage::new("history.unmatched"),
+        ),
+    ];
+    assert!(ledger.record_observations("p1", 2_000, &bad_items).is_err());
+    let raw = Connection::open(f.db()).unwrap();
+    let running_runs: i64 = raw
+        .query_row(
+            "SELECT count(*) FROM runs WHERE status='\"running\"'",
+            [],
+            |r| r.get(0),
+        )
+        .unwrap();
+    assert_eq!(running_runs, 0);
+
+    // 3. 目录待审保护其子文件 review_only 回执，同目录下其他已结回执正常清理
+    let run = ledger.start_run("p1", 3_000).unwrap();
+    ledger
+        .enqueue_review(&ReviewDraft {
+            run_id: run,
+            chain_index: 0,
+            source: SourceSnapshot {
+                path: r"C:\Inbox\PendingDir".into(),
+                is_dir: true,
+                size: 0,
+                mtime_nanos: 10,
+            },
+            reason: LocalizedMessage::new("review.manual"),
+            created_at_ms: 3_000,
+        })
+        .unwrap();
+    let child_key = serde_json::to_string(&hajimi_core::watcher::normalize_components(Path::new(
+        r"C:\Inbox\PendingDir\nested.txt",
+    )))
+    .unwrap();
+    let resolved_key = serde_json::to_string(&hajimi_core::watcher::normalize_components(
+        Path::new(r"C:\Inbox\done.txt"),
+    ))
+    .unwrap();
+    let receipt_json = r#"{"size":10,"mtime_nanos":10,"sha256":null,"review_only":true}"#;
+    raw.execute(
+        "INSERT INTO watch_receipts(path, fingerprint) VALUES(?1, ?2)",
+        rusqlite::params![&child_key, receipt_json],
+    )
+    .unwrap();
+    raw.execute(
+        "INSERT INTO watch_receipts(path, fingerprint) VALUES(?1, ?2)",
+        rusqlite::params![&resolved_key, receipt_json],
+    )
+    .unwrap();
+    drop(raw);
+
+    let cleared = ledger
+        .clear_resolved_review_receipts(Path::new(r"C:\Inbox"))
+        .unwrap();
+    assert_eq!(cleared, 1);
+    let raw = Connection::open(f.db()).unwrap();
+    let remaining: Vec<String> = {
+        let mut stmt = raw.prepare("SELECT path FROM watch_receipts").unwrap();
+        stmt.query_map([], |r| r.get::<_, String>(0))
+            .unwrap()
+            .collect::<std::result::Result<Vec<_>, _>>()
+            .unwrap()
+    };
+    assert_eq!(remaining, vec![child_key]);
+}

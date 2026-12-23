@@ -461,7 +461,13 @@ impl Ledger {
                 let Ok(receipt) = decode::<StoredReceipt>(&raw_fp) else {
                     continue;
                 };
-                if receipt.review_only && !pending_paths.contains(&components) {
+                // 修改点(P1 待审回执前缀匹配): 待审项可能是目录，除精确路径外也保护其子树下的 review_only 回执。
+                let covered_by_pending = pending_paths.iter().any(|pending| {
+                    !pending.is_empty()
+                        && components.len() >= pending.len()
+                        && components[..pending.len()] == pending[..]
+                });
+                if receipt.review_only && !covered_by_pending {
                     to_delete.push(raw_key);
                 }
             }

@@ -309,3 +309,21 @@ fn nested_paused_or_non_recursive_child_blocks_fallthrough_to_parent_auto() {
         Some("parent-auto")
     );
 }
+
+// 修改点(P1 .dropitignore 仅目录规则测试): 验证 trailing '/' 规则只匹配目录及其子路径，不误匹配同名普通文件。
+#[test]
+fn dropitignore_trailing_slash_rules_match_directories_not_regular_files() {
+    let filter = IgnoreFilter::from_dropitignore_str("cache/\nnested/tmp/\n");
+
+    // 仅目录规则不匹配同名普通文件
+    assert!(!filter.is_ignored(Path::new("cache")));
+    assert!(!filter.is_ignored(Path::new("sub/cache")));
+    assert!(!filter.is_ignored(Path::new("nested/tmp")));
+
+    // 匹配目录本身及目录内子文件
+    assert!(filter.is_ignored_dir(Path::new("cache")));
+    assert!(filter.is_ignored_dir(Path::new("sub/cache")));
+    assert!(filter.is_ignored_dir(Path::new("nested/tmp")));
+    assert!(filter.is_ignored(Path::new("cache/item.bin")));
+    assert!(filter.is_ignored(Path::new("nested/tmp/scratch.dat")));
+}

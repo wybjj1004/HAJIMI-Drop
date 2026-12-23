@@ -141,7 +141,8 @@ pub struct WatchEngine {
     debounce_queue: HashMap<Vec<String>, PendingEntry>,
     self_move_suppressions: HashMap<Vec<String>, SelfMoveGuard>,
     seen_emitted: HashMap<Vec<String>, SeenEntry>,
-    observed_ignored: HashMap<Vec<String>, (PathBuf, FileSignature)>,
+    // 修改点(P1 observed_ignored 有界淘汰): 复用 SeenEntry 记录 seen_at，避免满容整表 clear() 引发突发刷屏。
+    observed_ignored: HashMap<Vec<String>, SeenEntry>,
     pending_ignored: Vec<IgnoredFile>,
     last_polled_sha256: HashMap<Vec<String>, (FileSignature, String)>,
     max_tracked_paths: usize,
@@ -332,7 +333,7 @@ impl WatchEngine {
         if folder.mode == MonitorMode::Paused {
             return;
         }
-        if self.check_ignored_file(&folder, &path, None) {
+        if self.check_ignored_file(&folder, &path, None, now) {
             return;
         }
         let key = normalize_components(&path);
@@ -365,10 +366,10 @@ impl WatchEngine {
                 .route(&entry.path)
                 .is_none_or(|owner| !folder_ids.contains(&owner.id))
         });
-        // 修改点(Step 5): 同步清理指定目录的 .dropitignore 去重记录与待发缓冲（避免同批重复推入）。
-        self.observed_ignored.retain(|_, (path, _)| {
+        // 修改点(Step 5 + P1): 同步清理指定目录的 .dropitignore 去重记录与待发缓冲（避免同批重复推入）。
+        self.observed_ignored.retain(|_, entry| {
             router
-                .route(path)
+                .route(&entry.path)
                 .is_none_or(|owner| !folder_ids.contains(&owner.id))
         });
         self.pending_ignored
@@ -398,6 +399,20 @@ impl WatchEngine {
         }
         let router = &self.router;
         self.seen_emitted.retain(|key, entry| {
+            let Some(owner) = router.route(&entry.path) else {
+                return false;
+            };
+            if owner.mode == MonitorMode::Paused {
+                return false;
+            }
+            if scanned_folders.contains(&owner.id) {
+                observed_keys.contains(key)
+            } else {
+                true
+            }
+        });
+        // 修改点(P1 observed_ignored 生命周期): rescan 同步清理已删除/已暂停/已移除目录的忽略去重记录。
+        self.observed_ignored.retain(|key, entry| {
             let Some(owner) = router.route(&entry.path) else {
                 return false;
             };
@@ -655,6 +670,8 @@ impl WatchEngine {
             let key = normalize_components(&path);
             self.debounce_queue.remove(&key);
             self.seen_emitted.remove(&key);
+            // 修改点(P1 observed_ignored 清理): 文件删除时同步移除忽略去重缓存。
+            self.observed_ignored.remove(&key);
             self.self_move_suppressions.remove(&key);
         }
         for path in incoming {
@@ -713,6 +730,9 @@ impl WatchEngine {
         if self.seen_emitted.len() > self.max_tracked_paths {
             self.evict_seen();
         }
+        if self.observed_ignored.len() > self.max_tracked_paths {
+            self.evict_observed_ignored();
+        }
     }
 
     fn evict_suppressions(&mut self, now: Instant) {
@@ -764,6 +784,29 @@ impl WatchEngine {
         }
     }
 
+    // 修改点(P1 observed_ignored 有界淘汰): 先剔除失效条目再按最老 seen_at 逐条淘汰，避免整表清空导致大量重复观测记录。
+    fn evict_observed_ignored(&mut self) {
+        let router = &self.router;
+        self.observed_ignored.retain(|_, entry| {
+            let Some(owner) = router.route(&entry.path) else {
+                return false;
+            };
+            owner.mode != MonitorMode::Paused
+                && read_file_signature(&entry.path) == Some(entry.signature)
+        });
+        while self.observed_ignored.len() >= self.max_tracked_paths {
+            let oldest = self
+                .observed_ignored
+                .iter()
+                .min_by_key(|(_, e)| e.seen_at)
+                .map(|(k, _)| k.clone());
+            let Some(oldest) = oldest else {
+                break;
+            };
+            self.observed_ignored.remove(&oldest);
+        }
+    }
+
     fn is_self_move_suppressed(&mut self, key: &[String], path: &Path, now: Instant) -> bool {
         let Some(guard) = self.self_move_suppressions.get(key).cloned() else {
             return false;
@@ -788,26 +831,32 @@ impl WatchEngine {
         false
     }
 
-    fn ignore_reason(&self, folder: &WatchFolder, path: &Path) -> Option<IgnoreReason> {
+    fn ignore_reason(
+        &self,
+        folder: &WatchFolder,
+        path: &Path,
+        is_dir: bool,
+    ) -> Option<IgnoreReason> {
         let rel = relative_to_root(&folder.path, path);
         self.ignore_filters
             .get(&folder.id)
-            .and_then(|filter| filter.ignore_reason(&rel))
+            .and_then(|filter| filter.ignore_reason_for(&rel, is_dir))
     }
 
-    fn is_ignored(&self, folder: &WatchFolder, path: &Path) -> bool {
-        self.ignore_reason(folder, path).is_some()
+    fn is_ignored_dir(&self, folder: &WatchFolder, path: &Path) -> bool {
+        self.ignore_reason(folder, path, true).is_some()
     }
 
-    // 修改点(Step 5): 检查文件是否被忽略；若命中用户 .dropitignore（排除系统临时 Builtin 噪音），
-    // 按 (normalized_path, size, mtime) 有界去重后记录到 pending_ignored。
+    // 修改点(Step 5 + P1): 检查文件是否被忽略；若命中用户 .dropitignore（排除系统临时 Builtin 噪音），
+    // 按 (normalized_path, size, mtime) 有界去重并逐条淘汰最老项后记录到 pending_ignored。
     fn check_ignored_file(
         &mut self,
         folder: &WatchFolder,
         path: &Path,
         pre_sig: Option<FileSignature>,
+        now: Instant,
     ) -> bool {
-        let Some(reason) = self.ignore_reason(folder, path) else {
+        let Some(reason) = self.ignore_reason(folder, path, false) else {
             return false;
         };
         if reason == IgnoreReason::DropitIgnore {
@@ -817,12 +866,21 @@ impl WatchEngine {
                 let already_recorded = self
                     .observed_ignored
                     .get(&key)
-                    .is_some_and(|(_, prev)| *prev == sig);
+                    .is_some_and(|prev| prev.signature == sig);
                 if !already_recorded {
-                    if self.observed_ignored.len() >= self.max_tracked_paths {
-                        self.observed_ignored.clear();
+                    if !self.observed_ignored.contains_key(&key)
+                        && self.observed_ignored.len() >= self.max_tracked_paths
+                    {
+                        self.evict_observed_ignored();
                     }
-                    self.observed_ignored.insert(key, (path.to_path_buf(), sig));
+                    self.observed_ignored.insert(
+                        key,
+                        SeenEntry {
+                            path: path.to_path_buf(),
+                            signature: sig,
+                            seen_at: now,
+                        },
+                    );
                     if self.pending_ignored.len() < self.max_tracked_paths {
                         self.pending_ignored.push(IgnoredFile {
                             folder_id: folder.id.clone(),
@@ -862,7 +920,7 @@ impl WatchEngine {
             }
             if meta.is_dir() {
                 if folder.recursive
-                    && !self.is_ignored(folder, &path)
+                    && !self.is_ignored_dir(folder, &path)
                     && !self.router.is_nested_watch_root(&path, &folder.id)
                 {
                     let _ = self.scan_dir(folder, &path, depth + 1, now, observed_keys);
@@ -877,13 +935,12 @@ impl WatchEngine {
             if self.router.route(&path).map(|f| f.id.as_str()) != Some(folder.id.as_str()) {
                 continue;
             }
-            let sig = metadata_to_signature(&meta);
-            if self.check_ignored_file(folder, &path, Some(sig)) {
-                continue;
-            }
-
             let key = normalize_components(&path);
             observed_keys.insert(key.clone());
+            let sig = metadata_to_signature(&meta);
+            if self.check_ignored_file(folder, &path, Some(sig), now) {
+                continue;
+            }
             if self.is_self_move_suppressed(&key, &path, now)
                 || self.debounce_queue.contains_key(&key)
             {

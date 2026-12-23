@@ -550,19 +550,21 @@ impl Ledger {
 
     /// Returns whether an identical observation (`rule_id`, `path`, `size`, `mtime_nanos`)
     /// has already been persisted, preventing duplicate `.dropitignore` rows across restarts.
-    // 修改点(Step 5): 跨重启/切换模式去重：同一内容未变更的 .dropitignore 忽略文件不重复写入历史。
+    // 修改点(Step 5 + P1 去重完整性): 去除 LIMIT 8 截断并用归一化路径组件比对，避免同名文件超 8 个或分隔符/大小写差异导致重复写入。
     pub fn has_observation(&self, rule_id: &str, source: &SourceSnapshot) -> Result<bool> {
         let filename = source.path.rsplit(['/', '\\']).next().unwrap_or_default();
+        let target_components = crate::watcher::normalize_components(Path::new(&source.path));
         let mut stmt = self.connection.prepare(
-            "SELECT payload FROM action_records WHERE rule_id=?1 AND filename=?2 ORDER BY id DESC LIMIT 8",
+            "SELECT payload FROM action_records WHERE rule_id=?1 AND filename=?2 AND json_extract(payload, '$.phase')='observation' ORDER BY id DESC",
         )?;
         let rows = stmt.query_map(params![rule_id, filename], |r| r.get::<_, String>(0))?;
         for row in rows {
             if let Ok(record) = decode::<ActionRecordDraft>(&row?) {
                 if record.phase == RecordPhase::Observation
-                    && record.source.path == source.path
                     && record.source.size == source.size
                     && record.source.mtime_nanos == source.mtime_nanos
+                    && crate::watcher::normalize_components(Path::new(&record.source.path))
+                        == target_components
                 {
                     return Ok(true);
                 }
@@ -574,7 +576,7 @@ impl Ledger {
     /// Records non-mutating observation entries (unmatched files, `.dropitignore`-ignored files,
     /// or rejected preview items) in an isolated completed run without writing `engine_events`
     /// or `watch_receipts`, keeping Undo, crash recovery, and ReviewAuthority completely untouched.
-    // 修改点(Step 5): 独立记录未匹配/被忽略/取消预览的观测条目（零 Schema 升级，不干扰撤销与待审）。
+    // 修改点(Step 5 + P1 事务原子性): 单事务原子写入 Completed run 与全部观测条目，避免中途失败残留 Running 孤立 run。
     pub fn record_observations(
         &mut self,
         profile_id: &str,
@@ -584,8 +586,21 @@ impl Ledger {
         if items.is_empty() {
             return Ok(None);
         }
-        let run_id = self.start_run(profile_id, now_ms)?;
+        nonempty(profile_id)?;
+        let tx = self
+            .connection
+            .transaction_with_behavior(TransactionBehavior::Immediate)?;
+        let completed_status = encode(&RunStatus::Completed)?;
+        let run_message = encode(&LocalizedMessage::new("history.observation_recorded"))?;
+        tx.execute(
+            "INSERT INTO runs(profile_id,started_at_ms,finished_at_ms,status,message) VALUES(?1,?2,?2,?3,?4)",
+            params![profile_id, now_ms, completed_status, run_message],
+        )?;
+        let run_id = tx.last_insert_rowid();
         for (idx, (source, rule_id, message)) in items.iter().enumerate() {
+            nonempty(&source.path)?;
+            nonempty(rule_id)?;
+            nonempty(&message.key)?;
             let draft = ActionRecordDraft {
                 run_id,
                 chain_index: idx as u32,
@@ -604,14 +619,19 @@ impl Ledger {
                 recorded_at_ms: now_ms,
                 related_record_id: None,
             };
-            self.record_action(&draft, None)?;
+            let payload = encode(&draft)?;
+            let filename = draft
+                .source
+                .path
+                .rsplit(['/', '\\'])
+                .next()
+                .unwrap_or_default();
+            tx.execute(
+                "INSERT INTO action_records(run_id,filename,rule_id,recorded_at_ms,related_record_id,payload) VALUES(?1,?2,?3,?4,?5,?6)",
+                params![run_id, filename, draft.rule_id, draft.recorded_at_ms, draft.related_record_id, payload],
+            )?;
         }
-        self.finish_run(
-            run_id,
-            now_ms,
-            RunStatus::Completed,
-            LocalizedMessage::new("history.observation_recorded"),
-        )?;
+        tx.commit()?;
         Ok(Some(run_id))
     }
     pub fn is_suppressed(&self, path: &str, rule_id: &str, now_ms: i64) -> Result<bool> {
