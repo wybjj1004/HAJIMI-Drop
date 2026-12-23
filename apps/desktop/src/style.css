@@ -1665,79 +1665,80 @@ button.danger:hover:enabled {
 }
 
 /* Rules & Profiles view — Classic DropIt Associations + Fluent */
+/* 修改点(P0 弹窗样式作用域修复): 将 #rules 通用表单/字段/按钮规则扩展到挂载于 body 的 3 类弹窗（:where 保持低特异性，不压过组件修饰类） */
 #rules {
   min-width: 0;
 }
 
-#rules h3,
-#rules h4 {
+:where(#rules, .rule-editor-dialog, .preset-library-dialog, .secret-dialog) h3,
+:where(#rules, .rule-editor-dialog, .preset-library-dialog, .secret-dialog) h4 {
   margin: 0;
   color: var(--text);
 }
 
-#rules h3 {
+:where(#rules, .rule-editor-dialog, .preset-library-dialog, .secret-dialog) h3 {
   font-size: 1rem;
   font-weight: 600;
 }
 
-#rules h4 {
+:where(#rules, .rule-editor-dialog, .preset-library-dialog, .secret-dialog) h4 {
   font-size: 0.875rem;
   font-weight: 600;
 }
 
-#rules button,
-#rules input:not([type="checkbox"]),
-#rules select,
-#rules textarea {
+:where(#rules, .rule-editor-dialog, .preset-library-dialog, .secret-dialog) button,
+:where(#rules, .rule-editor-dialog, .preset-library-dialog, .secret-dialog) input:not([type="checkbox"]),
+:where(#rules, .rule-editor-dialog, .preset-library-dialog, .secret-dialog) select,
+:where(#rules, .rule-editor-dialog, .preset-library-dialog, .secret-dialog) textarea {
   min-width: 0;
   max-width: 100%;
   padding: 6px 10px;
   border-radius: 5px;
 }
 
-#rules button {
+:where(#rules, .rule-editor-dialog, .preset-library-dialog, .secret-dialog) button {
   font-size: 0.83rem;
   overflow-wrap: anywhere;
 }
 
-#rules .icon-btn {
+:where(#rules, .rule-editor-dialog, .preset-library-dialog, .secret-dialog) .icon-btn {
   padding: 0 6px;
 }
 
-#rules .warning {
+:where(#rules, .rule-editor-dialog, .preset-library-dialog, .secret-dialog) .warning {
   color: var(--caution);
 }
 
-#rules input:not([type="checkbox"]),
-#rules textarea,
-#rules .rule-field select {
+:where(#rules, .rule-editor-dialog, .preset-library-dialog, .secret-dialog) input:not([type="checkbox"]),
+:where(#rules, .rule-editor-dialog, .preset-library-dialog, .secret-dialog) textarea,
+:where(#rules, .rule-editor-dialog, .preset-library-dialog, .secret-dialog) .rule-field select {
   width: 100%;
   background: var(--control);
   border: 1px solid var(--control-stroke);
   color: var(--text);
 }
 
-#rules input[readonly] {
+:where(#rules, .rule-editor-dialog, .preset-library-dialog, .secret-dialog) input[readonly] {
   background: var(--sheet);
   color: var(--text2);
 }
 
-#rules textarea {
+:where(#rules, .rule-editor-dialog, .preset-library-dialog, .secret-dialog) textarea {
   resize: vertical;
   min-height: 4.5rem;
 }
 
-#rules p,
-#rules label,
-#rules li {
+:where(#rules, .rule-editor-dialog, .preset-library-dialog, .secret-dialog) p,
+:where(#rules, .rule-editor-dialog, .preset-library-dialog, .secret-dialog) label,
+:where(#rules, .rule-editor-dialog, .preset-library-dialog, .secret-dialog) li {
   font-size: 0.85rem;
 }
 
-#rules .check {
+:where(#rules, .rule-editor-dialog, .preset-library-dialog, .secret-dialog) .check {
   font-weight: 500;
 }
 
-#rules .rule-field {
+:where(#rules, .rule-editor-dialog, .preset-library-dialog, .secret-dialog) .rule-field {
   display: grid;
   gap: 4px;
   min-width: 0;
@@ -2294,7 +2295,8 @@ button.danger:hover:enabled {
   gap: 4px;
 }
 
-#rules .placeholder-item {
+/* 修改点(P0 弹窗样式作用域修复): 使规则弹窗内的占位符项继承浅底配色，避免落入默认蓝底按钮导致 .placeholder-token 不可见 */
+:where(#rules, .rule-editor-dialog, .preset-library-dialog) .placeholder-item {
   display: flex;
   flex-wrap: wrap;
   align-items: center;
@@ -2309,7 +2311,7 @@ button.danger:hover:enabled {
   cursor: pointer;
 }
 
-#rules .placeholder-item:hover {
+:where(#rules, .rule-editor-dialog, .preset-library-dialog) .placeholder-item:hover {
   border-color: color-mix(in srgb, var(--accent) 45%, transparent);
   background: color-mix(in srgb, var(--accent) 10%, var(--sheet));
 }
@@ -2347,7 +2349,8 @@ button.danger:hover:enabled {
   gap: 4px;
 }
 
-#rules .preset-fill-btn {
+/* 修改点(P0 弹窗样式作用域修复): 预设按钮、token-chip 与 scroll-margin 同步覆盖规则编辑弹窗 */
+:where(#rules, .rule-editor-dialog, .preset-library-dialog) .preset-fill-btn {
   flex: 1 1 auto;
   min-width: 0;
   flex-direction: column;
@@ -2361,7 +2364,7 @@ button.danger:hover:enabled {
   font-weight: 500;
 }
 
-#rules .preset-append-btn {
+:where(#rules, .rule-editor-dialog, .preset-library-dialog) .preset-append-btn {
   flex: 0 0 auto;
   padding: 0 9px;
   font-weight: 700;
@@ -2499,7 +2502,7 @@ button.danger:hover:enabled {
   margin-top: 6px;
 }
 
-#rules .token-chip {
+:where(#rules, .rule-editor-dialog, .preset-library-dialog) .token-chip {
   font-family: "Cascadia Mono", Consolas, monospace;
   font-size: 0.74rem;
   padding: 3px 8px;
@@ -2509,7 +2512,7 @@ button.danger:hover:enabled {
   color: var(--accent);
 }
 
-#rules .token-chip:hover:enabled {
+:where(#rules, .rule-editor-dialog, .preset-library-dialog) .token-chip:hover:enabled {
   background: color-mix(in srgb, var(--accent) 12%, var(--card));
   border-color: color-mix(in srgb, var(--accent) 40%, transparent);
 }
@@ -2622,7 +2625,7 @@ button.danger:hover:enabled {
   display: block;
 }
 
-#rules :is(input, textarea, select, button, .rule-item, .rule-card) {
+:where(#rules, .rule-editor-dialog, .preset-library-dialog, .secret-dialog) :is(input, textarea, select, button, .rule-item, .rule-card) {
   scroll-margin-block: 1rem min(35vh, 9rem);
 }
 

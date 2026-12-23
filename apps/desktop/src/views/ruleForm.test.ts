@@ -521,3 +521,13 @@ test("action and condition picker groups cover every supported kind without dupl
     }
   }
 });
+
+// 修改点(P0 弹窗样式作用域回归测试): 确保挂载在 document.body 的规则弹窗不会因 #rules 作用域丢失表单与占位符样式。
+test("rule modal dialogs inherit shared form and placeholder styles in style.css", () => {
+  const css = readFileSync(new URL("../style.css", import.meta.url), "utf8");
+  assert.doesNotMatch(css, /^#rules\s+\.placeholder-item\b/m);
+  assert.doesNotMatch(css, /^#rules\s+\.rule-field\b/m);
+  assert.match(css, /:where\(#rules,\s*\.rule-editor-dialog,\s*\.preset-library-dialog\)\s+\.placeholder-item\b/);
+  assert.match(css, /:where\(#rules,\s*\.rule-editor-dialog,\s*\.preset-library-dialog,\s*\.secret-dialog\)\s+\.rule-field\b/);
+});
+

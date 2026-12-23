@@ -170,14 +170,13 @@ function watchForm(form: HTMLElement) {
   refresh.disabled = isWatchesDirty();
   refresh.prepend(icon("refresh"));
 
-  // 修改点(Step 2): 新增「立即扫描」与「全局暂停/恢复监控」按钮，补齐目录监控直观操作入口。
+  // 修改点(Step 2 + P1 工具栏脏态同步): 统一同步 refresh/rescanBtn/pauseBtn 禁用状态，编辑 .dropitignore 时同步禁用。
   const rescanBtn = button(t("monitor.rescan"), () => {
     void perform("watches", async () => {
       watches = await api.rescan();
       pruneIgnoreDrawers(ignoreDrawers, watches.folders);
     }, "monitor.rescanned");
   });
-  rescanBtn.disabled = isWatchesDirty() || !watches.folders.length || watches.paused;
   rescanBtn.prepend(icon("refresh"));
 
   const pauseBtn = button(
@@ -189,8 +188,15 @@ function watchForm(form: HTMLElement) {
       });
     },
   );
-  pauseBtn.disabled = isWatchesDirty();
   pauseBtn.prepend(icon("pause"));
+
+  const syncToolbarDisabled = () => {
+    const dirty = isWatchesDirty();
+    refresh.disabled = dirty;
+    rescanBtn.disabled = dirty || !watches.folders.length || watches.paused;
+    pauseBtn.disabled = dirty;
+  };
+  syncToolbarDisabled();
 
   const toolbar = node("div", "", "fluent-card view-toolbar");
   toolbar.append(group(add, rescanBtn, pauseBtn, refresh));
@@ -390,7 +396,8 @@ function watchForm(form: HTMLElement) {
         area.oninput = () => {
           const current = ignoreDrawers.get(w.id);
           if (current) current.text = area.value;
-          refresh.disabled = isWatchesDirty();
+          // 修改点(P1 工具栏脏态同步): 编辑 .dropitignore 时同步禁用立即扫描/暂停/刷新，防止丢弃未保存内容。
+          syncToolbarDisabled();
         };
         body.append(
           area,
