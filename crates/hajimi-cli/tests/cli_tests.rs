@@ -950,3 +950,77 @@ fn s5_r3_cli_ipc_outcome_length_mismatch_fails_closed() {
     assert_eq!(fs::read(c.root.join("in.txt")).unwrap(), b"sample");
     assert_eq!(fs::read(c.root.join("second.txt")).unwrap(), b"another");
 }
+
+// 修改点(P1 CLI 安全边界测试): 验证离线 CLI 保护同级桌面配置文件（watches.json/profiles.json/profile-*.json 等）
+// 且拒绝 UNC/设备路径与目录联接点作为 --config。
+#[test]
+fn cli_offline_protects_sibling_desktop_configs_and_rejects_unsafe_config_paths() {
+    let c = Case::new();
+    c.write("watches.json", r#"{"schema_version":1,"folders":[]}"#);
+    c.write(
+        "profile-work.json",
+        r#"{"schema_version":1,"id":"work","name":"Work","rules":[]}"#,
+    );
+
+    // 1. 不存在的同级应用配置文件不允许作为输出目标
+    for target_name in [
+        "profiles.json",
+        "floating.json",
+        "startup.json",
+        "language.txt",
+        "portable.flag",
+    ] {
+        c.profile(json!({"type":"rename","template":target_name}));
+        contains(&c.apply(1), &["cli.reserved_path"]);
+        c.untouched();
+    }
+
+    // 2. 已存在的同级应用配置文件与 profile-*.json 槽位不允许作为输入被移动/重命名，也不允许被覆盖
+    c.profile(json!({"type":"rename","template":"stolen.json"}));
+    for existing_name in ["watches.json", "profile-work.json"] {
+        let out = c.invoke(&["run", "--config", "p.json", "--apply", existing_name], 1);
+        contains(&out, &["cli.reserved_path"]);
+    }
+    c.profile(json!({"type":"rename","template":"watches.json","conflict_policy":"overwrite"}));
+    contains(&c.apply(1), &["cli.reserved_path"]);
+    assert!(c.root.join("watches.json").is_file());
+    assert!(c.root.join("profile-work.json").is_file());
+    c.untouched();
+
+    // 3. 拒绝 UNC 与 Win32 设备路径作为 --config
+    contains(
+        &c.invoke(&["check", "--config", r"\\server\share\profile.json"], 2),
+        &["cli.read_failed"],
+    );
+    contains(
+        &c.invoke(&["check", "--config", r"\\?\C:\profile.json"], 2),
+        &["cli.read_failed"],
+    );
+
+    // 4. 拒绝通过 NTFS 目录联接点读取 --config
+    let real_dir = c.root.join("real-cfg");
+    let link_dir = c.root.join("link-cfg");
+    fs::create_dir(&real_dir).unwrap();
+    fs::write(
+        real_dir.join("p.json"),
+        r#"{"schema_version":1,"id":"docs","name":"Docs","rules":[]}"#,
+    )
+    .unwrap();
+    let mklink = Command::new("cmd")
+        .args([
+            "/C",
+            "mklink",
+            "/J",
+            &link_dir.to_string_lossy(),
+            &real_dir.to_string_lossy(),
+        ])
+        .output()
+        .unwrap();
+    assert!(mklink.status.success(), "mklink /J failed: {mklink:?}");
+    let via_junction = link_dir.join("p.json");
+    contains(
+        &c.invoke(&["check", "--config", &via_junction.to_string_lossy()], 2),
+        &["cli.read_failed"],
+    );
+    let _ = fs::remove_dir(&link_dir);
+}

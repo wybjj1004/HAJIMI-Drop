@@ -28,10 +28,42 @@ fn now_ms() -> Result<i64> {
 }
 
 fn history(config: &Path) -> Result<PathBuf> {
+    if hajimi_platform::is_unsafe_external_path(config) {
+        return Err(Failure::invalid("cli.read_failed").at(config));
+    }
     config
         .to_str()
         .ok_or_else(|| Failure::invalid("cli.path_encoding"))?;
-    Ok(config.with_file_name("history.sqlite"))
+    let abs =
+        std::path::absolute(config).map_err(|_| Failure::invalid("cli.read_failed").at(config))?;
+    Ok(abs.with_file_name("history.sqlite"))
+}
+
+// 修改点(P1 CLI 安全边界): 打开 SQLite 前校验父目录及 history.sqlite{-wal,-shm,-journal} 均非 UNC/设备/重解析点。
+fn validate_local_ledger_paths(platform: &WindowsFs, db: &Path) -> Result<()> {
+    if hajimi_platform::is_unsafe_external_path(db) {
+        return Err(Failure::invalid("cli.read_failed").at(db));
+    }
+    if let Some(parent) = db.parent() {
+        let meta = platform
+            .inspect(parent)
+            .map_err(|_| Failure::invalid("cli.read_failed").at(parent))?;
+        if meta.kind != NodeKind::Directory {
+            return Err(Failure::invalid("cli.read_failed").at(parent));
+        }
+    }
+    for suffix in ["", "-wal", "-shm", "-journal"] {
+        let mut sidecar = db.as_os_str().to_owned();
+        sidecar.push(suffix);
+        let p = PathBuf::from(sidecar);
+        match platform.inspect(&p) {
+            Ok(meta) if meta.kind == NodeKind::File => {}
+            Ok(_) => return Err(Failure::invalid("cli.read_failed").at(&p)),
+            Err(err) if err.kind() == std::io::ErrorKind::NotFound => {}
+            Err(_) => return Err(Failure::invalid("cli.read_failed").at(&p)),
+        }
+    }
+    Ok(())
 }
 
 fn protect_app_files(
@@ -40,11 +72,38 @@ fn protect_app_files(
     config: &Path,
     db: &Path,
 ) -> Result<()> {
-    let mut reserved = vec![normalize_components(config), normalize_components(db)];
+    let abs_config = std::path::absolute(config).unwrap_or_else(|_| config.to_path_buf());
+    let mut reserved = vec![normalize_components(&abs_config), normalize_components(db)];
     for suffix in ["-wal", "-shm", "-journal"] {
         let mut sidecar = db.as_os_str().to_owned();
         sidecar.push(suffix);
         reserved.push(normalize_components(Path::new(&sidecar)));
+    }
+    // 修改点(P1 CLI 离线文件保护): 同步保护与 --config 同级的全部桌面应用配置及 profile-*.json 槽位文件。
+    if let Some(dir) = abs_config.parent() {
+        for sibling in [
+            "profile.json",
+            "profiles.json",
+            "watches.json",
+            "floating.json",
+            "startup.json",
+            "language.txt",
+            "portable.flag",
+        ] {
+            reserved.push(normalize_components(&dir.join(sibling)));
+        }
+        if let Ok(entries) = platform.children(dir) {
+            for entry in entries {
+                let is_profile_slot = entry
+                    .file_name()
+                    .and_then(|n| n.to_str())
+                    .map(|n| n.to_ascii_lowercase())
+                    .is_some_and(|n| n.starts_with("profile-") && n.ends_with(".json"));
+                if is_profile_slot {
+                    reserved.push(normalize_components(&entry));
+                }
+            }
+        }
     }
     let check_path = |path: &Path| -> Result<()> {
         let parts = normalize_components(path);
@@ -244,6 +303,7 @@ fn execute(ui: &Catalog, platform: &WindowsFs, plan: &ExecutionPlan, db: &Path) 
         return Err(Failure::failed("cli.no_match"));
     }
     let all_matched = selected.len() == plan.chains.len();
+    validate_local_ledger_paths(platform, db)?;
     let mut ledger = Ledger::open(db)?;
     let services = WindowsM2Services::new();
     let report = Executor::execute_auto_with_services(
@@ -338,8 +398,11 @@ pub fn undo(ui: &Catalog, config: &Path, id: i64) -> Result<()> {
     // Rules may have changed since execution. Bind only the profile identity.
     let profile = Profile::from_json(super::read(config)?.trim_start_matches('\u{feff}'))?;
     let path = history(config)?;
-    if !path.is_file() {
-        return Err(Failure::failed("undo.record_missing"));
+    let platform = WindowsFs::new();
+    validate_local_ledger_paths(&platform, &path)?;
+    match platform.inspect(&path) {
+        Ok(meta) if meta.kind == NodeKind::File => {}
+        Ok(_) | Err(_) => return Err(Failure::failed("undo.record_missing")),
     }
     let mut ledger = Ledger::open(path)?;
     let run = ledger

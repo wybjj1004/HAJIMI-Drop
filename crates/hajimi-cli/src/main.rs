@@ -109,8 +109,37 @@ fn dispatch(cmd: Command, ui: &Catalog) -> Result<()> {
     Ok(())
 }
 
+// 修改点(P1 CLI 安全边界): 读取 --config/导入文件前拒绝 UNC/设备/NT 命名空间路径与重解析点，
+// 在 Windows 上经由 WindowsFs 权威校验与句柄读取，防止符号链接/联接点劫持。
 fn read(path: &Path) -> Result<String> {
-    fs::read_to_string(path).map_err(|_| Failure::invalid("cli.read_failed").at(path))
+    if hajimi_platform::is_unsafe_external_path(path) {
+        return Err(Failure::invalid("cli.read_failed").at(path));
+    }
+    #[cfg(windows)]
+    {
+        use hajimi_core::fs_ops::{FsPlatform, NodeKind};
+        use std::io::Read;
+        let abs =
+            std::path::absolute(path).map_err(|_| Failure::invalid("cli.read_failed").at(path))?;
+        let platform = hajimi_platform::windows_fs::WindowsFs::new();
+        let meta = platform
+            .inspect(&abs)
+            .map_err(|_| Failure::invalid("cli.read_failed").at(path))?;
+        if meta.kind != NodeKind::File {
+            return Err(Failure::invalid("cli.read_failed").at(path));
+        }
+        let mut file = platform
+            .open_read(&abs, &meta)
+            .map_err(|_| Failure::invalid("cli.read_failed").at(path))?;
+        let mut text = String::new();
+        file.read_to_string(&mut text)
+            .map_err(|_| Failure::invalid("cli.read_failed").at(path))?;
+        Ok(text)
+    }
+    #[cfg(not(windows))]
+    {
+        fs::read_to_string(path).map_err(|_| Failure::invalid("cli.read_failed").at(path))
+    }
 }
 
 fn load_profile(config: &Path) -> Result<Profile> {
