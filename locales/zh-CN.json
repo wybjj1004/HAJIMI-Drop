@@ -286,6 +286,7 @@
     "execution": "执行",
     "undo": "撤销",
     "observation": "未执行记录",
+    "filter_status": "按记录状态筛选",
     "filter_all": "全部",
     "filter_executed": "已执行",
     "filter_unmatched_ignored": "未匹配与忽略",

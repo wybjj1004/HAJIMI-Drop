@@ -46,6 +46,8 @@ async function query(next = 0, undo = false) {
   report = undefined;
   const request = confirmed;
   confirmed = undefined;
+  // 修改点：查询会替换整个 fieldset，键盘切换后只在用户未移往其他控件时恢复焦点。
+  const restoreStatus = root.querySelector(".history-status-filter:focus-within") !== null;
   rows = [];
   draw();
   try {
@@ -58,6 +60,9 @@ async function query(next = 0, undo = false) {
   } finally {
     busy = false;
     draw();
+    if (restoreStatus && document.activeElement === document.body) {
+      root.querySelector<HTMLButtonElement>('.history-status-filter [aria-checked="true"]')?.focus({ preventScroll: true });
+    }
   }
 }
 
@@ -118,14 +123,16 @@ function draw() {
   }
   filterCard.append(filterBar);
 
-  // 修改点(Step 5): 4 档紧凑状态分组筛选（全部 / 已执行 / 未匹配与忽略 / 失败）。
+  // 修改点：整组只有一个 Tab 停靠点，方向键循环切换筛选。
   const statusBar = node("div", "", "segmented-radio-group history-status-filter");
   statusBar.setAttribute("role", "radiogroup");
+  statusBar.setAttribute("aria-label", t("journal.filter_status"));
   for (const grp of STATUS_GROUPS) {
     const btn = node("button", t(`journal.filter_${grp}`), "segmented-radio-btn");
     btn.type = "button";
     btn.setAttribute("role", "radio");
     btn.setAttribute("aria-checked", String(statusGroup === grp));
+    btn.tabIndex = statusGroup === grp ? 0 : -1;
     btn.onclick = () => {
       if (statusGroup === grp) return;
       statusGroup = grp;
@@ -133,6 +140,14 @@ function draw() {
     };
     statusBar.append(btn);
   }
+  statusBar.onkeydown = (event) => {
+    const previous = event.key === "ArrowLeft" || event.key === "ArrowUp";
+    if (!previous && event.key !== "ArrowRight" && event.key !== "ArrowDown") return;
+    event.preventDefault();
+    const index = STATUS_GROUPS.indexOf(statusGroup) + (previous ? -1 : 1);
+    statusGroup = STATUS_GROUPS[(index + STATUS_GROUPS.length) % STATUS_GROUPS.length];
+    void query(0);
+  };
   filterCard.append(statusBar);
 
   if (showDates) {
@@ -197,7 +212,12 @@ function draw() {
 
   // Timeline History Cards
   for (const row of rows.slice(0, 50)) {
+    // 修改点：观测记录不重复显示规则名，失败状态优先于撤销阶段的强调色。
     const card = node("article", "", "fluent-card history-card");
+    const isObservation = row.phase === "observation";
+    const phaseTone = row.phase === "undo" ? "accent" : isObservation ? "caution" : "neutral";
+    const tone = statusTone(row.status);
+    card.dataset.tone = tone === "error" || phaseTone === "neutral" ? tone : phaseTone;
 
     const head = node("div", "", "history-card-head");
     const headLeft = node("div", "", "history-head-meta");
@@ -208,19 +228,19 @@ function draw() {
     );
     const capsule = undoStatusCapsule(row);
     const headRight = node("div", "", "history-head-badges");
-    const phaseTone = row.phase === "undo" ? "accent" : row.phase === "observation" ? "caution" : "neutral";
     headRight.append(
       badge(t(`journal.${row.phase}`), phaseTone),
-      badge(t(`status.${row.status}`), statusTone(row.status)),
+      badge(t(`status.${row.status}`), tone),
       badge(t(capsule.key), capsule.tone, "undo-capsule"),
     );
     head.append(headLeft, headRight);
 
     const body = node("div", "", "history-card-body");
     const actionLine = node("div", "", "history-action-line");
+    const label = formatRuleLabel(t, row);
     actionLine.append(
-      node("strong", row.phase === "observation" ? formatRuleLabel(t, row) : t(row.action)),
-      badge(formatRuleLabel(t, row), row.phase === "observation" ? "caution" : "neutral", "mono-badge"),
+      node("strong", isObservation ? label : t(row.action)),
+      badge(isObservation ? row.profile_id : label, "neutral", "mono-badge history-rule-badge"),
     );
     if (row.committed) actionLine.append(badge(t("settings.preview_committed"), "ok"));
     body.append(actionLine, pathFlow(row.source, row.target ?? undefined));
@@ -246,7 +266,7 @@ function draw() {
         confirmBox.append(
           node("p", t(confirmed.id === null ? "journal.confirmRun" : "journal.confirmOne", { run: row.run_id }), "risk"),
           group(
-            button(t("journal.confirm"), () => void query(0, true), true),
+            button(t("journal.confirm"), () => void query(0, true), true, "danger-primary"),
             button(t("rules.cancel"), () => {
               confirmed = undefined;
               draw();

@@ -626,10 +626,13 @@ function openPresetLibraryDialog(profile: NonNullable<ProfileEditor["draft"]>) {
   rootInput.className = "mono-input";
   rootInput.placeholder = DEFAULT_PRESET_ROOT_DIR;
   const destSpans: Array<{ preset: (typeof FILE_TYPE_PRESETS)[number]; node: HTMLElement }> = [];
+  // 修改点：根目录变化时同步更新预览与完整路径提示。
   const syncRoot = (raw: string) => {
     presetRootDir = raw;
     for (const item of destSpans) {
-      item.node.textContent = `→ ${buildPresetDestination(presetRootDir, item.preset.folder)}`;
+      const fullDest = buildPresetDestination(presetRootDir, item.preset.folder);
+      item.node.textContent = `→ ${fullDest}`;
+      item.node.title = fullDest;
     }
   };
   rootInput.oninput = () => syncRoot(rootInput.value);
@@ -655,18 +658,22 @@ function openPresetLibraryDialog(profile: NonNullable<ProfileEditor["draft"]>) {
   const grid = el("div", "", "preset-library-grid");
   for (const preset of FILE_TYPE_PRESETS) {
     const card = el("div", "", "preset-library-card");
-    const dest = el("span", `→ ${buildPresetDestination(presetRootDir, preset.folder)}`, "preset-dest");
+    const fullDest = buildPresetDestination(presetRootDir, preset.folder);
+    const dest = el("span", `→ ${fullDest}`, "preset-dest");
+    dest.title = fullDest;
     destSpans.push({ preset, node: dest });
+    const patternCode = el("code", preset.pattern, "preset-card-pattern");
+    patternCode.title = preset.pattern;
     const addOne = button(r("starter_apply"), () => {
       const created = createFileTypePresetRule(profile.rules.map((item) => item.id), preset.id, t, presetRootDir);
       profile.rules.push(created);
       selectedRule = created;
       dlg.close();
       redraw(`rule-${profile.rules.length - 1}`);
-    }, "secondary");
+    }, "secondary preset-card-apply");
     card.append(
       el("strong", t(preset.labelKey), "preset-card-title"),
-      el("code", preset.pattern, "preset-card-pattern"),
+      patternCode,
       dest,
       addOne,
     );
@@ -756,11 +763,15 @@ function builtinPresetProfileSection(e: ProfileEditor) {
   const destNodes: Array<{ folder: string; node: HTMLElement }> = [];
   for (const preset of FILE_TYPE_PRESETS) {
     const card = el("article", "", "starter-card preset-preview-card");
-    const destCode = el("code", buildPresetDestination(presetRootDir, preset.folder), "starter-card-preview");
+    const fullDest = buildPresetDestination(presetRootDir, preset.folder);
+    const destCode = el("code", fullDest, "starter-card-preview");
+    destCode.title = fullDest;
+    const extCode = el("code", preset.pattern, "preset-ext-list");
+    extCode.title = preset.pattern;
     destNodes.push({ folder: preset.folder, node: destCode });
     card.append(
       el("strong", t(preset.labelKey), "starter-card-title"),
-      el("code", preset.pattern, "preset-ext-list"),
+      extCode,
       destCode,
     );
     grid.append(card);
@@ -768,7 +779,9 @@ function builtinPresetProfileSection(e: ProfileEditor) {
   function syncPreviews() {
     const normalized = normalizePresetRootDir(presetRootDir);
     for (const entry of destNodes) {
-      entry.node.textContent = buildPresetDestination(normalized, entry.folder);
+      const next = buildPresetDestination(normalized, entry.folder);
+      entry.node.textContent = next;
+      entry.node.title = next;
     }
   }
   wrap.append(grid);
@@ -1763,8 +1776,11 @@ function renderEditorDialogContent(anchor?: string) {
   if (!body || !titleEl || !summaryEl || !tabsSlot) return;
 
   const syncHeader = () => {
+    // 修改点：弹窗标题截断时仍可检查完整规则名和动作链。
     titleEl.textContent = rule.name || r("rule_edit");
+    titleEl.title = titleEl.textContent;
     summaryEl.textContent = summarizeRuleNatural(rule, t, actionName);
+    summaryEl.title = summaryEl.textContent;
     const badgeEl = tabsSlot.querySelector<HTMLElement>(".badge");
     if (badgeEl) {
       badgeEl.textContent = r("advanced_summary", {
@@ -1823,8 +1839,9 @@ function closeRuleDialog(commit: boolean) {
   disposeDialogs();
   if (commit) {
     redraw(targetIdx >= 0 ? `rule-${targetIdx}` : undefined);
-    const focusCard = targetIdx >= 0 ? root.querySelector<HTMLElement>(`#rule-${targetIdx} .rule-card-actions button`) : null;
-    restoreFocus(focusCard ?? returnTo);
+    // 修改点：重绘后原按钮已移除，明确回到编辑按钮，避免聚焦首行禁用的上移按钮。
+    const edit = root.querySelector<HTMLButtonElement>(`#rule-${targetIdx} .rule-edit`);
+    restoreFocus(edit ?? returnTo);
   } else {
     restoreFocus(returnTo);
   }
@@ -2069,32 +2086,28 @@ function ruleList(e: ProfileEditor) {
     if (rule.continue_matching) titleLine.append(badge(r("continue_badge"), "accent"));
 
     const pills = el("div", "", "rule-summary-pills");
-    const naturalSummary = el("p", "", "rule-natural-summary");
 
-    function renderSummaryContent() {
-      const condSummary = summarizeConditions(rule, t);
-      const actSummary = summarizeActions(rule, actionName);
-      const fullSentence = summarizeRuleNatural(rule, t, actionName);
-      naturalSummary.textContent = fullSentence;
-      main.title = fullSentence;
-
-      pills.replaceChildren();
-      if (rule.conditions.length > 1 || rule.filter_mode !== "all") {
-        pills.append(badge(condSummary.modeTag, "neutral", "mono-badge"));
-      }
-      pills.append(el("span", condSummary.detail, "rule-cond-detail"));
-      const actionWrap = el("span", "", "rule-action-summary");
-      actionWrap.append(
-        el("span", "→", "rule-arrow"),
-        badge(actSummary.label, actSummary.highRisk ? "error" : "accent"),
-      );
-      if (actSummary.destination) {
-        actionWrap.append(el("code", actSummary.destination, "rule-dest-chip"));
-      }
-      pills.append(actionWrap);
+    // 修改点：摘要只显示一次，长文本可悬停查看，也可用键盘进入编辑器查看原值。
+    const condSummary = summarizeConditions(rule, t);
+    const actSummary = summarizeActions(rule, actionName);
+    main.title = summarizeRuleNatural(rule, t, actionName);
+    if (rule.conditions.length > 1 || rule.filter_mode !== "all") {
+      pills.append(badge(condSummary.modeTag, "neutral", "mono-badge"));
     }
-    renderSummaryContent();
-    main.append(titleLine, pills, naturalSummary);
+    const condEl = el("span", condSummary.detail, "rule-cond-detail");
+    condEl.title = condSummary.detail;
+    const actionWrap = el("span", "", "rule-action-summary");
+    actionWrap.append(
+      el("span", "→", "rule-arrow"),
+      badge(actSummary.label, actSummary.highRisk ? "error" : "accent"),
+    );
+    if (actSummary.destination) {
+      const destChip = el("code", actSummary.destination, "rule-dest-chip");
+      destChip.title = actSummary.destination;
+      actionWrap.append(destChip);
+    }
+    pills.append(condEl, actionWrap);
+    main.append(titleLine, pills);
 
     // Compact row actions: ↑ ↓ Duplicate Copy-to Edit
     const dupBtn = button(r("rule_duplicate"), () => {
@@ -2113,9 +2126,7 @@ function ruleList(e: ProfileEditor) {
       : null;
 
     // 修改点(Step 4): 点击「编辑」或双击卡片统一打开居中规则编辑弹窗，无需行内展开/收起。
-    const edit = button(r("rule_edit"), () => {
-      openRuleDialog(rule);
-    });
+    const edit = button(r("rule_edit"), () => openRuleDialog(rule), "secondary rule-edit");
 
     const controls = el("div", "", "rule-row-actions");
     controls.append(...arrows(rules, i, anchor), dupBtn);

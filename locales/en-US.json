@@ -286,6 +286,7 @@
     "execution": "Execution",
     "undo": "Undo",
     "observation": "Observed",
+    "filter_status": "Filter by record status",
     "filter_all": "All",
     "filter_executed": "Executed",
     "filter_unmatched_ignored": "Unmatched & Ignored",
