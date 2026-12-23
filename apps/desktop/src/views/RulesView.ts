@@ -1854,8 +1854,22 @@ function render() {
   updateStatus();
 }
 
+// 修改点(内置预设): 点击空白处、打开其他下拉菜单或按 Escape 时自动收起展开中的 .placeholder-menu，避免多个浮层重叠
+document.addEventListener("pointerdown", (event) => {
+  if (root.hidden) return;
+  const current = event.target instanceof Element ? event.target.closest("details.placeholder-menu") : null;
+  root.querySelectorAll<HTMLDetailsElement>("details.placeholder-menu[open]").forEach((menu) => {
+    if (menu !== current) menu.open = false;
+  });
+});
+
 // Guarded keyboard shortcuts for the Rules page (Ctrl+N new rule, Delete remove selected rule).
 window.addEventListener("keydown", (event) => {
+  if (event.key === "Escape" && !root.hidden) {
+    root.querySelectorAll<HTMLDetailsElement>("details.placeholder-menu[open]").forEach((menu) => {
+      menu.open = false;
+    });
+  }
   const cmd = classifyRulesShortcut({
     key: event.key,
     ctrlKey: event.ctrlKey,
