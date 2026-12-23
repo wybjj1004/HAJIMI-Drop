@@ -1031,14 +1031,22 @@ pub async fn rescan_watches<R: tauri::Runtime>(
 pub async fn set_watches_paused<R: tauri::Runtime>(
     app: tauri::AppHandle<R>,
     host: tauri::State<'_, DesktopHost>,
-    watches: tauri::State<'_, Watches>,
     paused: bool,
 ) -> Result<WatchState, LocalizedMessage> {
-    // 先同步原子标志并清空待消费的 toggle，避免后台 watch 线程竞态覆写。
-    watches.toggle.store(false, Ordering::Release);
-    watches.paused.store(paused, Ordering::Release);
-    let state = host.with_host_async(move |h| h.set_paused(paused)).await?;
-    watches.paused.store(state.paused(), Ordering::Release);
+    // 修改点(P1 竞态与失败回滚修复): 在持有 host 互斥锁的临界区内完成暂停切换并同步 Watches 原子标志，
+    // 消除锁外与 watch 线程的竞态；切换失败时回写真实 h.paused()，防止 150ms 持续弹窗刷屏。
+    let app_for_sync = app.clone();
+    let state = host
+        .with_host_async(move |h| {
+            let result = h.set_paused(paused);
+            let watches = app_for_sync.state::<Watches>();
+            if result.is_ok() {
+                watches.toggle.store(false, Ordering::Release);
+            }
+            watches.paused.store(h.paused(), Ordering::Release);
+            result
+        })
+        .await?;
     emit_host_state_changed(&app, "watches");
     Ok(state)
 }

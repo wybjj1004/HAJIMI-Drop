@@ -40,11 +40,6 @@ pub struct WatchState {
     // 修改点(Step 2 目录监控根因修复): 透传降级/异常目录 ID 列表给前端展示状态徽章。
     degraded_ids: Vec<String>,
 }
-impl WatchState {
-    pub fn paused(&self) -> bool {
-        self.paused
-    }
-}
 #[derive(Serialize)]
 pub struct QueueRow {
     id: i64,
@@ -263,11 +258,9 @@ impl Host {
         self.rearm_watch_folders(&active_ids, &active_paths);
         self.watches()
     }
-    // 修改点(Step 2): 供前端设置页直接切换全局暂停/恢复监控状态，与托盘菜单共用同一状态机。
+    // 修改点(Step 2 + P1 Notices 保真): 仅原子切换全局暂停/恢复态（具体调度与通知交由 watch 线程正常广播，绝不吞掉 Notices）。
     pub fn set_paused(&mut self, paused: bool) -> Result<WatchState> {
-        let mut notes = Notices::default();
-        self.tick(paused, &mut notes);
-        if notes.failures > 0 {
+        if self.apply_pause_state(paused).is_err() {
             return Err(error("monitor.changed"));
         }
         self.watches()

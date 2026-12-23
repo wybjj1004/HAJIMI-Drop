@@ -168,9 +168,9 @@ impl Config {
         )?;
         if watching && !paused {
             engine.start().map_err(io::Error::other)?;
-            // 修改点(Step 2 目录监控根因修复): 启动后立即扫描一次已有文件，消除首次 30s 静默等待。
-            engine.rescan(Instant::now());
         }
+        // 修改点(P1 rescan 时机修正): 不在 Config::prepare 中无条件 rescan，
+        // 避免在 inherit_suppressions 之前扫描或破坏备份恢复不变量；由 Host::open 与调用方按需触发。
         Ok(Self {
             catalog,
             engine,
@@ -329,7 +329,11 @@ impl Host {
             local_file(&paths.root.join(format!("history.sqlite{suffix}")))?;
         }
         let ledger = Ledger::open(&paths.history).map_err(io::Error::other)?;
-        let config = Config::load(&paths, false)?;
+        let mut config = Config::load(&paths, false)?;
+        // 修改点(Step 2 + P1 rescan 时机修正): 仅在宿主首次启动后立即扫描一次已有文件，消除 30s 静默等待。
+        if config.watching {
+            config.engine.rescan(Instant::now());
+        }
         Ok(Self {
             paths,
             config,
@@ -359,6 +363,9 @@ impl Host {
                     return denied;
                 };
                 config.engine.inherit_suppressions(&mut self.config.engine);
+                if !self.paused && config.watching {
+                    config.engine.rescan(Instant::now());
+                }
                 if config.catalog != self.config.catalog {
                     self.invalidate_previews();
                 }
@@ -973,20 +980,30 @@ impl Host {
     pub fn paused(&self) -> bool {
         self.paused
     }
-    pub fn tick(&mut self, paused: bool, notes: &mut Notices) {
+    // 修改点(P1 暂停态切换与 Notices 保真): 抽离仅切换引擎启停状态的共享方法，
+    // 供 tick 与 set_paused 复用，避免 set_paused 同步运行 poll_and_schedule 吞掉 Notices。
+    pub(crate) fn apply_pause_state(&mut self, paused: bool) -> Result<(), ()> {
         let c = &mut self.config;
         if paused != self.paused {
             if paused {
                 c.engine.stop();
             } else if c.watching {
                 if c.engine.start().is_err() {
-                    notes.failures += 1;
-                    return;
+                    return Err(());
                 }
                 c.engine.rescan(Instant::now());
             }
             self.paused = paused;
         }
+        Ok(())
+    }
+
+    pub fn tick(&mut self, paused: bool, notes: &mut Notices) {
+        if self.apply_pause_state(paused).is_err() {
+            notes.failures += 1;
+            return;
+        }
+        let c = &mut self.config;
         if paused || !c.watching {
             return;
         }

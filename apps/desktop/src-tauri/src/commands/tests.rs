@@ -2104,3 +2104,85 @@ fn history_records_unmatched_ignored_and_rejected_without_affecting_undo() -> Re
     }
     Ok(())
 }
+
+// 修改点(P1 暂停态与备份恢复不变量回归测试):
+// 1) set_paused(false) 仅切换启停并触发 rescan，不提前消费 poll_and_schedule 吞掉后续 tick 的 Notices；
+// 2) restore_catalog_snapshot 通过 Config::load 恢复配置时不提前触发 rescan。
+#[test]
+fn set_paused_preserves_notices_and_restore_does_not_trigger_rescan() -> Result {
+    use hajimi_core::MonitorMode::Auto;
+
+    let f = Fixture::new()?;
+    let inbox = f.0.join("inbox");
+    let sorted = f.0.join("sorted");
+    fs::create_dir(&sorted)?;
+    let dst = sorted
+        .join("{name}.{ext}")
+        .to_string_lossy()
+        .replace('\\', "/");
+    fs::write(
+        &f.1.profile,
+        json!({
+            "schema_version": 1,
+            "id": "docs",
+            "name": "Docs",
+            "rules": [
+                {"id":"r1","name":"Txt","enabled":true,"conditions":[{"type":"extension","values":["txt"]}],"actions":[{"type":"move","destination":dst}]}
+            ]
+        })
+        .to_string(),
+    )?;
+
+    let mut host = Host::open(f.1.clone())?;
+    let folder = WatchFolder {
+        id: "w1".into(),
+        path: inbox.clone(),
+        profile_id: "docs".into(),
+        mode: Auto,
+        recursive: false,
+    };
+    host.save_watches(vec![], vec![folder.clone()])?;
+
+    // 暂停后写入文件，调用 set_paused(false) 不应吞掉待执行项与通知，由后续 tick 正常执行并回报 applied >= 1。
+    host.set_paused(true)?;
+    assert!(host.paused());
+    let file = inbox.join("resume_me.txt");
+    fs::write(&file, "after-resume")?;
+    host.set_paused(false)?;
+    assert!(!host.paused());
+    assert!(
+        file.exists(),
+        "set_paused(false) must not synchronously consume poll_and_schedule and drop Notices"
+    );
+
+    let mut notes = Notices::default();
+    for _ in 0..8 {
+        thread::sleep(Duration::from_millis(110));
+        host.tick(false, &mut notes);
+    }
+    assert!(notes.applied >= 1);
+    assert!(notes.history_changed);
+    assert_eq!(fs::read(sorted.join("resume_me.txt"))?, b"after-resume");
+
+    // 备份恢复走 Config::load 后不应在未 tick/未显式扫描前提前把现有文件装进待处理或待审队列。
+    let restore_file = inbox.join("on_restore.txt");
+    fs::write(&restore_file, "wait-for-review")?;
+    let profile: hajimi_core::Profile = serde_json::from_str(&fs::read_to_string(&f.1.profile)?)?;
+    host.replace_full_backup_state(crate::backup::BackupBundle {
+        schema_version: crate::backup::BACKUP_SCHEMA_VERSION,
+        exported_at_ms: now_ms(),
+        selected_profile_id: Some("docs".into()),
+        profiles: vec![profile],
+        floating: crate::drop_window::FloatingSettings::default(),
+        startup: crate::startup::StartupConfig::default(),
+        language: None,
+        watches: vec![folder],
+    })
+    .map_err(io::Error::other)?;
+    // 紧接着立即做一次不等待 30s 的 poll（此时未调用 rescan），不应产生任何新待审项。
+    let mut after_restore_notes = Notices::default();
+    host.tick(false, &mut after_restore_notes);
+    assert_eq!(after_restore_notes.reviews, 0);
+    assert_eq!(host.ledger.pending_review_count()?, 0);
+    Ok(())
+}
