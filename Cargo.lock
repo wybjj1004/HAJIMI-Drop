@@ -1767,7 +1767,7 @@ dependencies = [
 
 [[package]]
 name = "hajimi-cli"
-version = "1.0.0"
+version = "1.0.1"
 dependencies = [
  "hajimi-core",
  "hajimi-ipc",
@@ -1778,7 +1778,7 @@ dependencies = [
 
 [[package]]
 name = "hajimi-core"
-version = "1.0.0"
+version = "1.0.1"
 dependencies = [
  "argon2 0.5.3",
  "base64 0.23.1",
@@ -1803,7 +1803,7 @@ dependencies = [
 
 [[package]]
 name = "hajimi-desktop"
-version = "1.0.0"
+version = "1.0.1"
 dependencies = [
  "hajimi-core",
  "hajimi-ipc",
@@ -1818,7 +1818,7 @@ dependencies = [
 
 [[package]]
 name = "hajimi-ipc"
-version = "1.0.0"
+version = "1.0.1"
 dependencies = [
  "serde",
  "serde_json",
@@ -1827,7 +1827,7 @@ dependencies = [
 
 [[package]]
 name = "hajimi-platform"
-version = "1.0.0"
+version = "1.0.1"
 dependencies = [
  "base64 0.23.1",
  "hajimi-core",

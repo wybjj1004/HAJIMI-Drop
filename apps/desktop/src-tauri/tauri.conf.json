@@ -1,7 +1,7 @@
 {
   "$schema": "../node_modules/@tauri-apps/cli/config.schema.json",
   "productName": "HAJIMI-Drop",
-  "version": "1.0.0",
+  "version": "1.0.1",
   "identifier": "com.hajimi.drop",
   "build": {
     "beforeDevCommand": "pnpm dev",
@@ -21,6 +21,7 @@
     "targets": ["nsis"],
     "icon": ["icons/icon.ico"],
     "windows": {
+      "allowDowngrades": true,
       "webviewInstallMode": { "type": "skip" },
       "nsis": {
         "languages": ["SimpChinese", "English"],

@@ -1,6 +1,6 @@
-# 修改点(S6-07): Windows 1.0 发行打包脚本（NSIS .exe 安装包 + 便携 .zip + 无探针二进制断言 + SHA256SUMS.txt）
+# 修改点(1.0.1 发行): Windows 发行打包脚本（默认版本升至 1.0.1，NSIS .exe 支持覆盖安装 + 便携 .zip + 无探针断言 + SHA256SUMS.txt）
 param(
-    [string]$Version = '1.0.0',
+    [string]$Version = '1.0.1',
     [string]$OutDir = '',
     [switch]$SkipNsis
 )

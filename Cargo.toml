@@ -14,8 +14,8 @@ members = [
 ]
 
 [workspace.package]
-# 修改点(S6-07): 升级工作区版本号至 1.0.0 正式发布版
-version = "1.0.0"
+# 修改点(1.0.1 发行): 升级工作区版本号至 1.0.1（包含内置文件分类预设与覆盖安装支持）
+version = "1.0.1"
 edition = "2021"
 rust-version = "1.80"
 authors = ["HAJIMI-Drop Contributors"]
