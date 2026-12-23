@@ -1,36 +1,90 @@
 # HAJIMI-Drop
 
-轻量、安全、规则驱动的现代桌面文件自动整理工具（基于 Rust + Tauri v2，Windows 优先、预留跨平台接口）。
+<!-- 修改点(README 同步完善与许可证更新): 同步当前 1.0.1 正式版特性、构建测试指南、安全边界与 CC BY-NC-SA 4.0 非商业许可声明 -->
+
+轻量、安全、规则驱动的现代桌面文件自动整理工具（现代 DropIt 继任者），基于 **Rust Cargo Workspace + Tauri v2** 构建，Windows 优先并预留跨平台平台抽象接口。
+
+[![License: CC BY-NC-SA 4.0](https://img.shields.io/badge/License-CC%20BY--NC--SA%204.0-lightgrey.svg)](LICENSE)
+
+## 核心特性
+
+- **规则与多配置集工作台**
+  - 支持多套独立配置集（新建、切换、重命名、导入 JSON / 旧版 DropIt `.ini`、导出 JSON 以及安全删除配置）。
+  - 内置 8 类开箱即用文件分类预设（图片、视频、音频、文档、压缩包、安装包、代码与字体），支持自定义整理根目录、单独或一键批量添加，以及规则编辑内快捷填入/追加扩展名。
+  - 基础与高级双标签编辑器：支持适用对象（文件 / 文件夹 / 全部）、匹配模式（全部满足 / 任一满足 / 全部不满足 / 继续匹配）、多条件组合、懒加载元数据提取（Office OOXML、PDF、MP3 ID3、EXIF）、占位符模板与多步动作链。
+  - 规则列表支持**双向半高跟手拖动排序**与键盘上下移动，松手一次性提交，取消无痕回滚。
+- **原生轻量悬浮拖放框与系统托盘**
+  - 悬浮拖放框基于纯 Win32 原生窗口绘制（零 WebView2 驻留开销），支持 4 种内置样式（`glass` / `fluent_dark` / `fluent_light` / `classic`）、36–160 px 自由尺寸、透明度调节、贴边自动隐藏、滚轮切换配置集以及按配置集绑定自定义图标。
+  - 设置窗口按需创建、关闭释放，兼顾现代界面与低内存驻留。
+- **目录监控与待审队列**
+  - 支持多目录自动监控、`.dropitignore` 忽略规则、全局暂停/恢复与手动重新扫描；高风险动作（永久删除、覆盖冲突等）自动拦截转入「待审队列」由用户逐项确认。
+- **SQLite WAL 账本与条件验证撤销**
+  - 所有操作先落盘意图再执行文件系统变更；历史与撤销页自动关联配对执行意图与结果，孤立未终结意图明确提示待核验，支持按状态、关键字与日期区间筛选及单条/整批条件撤销。
+- **命令行工具（`hajimi-drop`）**
+  - 默认 dry-run 预览，显式 `--apply` 执行；桌面宿主运行时自动通过本地 Named Pipe IPC 委托执行，保证监控防回环与配置可信校验集中一致。
+- **安装版 / 便携版双模式与双语本地化**
+  - 支持标准安装模式（`%APPDATA%\HAJIMI-Drop`）与便携模式（`portable.flag` 或程序同级 `data/` 目录）。
+  - 内置简体中文（`zh-CN`）与英文（`en-US`）完整双语界面，支持在数据目录 `locales/*.json` 扩展自定义语言包。
+
+## 安全与隐私边界
+
+- **零明文凭据**：配置、备份、待审队列与 SQLite 账本仅存不透明 `secret_ref` ID，真实密钥仅存放于系统凭据管理器，WebView 无法回读明文。
+- **零自动联网**：启动或打开设置不会发起任何自动网络请求，仅在用户显式操作时通过 WinHTTP TLS 1.2+ 获取更新并校验 Ed25519 签名与 SHA-256。
+- **路径与执行安全**：核心与平台层拒绝 UNC 路径、Win32/NT 设备路径及符号链接/联接点（Reparse Point）；删除到回收站失败绝不降级为永久删除。
 
 ## 项目结构
 
-采用现代 Rust Cargo Workspace + Tauri v2 标准分层，核心业务与系统适配/界面完全解耦：
+采用 Rust Cargo Workspace + Tauri v2 分层架构，核心引擎零 UI / 零 OS 依赖：
 
 ```text
 HAJIMI-Drop/
 ├── Cargo.toml                 # Rust Workspace 根配置
-├── locales/                   # 统一多语言映射源（zh-CN.json / en-US.json，支持拿文件直译扩展）
+├── LICENSE                    # CC BY-NC-SA 4.0 许可协议正文
+├── locales/                   # 内置多语言映射源（zh-CN.json / en-US.json）
 ├── docs/
 │   ├── architecture.md        # 架构分层、安全边界与跨平台适配说明
-│   ├── workflow/              # 三层会话开发协作协议与交接规范
-│   ├── specs/                 # 已批准的设计文档与原型实测结论
-│   └── plans/                 # 细粒度总计划与各阶段原子步骤计划
+│   ├── workflow/              # 协作协议与交接规范
+│   ├── specs/                 # 产品与技术设计文档
+│   └── plans/                 # 阶段实施计划
 ├── crates/
-│   ├── hajimi-core/           # 跨平台纯核心（模型、模板、匹配、计划、安全执行、账本、监控、迁移）
-│   ├── hajimi-platform/       # 平台适配 trait 与各 OS 实现（首版 windows/，后期 macos/ linux/）
-│   ├── hajimi-ipc/            # 本地 IPC 协议（供 CLI 与桌面端共用）
+│   ├── hajimi-core/           # 跨平台纯业务引擎（模型、模板、匹配、计划、安全执行、账本、撤销、监控、归档、加解密、迁移）
+│   ├── hajimi-platform/       # 平台适配 trait 与 OS 实现（Windows Win32 / COM / WIC / Credential Manager + Mock）
+│   ├── hajimi-ipc/            # 本地长度前缀 JSON IPC 协议（Windows Named Pipes）
 │   └── hajimi-cli/            # 薄命令行入口（hajimi-drop）
 └── apps/
-    └── desktop/               # 标准 Tauri v2 桌面应用（src/ 轻量前端 + src-tauri/ Rust 壳）
+    └── desktop/               # Tauri v2 桌面应用（无框架 TypeScript 前端 + Rust 宿主）
 ```
 
 ## 开发前置环境（Windows）
 
 - Git
-- Rust stable (`rustup` / `rustc` / `cargo`)
-- Visual Studio C++ Build Tools（勾选“使用 C++ 的桌面开发”）
-- Node.js + `pnpm`
+- Rust stable（`rust-version = 1.93` for desktop/cli/core；workspace 最低 `1.80`）
+- Visual Studio C++ Build Tools（勾选「使用 C++ 的桌面开发」）
+- Node.js 24+ 与 `pnpm`（`pnpm@10.26.2`）
+- PowerShell 7.4+（`pwsh`，用于 CI / 探针 / 打包脚本）
 - Windows WebView2 Runtime
+
+## 常用开发与构建命令
+
+```powershell
+# 运行完整本地 CI 门禁（探针自测 + 前端单测与构建 + rustfmt + workspace 构建 + 严格 Clippy + 全量测试）
+pwsh -File apps/desktop/scripts/windows-ci.ps1
+
+# 前端测试与生产构建
+pnpm --dir apps/desktop test
+pnpm --dir apps/desktop build
+
+# 启动桌面开发模式
+pnpm --dir apps/desktop tauri dev
+
+# 命令行工具（默认仅预览，加 --apply 执行）
+cargo run -p hajimi-cli -- --help
+cargo run -p hajimi-cli -- run --config <profile.json> <paths...>
+cargo run -p hajimi-cli -- run --config <profile.json> --apply <paths...>
+
+# 打包 Windows 发行版（NSIS 安装包 + 便携 ZIP + SHA256SUMS.txt）
+pwsh -File apps/desktop/scripts/package-windows-release.ps1
+```
 
 ## 常用文档
 
@@ -38,3 +92,15 @@ HAJIMI-Drop/
 - [架构说明](docs/architecture.md)
 - [总实施计划](docs/plans/master-plan.md)
 - [三层会话协作协议](docs/workflow/session-protocol.md)
+
+## 许可证（License）
+
+Copyright © 2026 HAJIMI-Drop Contributors
+
+本项目采用 **[Creative Commons Attribution-NonCommercial-ShareAlike 4.0 International (CC BY-NC-SA 4.0)](LICENSE)** 国际许可协议发布：
+
+- **署名（BY）**：使用、复制、修改或再分发本项目时，须保留原作者署名与本许可协议声明，并说明所做的修改。
+- **非商业性使用（NC）**：**严禁任何形式的商业化使用、商业销售、付费捆绑或以盈利为目的的分发与运营**。
+- **相同方式共享（SA）**：基于本项目修改、转换或派生的任何作品，必须以相同的 **CC BY-NC-SA 4.0** 协议发布和共享。
+
+完整法律条款请查阅根目录 [LICENSE](LICENSE) 文件。
