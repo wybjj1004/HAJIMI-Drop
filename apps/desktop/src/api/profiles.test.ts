@@ -554,3 +554,21 @@ test("M3 network action factories default to encrypted protocols and validate po
   rule.actions = [{ ...up, port: "70000" }];
   assert.throws(() => encode(profile), /rules\.integer/);
 });
+
+// 修改点(内置预设): 验证 create() 可携带预置规则与自定义前缀并完整走新建/克隆/脏检查生命周期
+test("create supports pre-populated built-in preset rules without aliasing input", () => {
+  const editor = new ProfileEditor({ json: null, profiles: [["builtin-preset-1", "Old"]], path: null });
+  const seed = newRule({ schema_version: 1, id: "tmp", name: "tmp", rules: [] }, "Images");
+  editor.create("Built-in", { idPrefix: "builtin-preset", rules: [seed] });
+  assert.equal(editor.creating, true);
+  assert.equal(editor.dirty, true);
+  assert.equal(editor.draft!.id, "builtin-preset-2");
+  assert.equal(editor.draft!.rules.length, 1);
+  assert.notEqual(editor.draft!.rules[0], seed);
+  seed.name = "Mutated";
+  assert.equal(editor.draft!.rules[0].name, "Images");
+  assert.throws(() => editor.create("Blocked while dirty"));
+  editor.discard();
+  assert.equal(editor.draft, undefined);
+  assert.equal(editor.creating, false);
+});

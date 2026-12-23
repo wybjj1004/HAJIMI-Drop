@@ -410,13 +410,14 @@ export class ProfileEditor {
   discard() {
     this.accept(this.state);
   }
-  create(name: string) {
+  // 修改点(内置预设): 支持创建配置时可选指定 ID 前缀与预填充规则列表，保持原有 create(name) 调用 100% 兼容
+  create(name: string, options?: { idPrefix?: string; rules?: Rule[] }) {
     this.clean();
     this.draft = {
       schema_version: 1,
-      id: unique("profile", this.state.profiles.map(([id]) => id)),
+      id: unique(options?.idPrefix?.trim() || "profile", this.state.profiles.map(([id]) => id)),
       name,
-      rules: [],
+      rules: options?.rules ? structuredClone(options.rules) : [],
     };
     this.creating = true;
   }

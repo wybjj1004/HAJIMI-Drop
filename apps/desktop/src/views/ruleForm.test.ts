@@ -13,15 +13,22 @@ import {
 } from "../api/profiles.ts";
 import {
   applyPickedFolder,
+  buildPresetDestination,
   classifyRulesShortcut,
+  createBuiltinPresetRules,
+  createFileTypePresetRule,
   createRuleForPattern,
   createStarterRule,
+  DEFAULT_PRESET_ROOT_DIR,
   duplicateRule,
   extractInitialDir,
+  FILE_TYPE_PRESETS,
   hasAdvancedConfig,
   insertPlaceholderAt,
   isCtrlToggleClick,
   isEditableTarget,
+  mergePatternPreset,
+  normalizePresetRootDir,
   PLACEHOLDER_GROUPS,
   readQuickAction,
   readQuickMatch,
@@ -427,4 +434,58 @@ test("M2 quick switches reset dangerous policies and folder targets match the ac
   }
   rule.actions = [{ ...action("join"), delete_parts: true }];
   assert.equal(hasAdvancedConfig(rule), true);
+});
+
+// 修改点(内置预设): 验证 8 类 DropIt 风格文件类型预设、目录规范化、去重追加与双语键完整性
+test("built-in DropIt file-type presets are safe, complete, and merge cleanly", () => {
+  assert.equal(FILE_TYPE_PRESETS.length, 8);
+  assert.equal(normalizePresetRootDir(""), DEFAULT_PRESET_ROOT_DIR);
+  assert.equal(normalizePresetRootDir("relative/path"), DEFAULT_PRESET_ROOT_DIR);
+  assert.equal(normalizePresetRootDir("D:/MyFiles///"), "D:\\MyFiles");
+  assert.equal(normalizePresetRootDir("E:\\"), "E:\\");
+  assert.equal(buildPresetDestination("E:\\", "Images"), "E:\\Images\\{filename}");
+  assert.equal(buildPresetDestination("D:\\Archive\\", "Videos"), "D:\\Archive\\Videos\\{filename}");
+
+  assert.equal(mergePatternPreset("*.txt", "*.jpg; *.png", "replace"), "*.jpg; *.png");
+  assert.equal(
+    mergePatternPreset("*.jpg; *.PNG", "*.png; *.webp; *.gif", "append"),
+    "*.jpg; *.PNG; *.webp; *.gif",
+  );
+  assert.equal(mergePatternPreset("   ", "*.mp4; *.mkv", "append"), "*.mp4; *.mkv");
+
+  const zh = JSON.parse(readFileSync(new URL("../../../../locales/zh-CN.json", import.meta.url), "utf8"));
+  const en = JSON.parse(readFileSync(new URL("../../../../locales/en-US.json", import.meta.url), "utf8"));
+  const makeT = (locale: Record<string, unknown>) =>
+    (key: string, params?: Record<string, unknown>) => {
+      let text = key.split(".").reduce<unknown>((acc, k) => (acc as Record<string, unknown>)[k], locale) as string;
+      assert.equal(typeof text, "string", key);
+      if (params) {
+        for (const [k, v] of Object.entries(params)) {
+          text = text.replace(`{${k}}`, String(v));
+        }
+      }
+      return text;
+    };
+
+  for (const locale of [zh, en]) {
+    const t = makeT(locale);
+    const rules = createBuiltinPresetRules(["preset-images"], t, "D:\\Sorted");
+    assert.equal(rules.length, FILE_TYPE_PRESETS.length);
+    assert.equal(new Set(rules.map((r) => r.id)).size, FILE_TYPE_PRESETS.length);
+    assert.equal(rules[0].id, "preset-images-2");
+    for (const rule of rules) {
+      assert.equal(rule.enabled, true);
+      assert.equal(rule.target_kind, "file");
+      assert.equal(rule.actions.length, 1);
+      assert.equal(rule.actions[0].type, "move");
+      assert.equal(rule.actions[0].conflict_policy, "rename_new");
+      assert.match(String(rule.actions[0].destination), /^D:\\Sorted\\[A-Za-z]+\\\{filename\}$/);
+      assert.equal(rule.conditions[0].type, "name_glob");
+      assert.ok(String(rule.conditions[0].pattern).includes("*."));
+    }
+    const single = createFileTypePresetRule([], "videos", t, "E:\\");
+    assert.equal(single.id, "preset-videos");
+    assert.equal(single.actions[0].destination, "E:\\Videos\\{filename}");
+    assert.ok(encode(sampleProfile(rules)).length > 0);
+  }
 });
