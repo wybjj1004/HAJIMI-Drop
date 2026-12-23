@@ -73,6 +73,8 @@ struct Config {
     scheduler: WatchScheduler,
     watching: bool,
     folders: Vec<WatchFolder>,
+    // 修改点(Step 2 目录监控根因修复): 保留启动时降级的异常目录 ID，供设置页展示运行状态徽章。
+    degraded_ids: HashSet<String>,
     watch_text: Option<String>,
 }
 impl Config {
@@ -166,6 +168,8 @@ impl Config {
         )?;
         if watching && !paused {
             engine.start().map_err(io::Error::other)?;
+            // 修改点(Step 2 目录监控根因修复): 启动后立即扫描一次已有文件，消除首次 30s 静默等待。
+            engine.rescan(Instant::now());
         }
         Ok(Self {
             catalog,
@@ -173,6 +177,7 @@ impl Config {
             scheduler,
             watching,
             folders,
+            degraded_ids,
             watch_text,
         })
     }
@@ -180,6 +185,8 @@ impl Config {
 
 #[derive(Default)]
 pub struct Notices {
+    // 修改点(Step 2): 统计目录监控自动整理成功次数，触发托盘反馈与历史页实时刷新。
+    pub applied: usize,
     pub reviews: usize,
     pub failures: usize,
     pub detail: Option<&'static str>,
@@ -211,7 +218,10 @@ impl Notices {
                     run_id,
                     failed_count: 0,
                     ..
-                } => outcome = Outcome::Applied { run_id },
+                } => {
+                    self.applied += 1;
+                    outcome = Outcome::Applied { run_id };
+                }
                 SchedulerEvent::AutoExecuted { .. } => {
                     self.failures += 1;
                     outcome = Outcome::Failed;

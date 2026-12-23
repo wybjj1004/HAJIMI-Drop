@@ -697,10 +697,29 @@ impl Host {
             publish(&path, &text, true).map_err(write_error)?;
             path
         };
-        self.config.catalog.files.insert(id.clone(), path);
-        self.config.catalog.profiles.insert(id.clone(), profile);
+        let profile_id = id.clone();
+        self.config.catalog.files.insert(profile_id.clone(), path);
+        self.config
+            .catalog
+            .profiles
+            .insert(profile_id.clone(), profile);
         self.invalidate_previews();
+        // 修改点(Step 2 目录监控根因修复): 规则修改/保存后，自动重武装绑定该配置集的非暂停监控目录。
+        self.rearm_profile_watches(&profile_id);
         self.profile_state()
+    }
+
+    // 修改点(Step 2): 查找绑定指定配置集的非暂停监控目录，清理缓存屏蔽并触发立即重扫。
+    fn rearm_profile_watches(&mut self, profile_id: &str) {
+        let mut folder_ids = HashSet::new();
+        let mut folder_paths = Vec::new();
+        for folder in &self.config.folders {
+            if folder.profile_id == profile_id && folder.mode != hajimi_core::MonitorMode::Paused {
+                folder_ids.insert(folder.id.clone());
+                folder_paths.push(folder.path.clone());
+            }
+        }
+        self.rearm_watch_folders(&folder_ids, &folder_paths);
     }
 
     pub fn copy_rule_to_profile(
@@ -759,6 +778,8 @@ impl Host {
         if self.config.catalog.selected() == Some(target_profile_id) {
             self.invalidate_previews();
         }
+        // 修改点(Step 2): 跨配置集复制规则后，同步重扫绑定目标配置集的监控目录。
+        self.rearm_profile_watches(target_profile_id);
         Ok(assigned_id)
     }
 

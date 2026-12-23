@@ -143,19 +143,47 @@ fn installed(db: &Connection) -> Result<bool> {
         |row| row.get(0),
     )?)
 }
+// 修改点(Step 2 目录监控根因修复): 为 watch_receipts 区分「仅待审收集回执」与「已执行防循环回执」，
+// 直接平铺字段（避免 #[serde(flatten)] 经由 serde_json::Value 导致 i128 反序列化失败），
+// 保持与旧版 SQLite JSON 100% 兼容（无需 Schema 升级）。
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+struct StoredReceipt {
+    size: u64,
+    mtime_nanos: i128,
+    sha256: Option<[u8; 32]>,
+    #[serde(default, skip_serializing_if = "is_false")]
+    review_only: bool,
+}
+
+impl StoredReceipt {
+    const fn from_fp(fp: ContentFingerprint, review_only: bool) -> Self {
+        Self {
+            size: fp.size,
+            mtime_nanos: fp.mtime_nanos,
+            sha256: fp.sha256,
+            review_only,
+        }
+    }
+}
+
+fn is_false(value: &bool) -> bool {
+    !*value
+}
+
 fn guard_review(db: &Connection, s: &SourceSnapshot, tree: Option<&Manifest>) -> Result<()> {
     if let Some(tree) = tree {
-        return guard_tree(db, &s.path, tree);
+        return guard_tree_with_mode(db, &s.path, tree, true);
     }
     if !s.is_dir {
-        let fp = ContentFingerprint {
-            size: s.size,
-            mtime_nanos: s.mtime_nanos,
-            sha256: None,
-        };
-        db.execute(
-            "INSERT OR IGNORE INTO watch_receipts(path,fingerprint) VALUES(?1,?2)",
-            params![key(Path::new(&s.path))?, encode(&fp)?],
+        guard(
+            db,
+            Path::new(&s.path),
+            &ContentFingerprint {
+                size: s.size,
+                mtime_nanos: s.mtime_nanos,
+                sha256: None,
+            },
+            true,
         )?;
     }
     Ok(())
@@ -163,11 +191,42 @@ fn guard_review(db: &Connection, s: &SourceSnapshot, tree: Option<&Manifest>) ->
 pub(super) fn key(path: &Path) -> Result<String> {
     encode(&crate::watcher::normalize_components(path))
 }
-fn guard(db: &Connection, path: &Path, fp: &ContentFingerprint) -> Result<()> {
-    db.execute("INSERT INTO watch_receipts(path,fingerprint) VALUES(?1,?2) ON CONFLICT(path) DO UPDATE SET fingerprint=excluded.fingerprint",params![key(path)?,encode(fp)?])?;
+fn guard(db: &Connection, path: &Path, fp: &ContentFingerprint, review_only: bool) -> Result<()> {
+    let path_key = key(path)?;
+    if review_only {
+        // 修改点(Step 2): 仅当已有同指纹的「已执行防循环回执」时保留不覆盖；
+        // 若文件内容已更新（指纹变化），则必须刷新回执，防止重启后同一新内容重复入队。
+        let existing: Option<String> = db
+            .query_row(
+                "SELECT fingerprint FROM watch_receipts WHERE path=?1",
+                [&path_key],
+                |r| r.get(0),
+            )
+            .optional()?;
+        if let Some(raw) = existing {
+            if let Ok(prior) = decode::<StoredReceipt>(&raw) {
+                let same_fp = prior.size == fp.size
+                    && prior.mtime_nanos == fp.mtime_nanos
+                    && (prior.sha256.is_none() || fp.sha256.is_none() || prior.sha256 == fp.sha256);
+                if !prior.review_only && same_fp {
+                    return Ok(());
+                }
+            }
+        }
+    }
+    let receipt = StoredReceipt::from_fp(*fp, review_only);
+    db.execute(
+        "INSERT INTO watch_receipts(path,fingerprint) VALUES(?1,?2) ON CONFLICT(path) DO UPDATE SET fingerprint=excluded.fingerprint",
+        params![path_key, encode(&receipt)?],
+    )?;
     Ok(())
 }
-fn guard_tree(db: &Connection, path: &str, tree: &Manifest) -> Result<()> {
+fn guard_tree_with_mode(
+    db: &Connection,
+    path: &str,
+    tree: &Manifest,
+    review_only: bool,
+) -> Result<()> {
     for (relative, entry) in &tree.entries {
         if entry.metadata.kind == crate::fs_ops::NodeKind::File {
             guard(
@@ -178,10 +237,14 @@ fn guard_tree(db: &Connection, path: &str, tree: &Manifest) -> Result<()> {
                     mtime_nanos: system_time_to_nanos(entry.metadata.modified),
                     sha256: entry.sha256,
                 },
+                review_only,
             )?;
         }
     }
     Ok(())
+}
+fn guard_tree(db: &Connection, path: &str, tree: &Manifest) -> Result<()> {
+    guard_tree_with_mode(db, path, tree, false)
 }
 // Hold the destination during an unpaired intent, even if the process dies
 // between publication and the result append. Never guess its content.
@@ -347,12 +410,68 @@ impl Ledger {
         match value {
             None => Ok(false),
             Some(s) => {
-                let prior: ContentFingerprint = decode(&s)?;
+                let prior: StoredReceipt = decode(&s)?;
                 Ok(prior.size == fp.size
                     && prior.mtime_nanos == fp.mtime_nanos
                     && (prior.sha256.is_none() || fp.sha256.is_none() || prior.sha256 == fp.sha256))
             }
         }
+    }
+
+    /// Clears `review_only` watch receipts under `root` whose files have no pending
+    /// (`decision IS NULL`) review queue entries, preserving execution receipts (anti-loop)
+    /// and active pending review guards.
+    // 修改点(Step 2 目录监控根因修复): 切换模式/改规则/手动扫描时解除已结待审项的永久回执屏蔽。
+    pub fn clear_resolved_review_receipts(&mut self, root: &Path) -> Result<usize> {
+        let root_components = crate::watcher::normalize_components(root);
+        if root_components.is_empty() {
+            return Ok(0);
+        }
+        let tx = self
+            .connection
+            .transaction_with_behavior(TransactionBehavior::Immediate)?;
+        let mut pending_paths = std::collections::HashSet::new();
+        {
+            let mut stmt = tx.prepare("SELECT payload FROM review_queue WHERE decision IS NULL")?;
+            let mut rows = stmt.query([])?;
+            while let Some(row) = rows.next()? {
+                let payload: String = row.get(0)?;
+                if let Ok(draft) = decode::<ReviewDraft>(&payload) {
+                    pending_paths.insert(crate::watcher::normalize_components(Path::new(
+                        &draft.source.path,
+                    )));
+                }
+            }
+        }
+        let mut to_delete = Vec::new();
+        {
+            let mut stmt = tx.prepare("SELECT path, fingerprint FROM watch_receipts")?;
+            let mut rows = stmt.query([])?;
+            while let Some(row) = rows.next()? {
+                let raw_key: String = row.get(0)?;
+                let raw_fp: String = row.get(1)?;
+                let Ok(components) = decode::<Vec<String>>(&raw_key) else {
+                    continue;
+                };
+                if components.len() < root_components.len()
+                    || components[..root_components.len()] != root_components[..]
+                {
+                    continue;
+                }
+                let Ok(receipt) = decode::<StoredReceipt>(&raw_fp) else {
+                    continue;
+                };
+                if receipt.review_only && !pending_paths.contains(&components) {
+                    to_delete.push(raw_key);
+                }
+            }
+        }
+        let removed = to_delete.len();
+        for key in to_delete {
+            tx.execute("DELETE FROM watch_receipts WHERE path=?1", [key])?;
+        }
+        tx.commit()?;
+        Ok(removed)
     }
     pub(crate) fn queue_observed(
         &mut self,

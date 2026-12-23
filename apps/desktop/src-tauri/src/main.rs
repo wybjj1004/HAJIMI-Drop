@@ -38,6 +38,8 @@ fn register<R: tauri::Runtime>(builder: tauri::Builder<R>, paths: DataPaths) -> 
             lifecycle::save_watches,
             lifecycle::read_ignore,
             lifecycle::save_ignore,
+            lifecycle::rescan_watches,
+            lifecycle::set_watches_paused,
             lifecycle::get_reviews,
             lifecycle::inspect_review,
             lifecycle::approve_review,

@@ -335,6 +335,22 @@ impl WatchEngine {
         );
     }
 
+    /// Clears `seen_emitted` fingerprints for the specified watch folder IDs while preserving
+    /// `self_move_suppressions` so changed modes/rules or manual rescans can re-evaluate existing
+    /// files without causing self-trigger loops.
+    // 修改点(Step 2 目录监控根因修复): 仅清理指定目录的 seen_emitted，保留防自触发抑制。
+    pub fn clear_seen_for_folders(&mut self, folder_ids: &HashSet<String>) {
+        if folder_ids.is_empty() {
+            return;
+        }
+        let router = &self.router;
+        self.seen_emitted.retain(|_, entry| {
+            router
+                .route(&entry.path)
+                .is_none_or(|owner| !folder_ids.contains(&owner.id))
+        });
+    }
+
     /// Performs a full scan of all non-paused watch folders to catch any missed filesystem events,
     /// and evicts expired suppression / `seen_emitted` entries for deleted or unrouted paths.
     pub fn rescan(&mut self, now: Instant) {

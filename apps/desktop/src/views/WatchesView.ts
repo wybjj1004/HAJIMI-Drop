@@ -170,9 +170,33 @@ function watchForm(form: HTMLElement) {
   refresh.disabled = isWatchesDirty();
   refresh.prepend(icon("refresh"));
 
+  // 修改点(Step 2): 新增「立即扫描」与「全局暂停/恢复监控」按钮，补齐目录监控直观操作入口。
+  const rescanBtn = button(t("monitor.rescan"), () => {
+    void perform("watches", async () => {
+      watches = await api.rescan();
+      pruneIgnoreDrawers(ignoreDrawers, watches.folders);
+    }, "monitor.rescanned");
+  });
+  rescanBtn.disabled = isWatchesDirty() || !watches.folders.length || watches.paused;
+  rescanBtn.prepend(icon("refresh"));
+
+  const pauseBtn = button(
+    t(watches.paused ? "tray.resume_watches" : "tray.pause_watches"),
+    () => {
+      void perform("watches", async () => {
+        watches = await api.setPaused(!watches.paused);
+        pruneIgnoreDrawers(ignoreDrawers, watches.folders);
+      });
+    },
+  );
+  pauseBtn.disabled = isWatchesDirty();
+  pauseBtn.prepend(icon("pause"));
+
   const toolbar = node("div", "", "fluent-card view-toolbar");
-  toolbar.append(group(add, refresh));
+  toolbar.append(group(add, rescanBtn, pauseBtn, refresh));
   form.append(toolbar);
+
+  form.append(banner("info", t("monitor.guide"), "accent"));
 
   if (!watches.profiles.length && !panels.watches.busy) {
     form.append(banner("info", t("monitor.noProfiles"), "accent"));
@@ -186,8 +210,9 @@ function watchForm(form: HTMLElement) {
     draw("watches");
   };
   const profileMap = new Map(watches.profiles);
+  const degradedSet = new Set(watches.degraded_ids ?? []);
   const profiles: [string, string][] = watches.profiles.map(([id, name]) => [id, `${name} (${id})`]);
-  const modes: [string, string][] = ["review", "auto", "paused"].map((id) => [id, t(`watch_mode.${id}`)]);
+  const modes: [string, string][] = ["auto", "review", "paused"].map((id) => [id, t(`watch_mode.${id}`)]);
 
   function editor(folder: Folder, fresh: boolean) {
     const box = node("article", "", "fluent-card watch-editor-card");
@@ -228,6 +253,7 @@ function watchForm(form: HTMLElement) {
       pathControl = pathRow;
     }
 
+    const modeHint = node("p", t(`watch_mode.${folder.mode}_hint`), "hint");
     const grid = node("div", "", "rule-grid");
     grid.append(
       field(t("monitor.profile"), select(profiles, folder.profile_id, (value) => {
@@ -235,11 +261,13 @@ function watchForm(form: HTMLElement) {
       })),
       field(t("monitor.mode"), select(modes, folder.mode, (value) => {
         folder.mode = value as Folder["mode"];
+        modeHint.textContent = t(`watch_mode.${folder.mode}_hint`);
       })),
     );
     box.append(
       field(t("monitor.path"), pathControl),
       grid,
+      modeHint,
       check(t("monitor.recursive"), folder.recursive, (value) => {
         folder.recursive = value;
       }),
@@ -282,7 +310,15 @@ function watchForm(form: HTMLElement) {
       ? `${profileMap.get(w.profile_id)} · ${w.profile_id}`
       : w.profile_id;
     const meta = node("div", "", "card-meta-pills");
+    // 修改点(Step 2): 展示目录实时运行状态徽章（运行中 / 目录不可用降级 / 已暂停）。
+    const isDegraded = degradedSet.has(w.id);
+    const runtimeBadge = isDegraded
+      ? badge(t("monitor.status_degraded"), "error")
+      : watches.paused || w.mode === "paused"
+        ? badge(t("monitor.status_paused"), "caution")
+        : badge(t("monitor.status_running"), "ok");
     meta.append(
+      runtimeBadge,
       badge(profileLabel, "neutral", "mono-badge"),
       badge(t(w.recursive ? "monitor.recursive" : "monitor.shallow"), "neutral"),
     );

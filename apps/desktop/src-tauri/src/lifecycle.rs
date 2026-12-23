@@ -602,11 +602,18 @@ impl Services {
             let watches = handle.state::<Watches>();
             while !done.load(Ordering::Acquire) {
                 let mut notes = Notices::default();
+                let mut pause_toggled = false;
                 if let Ok(mut host) = host.try_lock() {
+                    let prev_paused = host.paused();
                     let paused = watches.paused.load(Ordering::Acquire)
                         ^ watches.toggle.swap(false, Ordering::AcqRel);
                     host.tick(paused, &mut notes);
-                    watches.paused.store(host.paused(), Ordering::Release);
+                    let now_paused = host.paused();
+                    watches.paused.store(now_paused, Ordering::Release);
+                    pause_toggled = prev_paused != now_paused;
+                }
+                if pause_toggled {
+                    emit_host_state_changed(&handle, "watches");
                 }
                 notify(&handle, notes);
                 thread::park_timeout(Duration::from_millis(150));
@@ -629,7 +636,11 @@ fn notify(app: &AppHandle, notes: Notices) {
     if notes.reviews > 0 {
         emit_host_state_changed(app, "reviews");
     }
-    if notes.reviews == 0 && notes.failures == 0 && notes.detail.is_none() {
+    // 修改点(Step 2): 自动整理成功后广播历史页实时刷新，并触发托盘完成通知。
+    if notes.applied > 0 {
+        emit_host_state_changed(app, "history");
+    }
+    if notes.applied == 0 && notes.reviews == 0 && notes.failures == 0 && notes.detail.is_none() {
         return;
     }
     let handle = app.clone();
@@ -995,6 +1006,31 @@ pub async fn save_ignore<R: tauri::Runtime>(
     let state = host
         .with_host_async(move |h| h.save_ignore(&folder, before.as_deref(), &text))
         .await?;
+    emit_host_state_changed(&app, "watches");
+    Ok(state)
+}
+// 修改点(Step 2): 暴露「立即扫描」与「全局暂停/恢复监控」命令供监控设置页直接操作。
+#[tauri::command]
+pub async fn rescan_watches<R: tauri::Runtime>(
+    app: tauri::AppHandle<R>,
+    host: tauri::State<'_, DesktopHost>,
+) -> Result<WatchState, LocalizedMessage> {
+    let state = host.with_host_async(Host::rescan_watches).await?;
+    emit_host_state_changed(&app, "watches");
+    Ok(state)
+}
+#[tauri::command]
+pub async fn set_watches_paused<R: tauri::Runtime>(
+    app: tauri::AppHandle<R>,
+    host: tauri::State<'_, DesktopHost>,
+    watches: tauri::State<'_, Watches>,
+    paused: bool,
+) -> Result<WatchState, LocalizedMessage> {
+    // 先同步原子标志并清空待消费的 toggle，避免后台 watch 线程竞态覆写。
+    watches.toggle.store(false, Ordering::Release);
+    watches.paused.store(paused, Ordering::Release);
+    let state = host.with_host_async(move |h| h.set_paused(paused)).await?;
+    watches.paused.store(state.paused(), Ordering::Release);
     emit_host_state_changed(&app, "watches");
     Ok(state)
 }

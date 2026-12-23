@@ -142,7 +142,9 @@ pub fn notify(app: &AppHandle, notes: Notices) {
         NIIF_WARNING
     };
     let mut lines = Vec::new();
+    // 修改点(Step 2): 自动整理完成时在托盘气泡中给出简洁数量反馈。
     for (count, key) in [
+        (notes.applied, "tray.applied"),
         (notes.reviews, "tray.reviews"),
         (notes.failures, "tray.failures"),
     ] {

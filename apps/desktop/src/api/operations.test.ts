@@ -2,9 +2,10 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 import { newFolder, historyFilter, ReviewSession, undoHint } from "./operations.ts";
 
-test("new watches default to review, never opt into recursion", () => {
+test("new watches default to auto, never opt into recursion", () => {
+  // 修改点(Step 2): 新建监控目录默认采用 auto 模式且仍默认不开启递归子目录。
   const w = newFolder("docs");
-  assert.equal(w.mode, "review");
+  assert.equal(w.mode, "auto");
   assert.equal(w.recursive, false);
   assert.equal(w.profile_id, "docs");
 });

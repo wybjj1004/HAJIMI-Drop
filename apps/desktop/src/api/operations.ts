@@ -2,7 +2,8 @@ import { invoke } from "@tauri-apps/api/core";
 import type { DropExecutionResult, DropPreview, LocalizedMessage } from "./index";
 
 export type Folder = {id: string; path: string; mode: "auto" | "review" | "paused"; profile_id: string; recursive: boolean};
-export type Watches = {folders: Folder[]; profiles: [string,string][]; paused: boolean};
+// 修改点(Step 2 目录监控根因修复): 透传降级目录 ID 列表，便于监控页展示目录异常状态。
+export type Watches = {folders: Folder[]; profiles: [string,string][]; paused: boolean; degraded_ids?: string[]};
 export type Review = {id: number; run_id: number; profile_id: string; path: string; time: number; reason: LocalizedMessage; inspectable: boolean};
 export type Decision = {decision: "approved" | "rejected" | null; run_id: number | null; uncertain: boolean};
 export type UndoState =
@@ -16,7 +17,8 @@ export type UndoState =
 export type Row = {id: number; run_id: number; profile_id: string; rule: string; source: string; target: string | null; time: number; action: string; phase: string; status: string; committed: boolean; message: LocalizedMessage; uncertain: boolean; claimed: boolean; undo_state: UndoState};
 export type UndoOutcome = {results: {execution_record_id: number; status: string; message: LocalizedMessage}[]; uncertain: boolean; cleanup_failures: number};
 export function newFolder(profile: string): Folder {
-  return {id: crypto.randomUUID(), path: "", profile_id: profile, mode: "review", recursive: false};
+  // 修改点(Step 2): 新建监控目录默认采用「自动整理」(auto)，高危动作与目标冲突仍由核心引擎自动转入待审队列。
+  return {id: crypto.randomUUID(), path: "", profile_id: profile, mode: "auto", recursive: false};
 }
 export function historyFilter(filename: string, rule: string, start: string, end: string, run: number | null, offset: number) {
   const from = start ? new Date(start).getTime() : null;
@@ -45,6 +47,9 @@ type Approval = {id: number; token: string; highRisk: boolean};
 export const operations = {
   watches: () => invoke<Watches>("get_watches"),
   save: (expected: Folder[], folders: Folder[]) => invoke<Watches>("save_watches", {expected, folders}),
+  // 修改点(Step 2): 新增「立即扫描」与「全局暂停/恢复监控」命令封装。
+  rescan: () => invoke<Watches>("rescan_watches"),
+  setPaused: (paused: boolean) => invoke<Watches>("set_watches_paused", {paused}),
   read: (folder: Folder) => invoke<string|null>("read_ignore", {folder}),
   write: (folder: Folder, before: string|null, text: string) => invoke<Watches>("save_ignore", {folder, before, text}),
   queue: (offset: number) => invoke<Review[]>("get_reviews", {offset}),

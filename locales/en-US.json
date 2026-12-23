@@ -201,6 +201,7 @@
   },
   "tray": {
     "start_failed": "Desktop services could not start. Check your local configuration, watched folders, history database and named pipe.",
+    "applied": "Automatically organized {count} file(s) from watched folders.",
     "reviews": "Added {count} item(s) to the review queue.",
     "failures": "{count} operation(s) did not finish normally. Check your history and files.",
     "shutdown_failed": "Background services or the tray icon did not close normally.",
@@ -250,6 +251,12 @@
     "previous": "Previous",
     "next": "Next",
     "refresh": "Refresh",
+    "rescan": "Scan now",
+    "rescanned": "Immediate scan triggered for active watched folders.",
+    "guide": "Watched folders monitor files in the background: Auto mode organizes safe rule matches immediately while diverting high-risk actions or target conflicts to the Review Queue.",
+    "status_running": "Watching",
+    "status_paused": "Paused",
+    "status_degraded": "Folder unavailable (degraded)",
     "wait": "Working…"
   },
   "queue": {
@@ -304,7 +311,10 @@
   "watch_mode": {
     "auto": "Auto",
     "review": "Review",
-    "paused": "Paused"
+    "paused": "Paused",
+    "auto_hint": "Automatically organizes files matching safe rules; high-risk actions and target conflicts are still routed to the Review Queue.",
+    "review_hint": "Never moves files automatically; collects all detected files into the Review Queue for manual approval.",
+    "paused_hint": "Stops monitoring this folder until resumed."
   },
   "watch": {
     "reserved_path": "Processing stopped because the source or destination includes application files.",

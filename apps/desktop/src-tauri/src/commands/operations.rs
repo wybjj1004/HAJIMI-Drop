@@ -37,6 +37,13 @@ pub struct WatchState {
     folders: Vec<WatchFolder>,
     profiles: Vec<(String, String)>,
     paused: bool,
+    // 修改点(Step 2 目录监控根因修复): 透传降级/异常目录 ID 列表给前端展示状态徽章。
+    degraded_ids: Vec<String>,
+}
+impl WatchState {
+    pub fn paused(&self) -> bool {
+        self.paused
+    }
 }
 #[derive(Serialize)]
 pub struct QueueRow {
@@ -149,11 +156,30 @@ impl Host {
             .map(|p| (p.id.clone(), p.name.clone()))
             .collect::<Vec<_>>();
         profiles.sort();
+        // 修改点(Step 2): 合并启动阶段缺失降级与运行期 WatchEngine 降级的目录 ID。
+        let mut degraded_set = self.config.degraded_ids.clone();
+        degraded_set.extend(self.config.engine.degraded_folders().iter().cloned());
+        let mut degraded_ids: Vec<String> = degraded_set.into_iter().collect();
+        degraded_ids.sort();
         Ok(WatchState {
             folders: self.config.folders.clone(),
             profiles,
             paused: self.paused,
+            degraded_ids,
         })
+    }
+    // 修改点(Step 2): 统一重武装指定监控目录（清理 seen_emitted 与已结待审回执并按需立即扫描）。
+    pub(super) fn rearm_watch_folders(&mut self, folder_ids: &HashSet<String>, paths: &[PathBuf]) {
+        if folder_ids.is_empty() {
+            return;
+        }
+        self.config.engine.clear_seen_for_folders(folder_ids);
+        for path in paths {
+            let _ = self.ledger.clear_resolved_review_receipts(path);
+        }
+        if !self.paused && self.config.watching {
+            self.config.engine.rescan(Instant::now());
+        }
     }
     fn replace_watches(
         &mut self,
@@ -182,10 +208,64 @@ impl Host {
             WindowsFs::publish_text(&path, self.config.watch_text.as_deref(), &text)
         }
         .map_err(|_| error("monitor.changed"))?;
+        // 修改点(Step 2 目录监控根因修复): 仅对新增、属性变化或 .dropitignore 变更的目录
+        // 清理 seen_emitted 与已结待审回执，使模式切换（如 Review -> Auto）后已有文件立即重新评估。
+        let old_by_id: HashMap<&str, &WatchFolder> = self
+            .config
+            .folders
+            .iter()
+            .map(|f| (f.id.as_str(), f))
+            .collect();
+        let mut changed_ids = HashSet::new();
+        let mut changed_paths = Vec::new();
+        for folder in &next.folders {
+            let ignore_edited = edit.is_some_and(|(w, _, _)| w.id == folder.id);
+            let changed = ignore_edited
+                || match old_by_id.get(folder.id.as_str()) {
+                    Some(prev) => *prev != folder,
+                    None => true,
+                };
+            if changed && folder.mode != hajimi_core::MonitorMode::Paused {
+                changed_ids.insert(folder.id.clone());
+                changed_paths.push(folder.path.clone());
+            }
+        }
         next.engine.inherit_suppressions(&mut self.config.engine);
         self.config = next;
-        if !self.paused {
+        if !changed_ids.is_empty() {
+            self.rearm_watch_folders(&changed_ids, &changed_paths);
+        } else if !self.paused && self.config.watching {
             self.config.engine.rescan(Instant::now());
+        }
+        self.watches()
+    }
+    // 修改点(Step 2): 手动「立即扫描」——重新探测已上线目录、清理非暂停目录的待审/缓存屏蔽并立即扫描。
+    pub fn rescan_watches(&mut self) -> Result<WatchState> {
+        let catalog = Catalog::load(&self.paths).map_err(config_error)?;
+        let watch_text = read_text(&self.paths.root.join("watches.json")).map_err(config_error)?;
+        let mut next = Config::prepare(&self.paths, self.paused, catalog, watch_text, None, false)
+            .map_err(config_error)?;
+        next.engine.inherit_suppressions(&mut self.config.engine);
+        self.config = next;
+        let mut active_ids = HashSet::new();
+        let mut active_paths = Vec::new();
+        for folder in &self.config.folders {
+            if folder.mode != hajimi_core::MonitorMode::Paused
+                && !self.config.degraded_ids.contains(&folder.id)
+            {
+                active_ids.insert(folder.id.clone());
+                active_paths.push(folder.path.clone());
+            }
+        }
+        self.rearm_watch_folders(&active_ids, &active_paths);
+        self.watches()
+    }
+    // 修改点(Step 2): 供前端设置页直接切换全局暂停/恢复监控状态，与托盘菜单共用同一状态机。
+    pub fn set_paused(&mut self, paused: bool) -> Result<WatchState> {
+        let mut notes = Notices::default();
+        self.tick(paused, &mut notes);
+        if notes.failures > 0 {
+            return Err(error("monitor.changed"));
         }
         self.watches()
     }

@@ -1878,3 +1878,109 @@ fn s5_r4_safe_services_and_risk_gate() -> Result {
     }
     Ok(())
 }
+
+// 修改点(Step 2 目录监控根因修复): 验证 Review 拒绝后切 Auto、修改规则自动重扫、以及降级目录恢复。
+#[test]
+fn watch_mode_switch_rule_update_and_rescan_recover_suppressed_and_degraded_folders() -> Result {
+    use hajimi_core::MonitorMode::{Auto, Review};
+    let f = Fixture::new()?;
+    let inbox = f.0.join("inbox");
+    let sorted = f.0.join("sorted");
+    fs::create_dir(&sorted)?;
+    let dst = sorted
+        .join("{name}.{ext}")
+        .to_string_lossy()
+        .replace('\\', "/");
+    fs::write(
+        &f.1.profile,
+        json!({
+            "schema_version": 1,
+            "id": "docs",
+            "name": "Docs",
+            "rules": [
+                {"id":"r1","name":"Txt","enabled":true,"conditions":[{"type":"extension","values":["txt"]}],"actions":[{"type":"move","destination":dst}]}
+            ]
+        })
+        .to_string(),
+    )?;
+
+    let mut host = Host::open(f.1.clone())?;
+    let mut folder = WatchFolder {
+        id: "w1".into(),
+        profile_id: "docs".into(),
+        path: inbox.clone(),
+        mode: Review,
+        recursive: false,
+    };
+    host.save_watches(vec![], vec![folder.clone()])?;
+
+    // 1. Review 模式下收集并拒绝文件，随后切换到 Auto：原文件不再被 watch_receipts / seen_emitted 永久屏蔽。
+    let first = inbox.join("alpha.txt");
+    fs::write(&first, "alpha")?;
+    scan(&mut host)?;
+    let reviews = host.ledger.pending_reviews(10, 0)?;
+    assert_eq!(reviews.len(), 1);
+    host.reject_review(reviews[0].id)?;
+
+    let prev = folder.clone();
+    folder.mode = Auto;
+    host.save_watches(vec![prev], vec![folder.clone()])?;
+    let mut notes = Notices::default();
+    for _ in 0..8 {
+        thread::sleep(Duration::from_millis(110));
+        host.tick(false, &mut notes);
+    }
+    assert!(notes.applied >= 1, "expected auto-applied notification");
+    assert_eq!(fs::read(sorted.join("alpha.txt"))?, b"alpha");
+    assert!(!first.exists());
+
+    // 2. 不匹配规则的文件先被扫描进 seen_emitted；新增匹配规则保存后，绑定目录自动重扫并整理。
+    let second = inbox.join("beta.log");
+    fs::write(&second, "beta")?;
+    scan(&mut host)?;
+    assert!(second.exists());
+
+    let expected_json = host.profile_state()?.json;
+    let updated_profile = json!({
+        "schema_version": 1,
+        "id": "docs",
+        "name": "Docs",
+        "rules": [
+            {"id":"r1","name":"Txt","enabled":true,"conditions":[{"type":"extension","values":["txt"]}],"actions":[{"type":"move","destination":dst}]},
+            {"id":"r2","name":"Log","enabled":true,"conditions":[{"type":"extension","values":["log"]}],"actions":[{"type":"move","destination":dst}]}
+        ]
+    })
+    .to_string();
+    host.save_profile(&updated_profile, false, expected_json.as_deref())?;
+    let mut notes2 = Notices::default();
+    for _ in 0..8 {
+        thread::sleep(Duration::from_millis(110));
+        host.tick(false, &mut notes2);
+    }
+    assert!(notes2.applied >= 1);
+    assert_eq!(fs::read(sorted.join("beta.log"))?, b"beta");
+    assert!(!second.exists());
+
+    // 3. 缺失目录启动时暴露在 degraded_ids 中，目录恢复后调用 rescan_watches 即可清除降级状态。
+    let offline = f.0.join("offline");
+    fs::create_dir(&offline)?;
+    let offline_watch = WatchFolder {
+        id: "w-offline".into(),
+        profile_id: "docs".into(),
+        path: offline.clone(),
+        mode: Auto,
+        recursive: false,
+    };
+    host.save_watches(vec![folder.clone()], vec![folder, offline_watch])?;
+    drop(host);
+    fs::remove_dir(&offline)?;
+
+    let mut reopened = Host::open(f.1.clone())?;
+    let state_json = serde_json::to_value(reopened.watches()?)?;
+    assert_eq!(state_json["degraded_ids"], json!(["w-offline"]));
+
+    fs::create_dir(&offline)?;
+    let recovered_json = serde_json::to_value(reopened.rescan_watches()?)?;
+    assert_eq!(recovered_json["degraded_ids"], json!([]));
+    Ok(())
+}
