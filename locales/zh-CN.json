@@ -925,7 +925,7 @@
     "builtin_preset_root_label": "预设整理根目录",
     "builtin_preset_load_all": "一键载入内置预设配置",
     "builtin_preset_loaded": "已载入内置分类预设（共 {count} 条规则），请核对目标目录后点击保存。",
-    "preset_add_menu": "预设规则 ▾",
+    "preset_add_menu": "预设规则",
     "preset_add_all": "一键添加全部 8 类预设",
     "preset_pattern_menu": "类型预设 ▾",
     "preset_pattern_title": "常用文件类型预设（点击填入，点 + 追加）",
@@ -938,7 +938,19 @@
     "preset_installers": "安装包",
     "preset_code": "代码与配置",
     "preset_fonts": "字体",
-    "preset_rule_name": "整理{category}"
+    "preset_rule_name": "整理{category}",
+    "editor_tab_basic": "基础设置",
+    "editor_tab_advanced": "高级条件与动作链",
+    "editor_done": "完成",
+    "open_advanced_params": "前往高级设置配置参数",
+    "action_group_organize": "文件整理",
+    "action_group_archive": "归档与拆分",
+    "action_group_security_net": "加密与网络传输",
+    "action_group_lists": "快捷方式与清单",
+    "action_group_system": "系统与文件操作",
+    "condition_group_name_path": "名称与路径",
+    "condition_group_file_meta": "大小、日期与属性",
+    "condition_group_content_media": "内容与媒体元数据"
   },
   "archive": {
     "bomb_suspected": "已拒绝归档：检测到异常的解压膨胀比，疑似压缩炸弹。"

@@ -4,7 +4,9 @@ import { test } from "node:test";
 import { clearMocks, mockIPC } from "@tauri-apps/api/mocks";
 import {
   action,
+  actions,
   condition,
+  conditions,
   copyRuleToProfile,
   encode,
   parse,
@@ -12,9 +14,12 @@ import {
   type Rule,
 } from "../api/profiles.ts";
 import {
+  ACTION_GROUPS,
+  ACTION_NEEDS_ADVANCED,
   applyPickedFolder,
   buildPresetDestination,
   classifyRulesShortcut,
+  CONDITION_GROUPS,
   createBuiltinPresetRules,
   createFileTypePresetRule,
   createRuleForPattern,
@@ -30,6 +35,7 @@ import {
   mergePatternPreset,
   normalizePresetRootDir,
   PLACEHOLDER_GROUPS,
+  QUICK_ACTIONS,
   readQuickAction,
   readQuickMatch,
   setQuickActionType,
@@ -487,5 +493,31 @@ test("built-in DropIt file-type presets are safe, complete, and merge cleanly", 
     assert.equal(single.id, "preset-videos");
     assert.equal(single.actions[0].destination, "E:\\Videos\\{filename}");
     assert.ok(encode(sampleProfile(rules)).length > 0);
+  }
+});
+
+// 修改点(Step 4 规则添加与编辑重构): 验证动作/条件分组完整无遗漏、无重复，且网络动作包含高级引导标记。
+test("action and condition picker groups cover every supported kind without duplicates", () => {
+  const flatActions = ACTION_GROUPS.flatMap((g) => [...g.items]);
+  assert.equal(flatActions.length, new Set(flatActions).size);
+  assert.deepEqual([...flatActions].sort(), [...QUICK_ACTIONS].sort());
+  assert.deepEqual([...flatActions].sort(), [...actions].sort());
+
+  const flatConditions = CONDITION_GROUPS.flatMap((g) => [...g.items]);
+  assert.equal(flatConditions.length, new Set(flatConditions).size);
+  assert.deepEqual([...flatConditions].sort(), [...conditions].sort());
+
+  assert.equal(ACTION_NEEDS_ADVANCED.has("upload"), true);
+  assert.equal(ACTION_NEEDS_ADVANCED.has("send_mail"), true);
+  assert.equal(ACTION_NEEDS_ADVANCED.has("encrypt"), true);
+  assert.equal(ACTION_NEEDS_ADVANCED.has("move"), false);
+
+  const zh = JSON.parse(readFileSync(new URL("../../../../locales/zh-CN.json", import.meta.url), "utf8"));
+  const en = JSON.parse(readFileSync(new URL("../../../../locales/en-US.json", import.meta.url), "utf8"));
+  for (const grp of [...ACTION_GROUPS, ...CONDITION_GROUPS]) {
+    for (const locale of [zh, en]) {
+      const value = grp.labelKey.split(".").reduce<unknown>((acc, k) => (acc as Record<string, unknown>)[k], locale);
+      assert.equal(typeof value, "string", grp.labelKey);
+    }
   }
 });

@@ -2946,6 +2946,349 @@ button.danger:hover:enabled {
   padding-top: 4px;
 }
 
+/* 修改点(Step 4 规则添加与编辑重构): 独立居中定高规则编辑弹窗、预设库弹窗、固定高度分类选择器、行内胶囊预设条与分标签占位符抽屉 */
+dialog.rule-editor-dialog,
+dialog.preset-library-dialog {
+  width: min(760px, calc(100vw - 32px));
+  max-height: 86vh;
+  padding: 0;
+  border: 1px solid var(--card-stroke);
+  border-radius: 10px;
+  background: var(--bg-elevated, var(--card));
+  color: var(--text);
+  box-shadow: 0 20px 48px rgba(0, 0, 0, 0.28);
+  overflow: hidden;
+}
+
+dialog.rule-editor-dialog[open],
+dialog.preset-library-dialog[open] {
+  display: flex;
+  flex-direction: column;
+}
+
+dialog.rule-editor-dialog::backdrop,
+dialog.preset-library-dialog::backdrop {
+  background: rgba(0, 0, 0, 0.42);
+  backdrop-filter: blur(2px);
+}
+
+.editor-dialog-head {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 14px 18px 12px;
+  border-bottom: 1px solid var(--line);
+  background: var(--card);
+  flex-shrink: 0;
+}
+
+.editor-dialog-title-box {
+  display: grid;
+  gap: 3px;
+  min-width: 0;
+}
+
+.editor-dialog-title-box h3 {
+  margin: 0;
+  font-size: 1rem;
+  font-weight: 600;
+  color: var(--text);
+}
+
+.editor-dialog-summary {
+  margin: 0;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.editor-dialog-tabs-slot {
+  padding: 8px 18px;
+  border-bottom: 1px solid var(--line);
+  background: var(--card-alt, var(--surface));
+  flex-shrink: 0;
+}
+
+.editor-tabs {
+  display: inline-flex;
+  gap: 4px;
+  padding: 3px;
+  border-radius: 7px;
+  background: var(--control);
+  border: 1px solid var(--control-stroke);
+}
+
+.editor-tab {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 5px 12px;
+  border-radius: 5px;
+  border: 1px solid transparent;
+  background: transparent;
+  color: var(--text2);
+  font-size: 0.82rem;
+  font-weight: 500;
+  cursor: pointer;
+}
+
+.editor-tab[data-active="true"] {
+  background: var(--card);
+  color: var(--text);
+  border-color: var(--accent);
+  font-weight: 600;
+}
+
+.editor-dialog-body {
+  flex: 1 1 auto;
+  min-height: 0;
+  overflow-y: auto;
+  padding: 16px 18px;
+  display: grid;
+  gap: 14px;
+  align-content: start;
+}
+
+.editor-dialog-foot {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  padding: 12px 18px;
+  border-top: 1px solid var(--line);
+  background: var(--card);
+  flex-shrink: 0;
+}
+
+.editor-dialog-foot-left {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+/* 固定最大高度分类选择器（流内可滚动，替代 21 项巨长原生 select） */
+.grouped-picker {
+  display: grid;
+  gap: 6px;
+  width: 100%;
+}
+
+.grouped-picker-trigger {
+  display: inline-flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  width: 100%;
+  min-height: 34px;
+  padding: 6px 11px;
+  text-align: left;
+  font-weight: 500;
+}
+
+.grouped-picker-caret {
+  color: var(--text2);
+  font-size: 0.8rem;
+}
+
+.grouped-picker-panel {
+  max-height: 220px;
+  overflow-y: auto;
+  padding: 10px;
+  border-radius: 8px;
+  border: 1px solid var(--control-stroke);
+  background: var(--card);
+  display: grid;
+  gap: 10px;
+}
+
+.grouped-picker-group {
+  display: grid;
+  gap: 6px;
+}
+
+.grouped-picker-group-title {
+  font-size: 0.74rem;
+  font-weight: 600;
+  color: var(--text2);
+  padding-left: 2px;
+}
+
+.grouped-picker-grid {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+
+.grouped-picker-option {
+  padding: 5px 10px;
+  border-radius: 6px;
+  border: 1px solid var(--control-stroke);
+  background: var(--control);
+  color: var(--text);
+  font-size: 0.8rem;
+  cursor: pointer;
+}
+
+.grouped-picker-option:hover {
+  background: var(--control-hover);
+  border-color: var(--accent);
+}
+
+.grouped-picker-option[data-selected="true"] {
+  background: color-mix(in srgb, var(--accent) 16%, var(--card));
+  border-color: var(--accent);
+  color: var(--accent);
+  font-weight: 600;
+}
+
+.quick-inline-segment {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+  margin-top: 4px;
+}
+
+.quick-advanced-prompt {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 8px 10px;
+  border-radius: 6px;
+  border: 1px solid var(--line);
+  background: var(--control);
+}
+
+/* 行内文件类型预设胶囊条（点名称替换，点 + 追加） */
+.preset-chip-strip {
+  display: grid;
+  gap: 5px;
+  margin-top: 2px;
+}
+
+.preset-strip-label {
+  font-size: 0.74rem;
+  color: var(--text2);
+}
+
+.preset-chips {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+
+.preset-chip {
+  display: inline-flex;
+  align-items: stretch;
+  border-radius: 999px;
+  border: 1px solid var(--control-stroke);
+  background: var(--control);
+  overflow: hidden;
+}
+
+.preset-chip-fill,
+.preset-chip-add {
+  border: none;
+  background: transparent;
+  color: var(--text);
+  font-size: 0.76rem;
+  line-height: 1.2;
+  padding: 4px 8px;
+  cursor: pointer;
+}
+
+.preset-chip-add {
+  border-left: 1px solid var(--control-stroke);
+  padding: 4px 7px;
+  color: var(--accent);
+  font-weight: 700;
+}
+
+.preset-chip-fill:hover,
+.preset-chip-add:hover {
+  background: var(--control-hover);
+}
+
+/* 行内分标签固定高度占位符抽屉（直接展开在目标框下方） */
+.placeholder-drawer {
+  margin-top: 6px;
+  border-radius: 8px;
+  border: 1px solid var(--control-stroke);
+  background: var(--card);
+  overflow: hidden;
+}
+
+.placeholder-tabs {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px;
+  padding: 6px 8px;
+  border-bottom: 1px solid var(--line);
+  background: var(--control);
+}
+
+.placeholder-tab {
+  padding: 4px 9px;
+  border-radius: 5px;
+  border: 1px solid transparent;
+  background: transparent;
+  color: var(--text2);
+  font-size: 0.76rem;
+  cursor: pointer;
+}
+
+.placeholder-tab[data-active="true"] {
+  background: var(--card);
+  border-color: var(--accent);
+  color: var(--accent);
+  font-weight: 600;
+}
+
+.placeholder-drawer-body {
+  max-height: 196px;
+  overflow-y: auto;
+  padding: 8px;
+  display: grid;
+  gap: 6px;
+}
+
+.placeholder-drawer-items {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(220px, 1fr));
+  gap: 6px;
+}
+
+/* 预设库弹窗网格 */
+.preset-library-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(210px, 1fr));
+  gap: 10px;
+}
+
+.preset-library-card {
+  display: grid;
+  gap: 6px;
+  padding: 10px 12px;
+  border-radius: 8px;
+  border: 1px solid var(--control-stroke);
+  background: var(--card);
+  align-content: space-between;
+}
+
+.preset-card-title {
+  font-size: 0.86rem;
+  color: var(--text);
+}
+
+.preset-card-pattern {
+  font-size: 0.74rem;
+  color: var(--text2);
+  word-break: break-all;
+}
+
 /* Responsive narrow viewport adaptation */
 @media (max-width: 720px) {
   .shell {

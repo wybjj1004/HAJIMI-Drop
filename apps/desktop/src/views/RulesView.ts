@@ -24,9 +24,12 @@ import {
 import { badge, banner, icon } from "./panel";
 import { formatLocalizedMessage, summarizeActions, summarizeConditions, summarizeRuleNatural } from "./viewFormat";
 import {
+  ACTION_GROUPS,
+  ACTION_NEEDS_ADVANCED,
   applyPickedFolder,
   buildPresetDestination,
   classifyRulesShortcut,
+  CONDITION_GROUPS,
   createBuiltinPresetRules,
   createFileTypePresetRule,
   createRuleForPattern,
@@ -42,8 +45,8 @@ import {
   isEditableTarget,
   mergePatternPreset,
   normalizePresetRootDir,
+  type PickerGroup,
   PLACEHOLDER_GROUPS,
-  QUICK_ACTIONS,
   readQuickAction,
   readQuickMatch,
   setQuickActionType,
@@ -58,7 +61,14 @@ const root = document.querySelector<HTMLElement>("#rules")!;
 let editor: ProfileEditor | undefined;
 let activeLocale: Locale | undefined;
 let t: ReturnType<typeof translator>;
-let active: Rule | undefined;
+// 修改点(Step 4 规则添加与编辑重构): 用独立原生 <dialog> 弹窗取代列表内多层展开/收起，
+// 保存编辑前 structuredClone 快照以支持取消回滚与局部刷新。
+let editingRule: Rule | undefined;
+let editingIsNew = false;
+let editingSnapshot: Rule | undefined;
+let editingTab: "basic" | "advanced" = "basic";
+let editorDialog: HTMLDialogElement | undefined;
+let presetDialog: HTMLDialogElement | undefined;
 let selectedRule: Rule | undefined;
 let copyTargetRule: Rule | undefined;
 let busy = false;
@@ -67,7 +77,6 @@ let storageFailed = false;
 let cancelDrag: (() => void) | undefined;
 // 修改点(内置预设): 记录本次会话中用户选择的预设整理根目录，默认 C:\Sorted
 let presetRootDir = DEFAULT_PRESET_ROOT_DIR;
-const advancedOpen = new WeakSet<Rule>();
 const r = (key: string, params?: Record<string, unknown>) => t(`rules.${key}`, params);
 
 function el<K extends keyof HTMLElementTagNameMap>(tag: K, text = "", cls = "") {
@@ -169,17 +178,17 @@ function updateStatus() {
   footer.replaceChildren(status);
   if (dirty) {
     const cancel = button(r(editor.importing ? "import_cancel" : "discard"), () => {
+      disposeDialogs();
       editor!.discard();
-      active = undefined;
       selectedRule = undefined;
       copyTargetRule = undefined;
       redraw();
     });
     const save = button(r(editor.conflict ? "fork_draft" : editor.importing ? "import_confirm" : "save"), () => {
       void run(async (e) => {
+        disposeDialogs();
         if (e.conflict) e.forkDraft();
         await e.save();
-        active = undefined;
         selectedRule = undefined;
         copyTargetRule = undefined;
         note("saved");
@@ -226,7 +235,7 @@ function importButton(legacy: boolean) {
           throw "rules.invalid_file";
         }
         await e.preview(text, legacy);
-        active = undefined;
+        disposeDialogs();
         selectedRule = undefined;
         copyTargetRule = undefined;
       });
@@ -316,9 +325,15 @@ function importReview(e: ProfileEditor) {
   return group;
 }
 
+// 修改点(Step 4): 弹窗开启时局部重绘弹窗体避免重绘整个列表丢滚动位置；否则正常重绘页面。
 function redraw(anchor?: string) {
   notice = undefined;
   remember();
+  if (editorDialog?.open && editingRule) {
+    renderEditorDialogContent(anchor);
+    updateStatus();
+    return;
+  }
   render();
   if (anchor) root.querySelector(`#${anchor}`)?.scrollIntoView({ block: "nearest" });
 }
@@ -337,23 +352,121 @@ function arrows<T>(items: T[], i: number, anchor: (n: number) => string) {
   });
 }
 
-function placeholderMenu(
+function disposeDialogs() {
+  if (editorDialog) {
+    if (editorDialog.open) editorDialog.close();
+    editorDialog.remove();
+    editorDialog = undefined;
+  }
+  if (presetDialog) {
+    if (presetDialog.open) presetDialog.close();
+    presetDialog.remove();
+    presetDialog = undefined;
+  }
+  editingRule = undefined;
+  editingIsNew = false;
+  editingSnapshot = undefined;
+}
+
+// 修改点(Step 4): 固定最大高度分类选择器（流内可滚动，替代 21 项平铺巨长原生下拉框，绝不溢出视口）。
+function groupedPicker(
+  current: string,
+  groups: readonly PickerGroup[],
+  onPick: (value: string) => void,
+  labelOf: (value: string) => string,
+  ariaLabel?: string,
+) {
+  const wrap = el("div", "", "grouped-picker");
+  const trigger = el("button", "", "secondary grouped-picker-trigger");
+  trigger.type = "button";
+  trigger.setAttribute("aria-expanded", "false");
+  if (ariaLabel) trigger.setAttribute("aria-label", ariaLabel);
+  trigger.append(
+    el("span", labelOf(current), "grouped-picker-value"),
+    el("span", "▾", "grouped-picker-caret"),
+  );
+
+  const panel = el("div", "", "grouped-picker-panel");
+  panel.hidden = true;
+  panel.setAttribute("role", "listbox");
+
+  for (const grp of groups) {
+    const section = el("div", "", "grouped-picker-group");
+    section.append(el("div", t(grp.labelKey), "grouped-picker-group-title"));
+    const grid = el("div", "", "grouped-picker-grid");
+    for (const item of grp.items) {
+      const opt = el("button", labelOf(item), "grouped-picker-option");
+      opt.type = "button";
+      opt.setAttribute("role", "option");
+      const active = item === current;
+      opt.setAttribute("aria-selected", String(active));
+      opt.dataset.selected = String(active);
+      opt.onclick = () => {
+        panel.hidden = true;
+        trigger.setAttribute("aria-expanded", "false");
+        if (item !== current) onPick(item);
+      };
+      grid.append(opt);
+    }
+    section.append(grid);
+    panel.append(section);
+  }
+
+  trigger.onclick = () => {
+    const nextOpen = panel.hidden;
+    const scope = wrap.closest("dialog") ?? root;
+    scope.querySelectorAll<HTMLElement>(".grouped-picker-panel:not([hidden])").forEach((other) => {
+      if (other !== panel) {
+        other.hidden = true;
+        other.previousElementSibling?.setAttribute("aria-expanded", "false");
+      }
+    });
+    panel.hidden = !nextOpen;
+    trigger.setAttribute("aria-expanded", String(nextOpen));
+    if (nextOpen) {
+      panel.querySelector<HTMLElement>("[data-selected='true']")?.scrollIntoView({ block: "nearest" });
+    }
+  };
+
+  wrap.append(trigger, panel);
+  return wrap;
+}
+
+// 修改点(Step 4): 行内分标签固定高度占位符抽屉，直接展开在目标输入框下方，零视口/底部栏裁切。
+function createPlaceholderControl(
   targetInput: HTMLInputElement | HTMLTextAreaElement,
   applyValue: (next: string) => void,
 ) {
-  const details = el("details", "", "placeholder-menu");
-  const trigger = el("summary", r("insert_placeholder"), "secondary placeholder-trigger");
-  details.append(trigger);
+  const trigger = el("button", r("insert_placeholder"), "secondary placeholder-trigger");
+  trigger.type = "button";
+  trigger.setAttribute("aria-expanded", "false");
 
-  const popover = el("div", "", "placeholder-popover");
-  for (const group of PLACEHOLDER_GROUPS) {
-    const section = el("div", "", "placeholder-group");
-    section.append(el("div", t(group.labelKey), "placeholder-group-title"));
-    if (group.noteKey) {
-      section.append(el("p", t(group.noteKey), "placeholder-group-note"));
+  const drawer = el("div", "", "placeholder-drawer");
+  drawer.hidden = true;
+  let activeGroupId = PLACEHOLDER_GROUPS[0].id;
+
+  const tabs = el("div", "", "placeholder-tabs");
+  const body = el("div", "", "placeholder-drawer-body");
+
+  function renderGroup() {
+    tabs.replaceChildren();
+    body.replaceChildren();
+    for (const grp of PLACEHOLDER_GROUPS) {
+      const tab = el("button", t(grp.labelKey), "placeholder-tab");
+      tab.type = "button";
+      tab.dataset.active = String(grp.id === activeGroupId);
+      tab.onclick = () => {
+        activeGroupId = grp.id;
+        renderGroup();
+      };
+      tabs.append(tab);
     }
-    const items = el("div", "", "placeholder-items");
-    for (const item of group.items) {
+    const current = PLACEHOLDER_GROUPS.find((g) => g.id === activeGroupId) ?? PLACEHOLDER_GROUPS[0];
+    if (current.noteKey) {
+      body.append(el("p", t(current.noteKey), "placeholder-group-note"));
+    }
+    const items = el("div", "", "placeholder-drawer-items");
+    for (const item of current.items) {
       const btn = el("button", "", "placeholder-item");
       btn.type = "button";
       btn.append(
@@ -370,108 +483,156 @@ function placeholderMenu(
         );
         targetInput.value = value;
         applyValue(value);
-        details.open = false;
         targetInput.focus();
         targetInput.setSelectionRange(cursor, cursor);
         changed();
       };
       items.append(btn);
     }
-    section.append(items);
-    popover.append(section);
+    body.append(items);
   }
-  details.append(popover);
-  return details;
+
+  trigger.onclick = () => {
+    const nextOpen = drawer.hidden;
+    drawer.hidden = !nextOpen;
+    trigger.setAttribute("aria-expanded", String(nextOpen));
+    if (nextOpen && !tabs.childElementCount) renderGroup();
+  };
+
+  drawer.append(tabs, body);
+  return { trigger, drawer };
 }
 
-// 修改点(内置预设): 规则匹配输入框旁的 DropIt 风格文件类型预设下拉菜单（支持替换或追加后缀）
-function fileTypePresetMenu(
+// 修改点(Step 4): 行内可换行文件类型预设胶囊条，替代易遮挡的下拉菜单，点名称替换、点 + 追加。
+function fileTypePresetStrip(
   getCurrent: () => string,
   applyPattern: (next: string) => void,
 ) {
-  const details = el("details", "", "placeholder-menu");
-  details.append(el("summary", r("preset_pattern_menu"), "secondary placeholder-trigger"));
-
-  const popover = el("div", "", "placeholder-popover");
-  const section = el("div", "", "placeholder-group");
-  section.append(el("div", r("preset_pattern_title"), "placeholder-group-title"));
-
-  const items = el("div", "", "placeholder-items");
+  const wrap = el("div", "", "preset-chip-strip");
+  wrap.append(el("span", r("preset_pattern_title"), "preset-strip-label"));
+  const chips = el("div", "", "preset-chips");
   for (const preset of FILE_TYPE_PRESETS) {
     const label = t(preset.labelKey);
-    const rowWrap = el("div", "", "preset-item-row");
-    const fillBtn = el("button", "", "placeholder-item preset-fill-btn");
+    const pill = el("span", "", "preset-chip");
+    const fillBtn = el("button", label, "preset-chip-fill");
     fillBtn.type = "button";
-    fillBtn.append(
-      el("span", label, "placeholder-label"),
-      el("code", preset.pattern, "placeholder-token preset-pattern-code"),
-    );
+    fillBtn.title = preset.pattern;
     fillBtn.onclick = () => {
       applyPattern(mergePatternPreset(getCurrent(), preset.pattern, "replace"));
-      details.open = false;
     };
-
-    const appendBtn = el("button", "+", "secondary preset-append-btn");
+    const appendBtn = el("button", "+", "preset-chip-add");
     appendBtn.type = "button";
     const appendLabel = r("preset_append_aria", { name: label });
     appendBtn.setAttribute("aria-label", appendLabel);
-    appendBtn.title = appendLabel;
+    appendBtn.title = `${appendLabel} (${preset.pattern})`;
     appendBtn.onclick = () => {
       applyPattern(mergePatternPreset(getCurrent(), preset.pattern, "append"));
-      details.open = false;
     };
-
-    rowWrap.append(fillBtn, appendBtn);
-    items.append(rowWrap);
+    pill.append(fillBtn, appendBtn);
+    chips.append(pill);
   }
-
-  section.append(items);
-  popover.append(section);
-  details.append(popover);
-  return details;
+  wrap.append(chips);
+  return wrap;
 }
 
-// 修改点(内置预设): 向当前配置一键添加单条或全部 8 类 DropIt 预设规则的下拉菜单
-function addPresetRuleMenu(profile: NonNullable<ProfileEditor["draft"]>) {
-  const details = el("details", "", "placeholder-menu");
-  details.append(el("summary", r("preset_add_menu"), "secondary placeholder-trigger"));
+// 修改点(Step 4): 工具栏「预设规则」改为定高居中原生弹窗，彻底消除列表顶部浮动菜单溢出。
+function openPresetLibraryDialog(profile: NonNullable<ProfileEditor["draft"]>) {
+  if (presetDialog) {
+    if (presetDialog.open) presetDialog.close();
+    presetDialog.remove();
+  }
+  const dlg = el("dialog", "", "preset-library-dialog");
+  presetDialog = dlg;
 
-  const popover = el("div", "", "placeholder-popover");
-  const allBtn = button(r("preset_add_all"), () => {
-    const created = createBuiltinPresetRules(profile.rules.map((item) => item.id), t, presetRootDir);
-    profile.rules.push(...created);
-    active = created[0];
-    selectedRule = created[0];
-    details.open = false;
-    redraw();
-  }, "primary");
-  popover.append(allBtn);
+  const head = el("div", "", "editor-dialog-head");
+  const titleBox = el("div", "", "editor-dialog-title-box");
+  titleBox.append(
+    el("h3", r("preset_add_menu")),
+    el("p", r("builtin_preset_card_desc"), "field-hint"),
+  );
+  const closeBtn = button("✕", () => dlg.close(), "secondary icon-btn");
+  closeBtn.setAttribute("aria-label", r("cancel"));
+  head.append(titleBox, closeBtn);
 
-  const items = el("div", "", "placeholder-items");
+  const body = el("div", "", "editor-dialog-body");
+  const rootInput = el("input");
+  rootInput.type = "text";
+  rootInput.value = presetRootDir;
+  rootInput.spellcheck = false;
+  rootInput.autocomplete = "off";
+  rootInput.className = "mono-input";
+  rootInput.placeholder = DEFAULT_PRESET_ROOT_DIR;
+  const destSpans: Array<{ preset: (typeof FILE_TYPE_PRESETS)[number]; node: HTMLElement }> = [];
+  const syncRoot = (raw: string) => {
+    presetRootDir = raw;
+    for (const item of destSpans) {
+      item.node.textContent = `→ ${buildPresetDestination(presetRootDir, item.preset.folder)}`;
+    }
+  };
+  rootInput.oninput = () => syncRoot(rootInput.value);
+
+  const rootBar = el("div", "", "target-input-bar");
+  const browseBtn = button(t("monitor.browse_folder"), () => {
+    browseBtn.disabled = true;
+    void pickFolder(normalizePresetRootDir(rootInput.value))
+      .then((picked) => {
+        if (picked) {
+          rootInput.value = picked;
+          syncRoot(picked);
+        }
+      })
+      .finally(() => {
+        browseBtn.disabled = false;
+      });
+  });
+  browseBtn.prepend(icon("folder"));
+  rootBar.append(rootInput, browseBtn);
+  body.append(field(r("builtin_preset_root_label"), rootBar));
+
+  const grid = el("div", "", "preset-library-grid");
   for (const preset of FILE_TYPE_PRESETS) {
-    const btn = el("button", "", "placeholder-item preset-fill-btn");
-    btn.type = "button";
-    btn.append(
-      el("span", t(preset.labelKey), "placeholder-label"),
-      el("code", preset.pattern, "placeholder-token preset-pattern-code"),
-    );
-    btn.onclick = () => {
+    const card = el("div", "", "preset-library-card");
+    const dest = el("span", `→ ${buildPresetDestination(presetRootDir, preset.folder)}`, "preset-dest");
+    destSpans.push({ preset, node: dest });
+    const addOne = button(r("starter_apply"), () => {
       const created = createFileTypePresetRule(profile.rules.map((item) => item.id), preset.id, t, presetRootDir);
       profile.rules.push(created);
-      active = created;
       selectedRule = created;
-      details.open = false;
-      redraw();
-    };
-    items.append(btn);
+      dlg.close();
+      redraw(`rule-${profile.rules.length - 1}`);
+    }, "secondary");
+    card.append(
+      el("strong", t(preset.labelKey), "preset-card-title"),
+      el("code", preset.pattern, "preset-card-pattern"),
+      dest,
+      addOne,
+    );
+    grid.append(card);
   }
-  popover.append(items);
-  details.append(popover);
-  return details;
+  body.append(grid);
+
+  const foot = el("div", "", "editor-dialog-foot");
+  const addAll = button(r("preset_add_all"), () => {
+    const created = createBuiltinPresetRules(profile.rules.map((item) => item.id), t, presetRootDir);
+    profile.rules.push(...created);
+    selectedRule = created[0];
+    dlg.close();
+    redraw(`rule-${profile.rules.length - created.length}`);
+  }, "primary");
+  foot.append(button(r("cancel"), () => dlg.close()), addAll);
+
+  dlg.append(head, body, foot);
+  dlg.addEventListener("close", () => {
+    dlg.remove();
+    if (presetDialog === dlg) presetDialog = undefined;
+  });
+  document.body.append(dlg);
+  dlg.showModal();
 }
 
 // 修改点(内置预设): 一键载入内置 8 大文件分类预设配置草稿（经标准创建与保存校验链路）
 function loadBuiltinPresetProfile(e: ProfileEditor) {
+  disposeDialogs();
   const rootDir = normalizePresetRootDir(presetRootDir);
   presetRootDir = rootDir;
   const rules = createBuiltinPresetRules([], t, rootDir);
@@ -479,7 +640,6 @@ function loadBuiltinPresetProfile(e: ProfileEditor) {
     idPrefix: "builtin-preset",
     rules,
   });
-  active = undefined;
   selectedRule = e.draft?.rules[0];
   copyTargetRule = undefined;
   note("builtin_preset_loaded", { count: rules.length });
@@ -893,10 +1053,11 @@ function templateField(item: Item, key: string, isPrimaryAction: boolean, hooks:
       ),
     );
   }
-  controls.append(placeholderMenu(text, applyValue));
+  const ph = createPlaceholderControl(text, applyValue);
+  controls.append(ph.trigger);
 
   const wrapper = el("div", "", "rule-field");
-  wrapper.append(el("span", r(`action_fields.${key}`), "field-label-text"), controls);
+  wrapper.append(el("span", r(`action_fields.${key}`), "field-label-text"), controls, ph.drawer);
   const hintKey = key === "template"
     ? "rename_hint"
     : key === "destination_dir"
@@ -1139,13 +1300,19 @@ function itemList(rule: Rule, group: "conditions" | "actions", hooks: SyncHooks)
     const block = el("div", "", "rule-item");
     block.id = anchor(i);
     const supported = kinds.includes(item.type);
+    // 修改点(Step 4): 高级标签中的动作/条件类型也统一使用固定高度分类选择器，告别巨长平铺下拉框。
     const kind = supported
-      ? select(item.type, kinds, (v) => {
-        items[i] = make(v);
-        redraw(anchor(i));
-      }, name)
+      ? groupedPicker(
+        item.type,
+        isAction ? ACTION_GROUPS : CONDITION_GROUPS,
+        (v) => {
+          items[i] = make(v);
+          redraw(anchor(i));
+        },
+        name,
+        `${r("type")} ${i + 1}`,
+      )
       : el("strong", name(item.type), "warning");
-    kind.setAttribute("aria-label", `${r("type")} ${i + 1}`);
     const remove = button(r(isAction ? "action_remove" : "condition_remove"), () => {
       items.splice(i, 1);
       redraw();
@@ -1164,32 +1331,61 @@ function itemList(rule: Rule, group: "conditions" | "actions", hooks: SyncHooks)
   return section;
 }
 
-function ruleForm(rule: Rule, title: HTMLElement, syncSummary: () => void, anchorId: string) {
-  const section = el("div", "", "rule-editor");
-  const hooks: SyncHooks = { syncSummary };
+// 修改点(Step 4 规则添加与编辑重构): 独立居中定高弹窗 + 「基础设置 / 高级条件与动作链」双标签，
+// 替代原列表内 3–4 层展开/收起；基础标签内嵌文件类型胶囊条、固定高度分类动作选择器与行内占位符抽屉。
+function buildRuleEditorTabs(rule: Rule, onSwitchTab: (tab: "basic" | "advanced") => void) {
+  const wrap = el("div", "", "editor-tabs");
+  wrap.setAttribute("role", "tablist");
 
-  // Classic DropIt 4-field rapid form
-  const quickCard = el("section", "", "editor-section quick-rule-section");
-  const quickGrid = el("div", "", "quick-rule-grid");
+  const basicTab = el("button", r("editor_tab_basic"), "editor-tab");
+  basicTab.type = "button";
+  basicTab.setAttribute("role", "tab");
+  basicTab.setAttribute("aria-selected", String(editingTab === "basic"));
+  basicTab.dataset.active = String(editingTab === "basic");
+  basicTab.onclick = () => onSwitchTab("basic");
 
-  // ① Rule Name
+  const advTab = el("button", "", "editor-tab");
+  advTab.type = "button";
+  advTab.setAttribute("role", "tab");
+  advTab.setAttribute("aria-selected", String(editingTab === "advanced"));
+  advTab.dataset.active = String(editingTab === "advanced");
+  const advBadge = badge(
+    r("advanced_summary", { conditions: rule.conditions.length, actions: rule.actions.length }),
+    hasAdvancedConfig(rule) ? "accent" : "neutral",
+  );
+  advTab.append(el("span", r("editor_tab_advanced")), advBadge);
+  advTab.onclick = () => onSwitchTab("advanced");
+
+  wrap.append(basicTab, advTab);
+  return { wrap, advBadge };
+}
+
+function buildBasicRulePanel(
+  rule: Rule,
+  syncHeader: () => void,
+  switchToAdvanced: () => void,
+) {
+  const panel = el("div", "", "quick-rule-grid");
+
+  // ① 规则名称 + 启用开关
   const nameInput = input(rule.name, (v) => {
     rule.name = v;
-    title.textContent = v;
-    syncSummary();
+    syncHeader();
   });
   nameInput.classList.add("quick-name-input");
-  const nameWrap = el("div", "", "quick-field");
-  nameWrap.append(
-    el("div", "", "quick-field-head"),
-  );
-  nameWrap.firstElementChild!.append(
+  const nameWrap = el("div", "", "quick-field quick-field-wide");
+  const nameHead = el("div", "", "quick-field-head");
+  nameHead.append(
     badge("1", "accent", "step-num"),
     el("label", r("rule_name"), "quick-field-label"),
+    toggleSwitch(r("enabled"), rule.enabled, (v) => {
+      rule.enabled = v;
+      syncHeader();
+    }),
   );
-  nameWrap.append(nameInput);
+  nameWrap.append(nameHead, nameInput);
 
-  // ② Match Files (; multi-wildcards + / exclusions + Regex switch)
+  // ② 文件匹配（输入框 + 正则开关 + 行内文件类型预设胶囊条，零弹出菜单）
   const matchState = readQuickMatch(rule);
   const matchInput = el("input");
   matchInput.type = "text";
@@ -1202,13 +1398,8 @@ function ruleForm(rule: Rule, title: HTMLElement, syncSummary: () => void, ancho
   let isRegex = matchState.isRegex;
   const matchHint = el("p", r(isRegex ? "quick_regex_hint" : "quick_match_hint"), "field-hint");
   matchInput.oninput = () => {
-    const change = writeQuickMatch(rule, matchInput.value, isRegex);
-    if (change === "inserted" || change === "removed") {
-      hooks.syncAdvancedConditions?.();
-    } else if (change === "updated") {
-      hooks.onQuickPatternInput?.(matchInput.value);
-    }
-    syncSummary();
+    writeQuickMatch(rule, matchInput.value, isRegex);
+    syncHeader();
     changed();
   };
 
@@ -1220,12 +1411,9 @@ function ruleForm(rule: Rule, title: HTMLElement, syncSummary: () => void, ancho
     isRegex = regexBox.checked;
     matchInput.placeholder = r(isRegex ? "quick_regex_placeholder" : "quick_match_placeholder");
     matchHint.textContent = r(isRegex ? "quick_regex_hint" : "quick_match_hint");
-    const change = writeQuickMatch(rule, matchInput.value, isRegex);
-    if (change !== "unchanged") {
-      hooks.syncAdvancedConditions?.();
-      syncSummary();
-      changed();
-    }
+    writeQuickMatch(rule, matchInput.value, isRegex);
+    syncHeader();
+    changed();
   };
   regexSwitch.append(regexBox, el("span", r("quick_regex_toggle")));
 
@@ -1235,42 +1423,28 @@ function ruleForm(rule: Rule, title: HTMLElement, syncSummary: () => void, ancho
     el("span", r("quick_match_label"), "quick-field-label"),
     regexSwitch,
   );
-  // 修改点(内置预设): 在快速匹配框右侧增加 DropIt 风格「类型预设」下拉菜单，填入时自动切回通配符模式
-  const matchBar = el("div", "", "target-input-bar");
-  matchBar.append(
-    matchInput,
-    fileTypePresetMenu(
-      () => matchInput.value,
-      (next) => {
-        if (isRegex) {
-          isRegex = false;
-          regexBox.checked = false;
-          matchInput.placeholder = r("quick_match_placeholder");
-          matchHint.textContent = r("quick_match_hint");
-        }
-        matchInput.value = next;
-        const change = writeQuickMatch(rule, next, false);
-        if (change === "inserted" || change === "removed") {
-          hooks.syncAdvancedConditions?.();
-        } else if (change === "updated") {
-          hooks.onQuickPatternInput?.(next);
-        }
-        syncSummary();
-        changed();
-        matchInput.focus();
-      },
-    ),
+  const presetStrip = fileTypePresetStrip(
+    () => matchInput.value,
+    (next) => {
+      if (isRegex) {
+        isRegex = false;
+        regexBox.checked = false;
+        matchInput.placeholder = r("quick_match_placeholder");
+        matchHint.textContent = r("quick_match_hint");
+      }
+      matchInput.value = next;
+      writeQuickMatch(rule, next, false);
+      syncHeader();
+      changed();
+      matchInput.focus();
+    },
   );
-  const matchWrap = el("div", "", "quick-field");
-  matchWrap.append(
-    matchHead,
-    matchBar,
-    matchHint,
-  );
+  const matchWrap = el("div", "", "quick-field quick-field-wide");
+  matchWrap.append(matchHead, matchInput, presetStrip, matchHint);
 
-  // ③ Action
+  // ③ 执行动作（5 大分组固定最大高度可滚动面板，替代 21 项巨长原生 select）
   const actionState = readQuickAction(rule);
-  const actionWrap = el("div", "", "quick-field");
+  const actionWrap = el("div", "", "quick-field quick-field-wide");
   const actionHead = el("div", "", "quick-field-head");
   actionHead.append(
     badge("3", "accent", "step-num"),
@@ -1279,40 +1453,42 @@ function ruleForm(rule: Rule, title: HTMLElement, syncSummary: () => void, ancho
   actionWrap.append(actionHead);
 
   if (actionState.supported) {
-    const actionControlRow = el("div", "", "quick-action-controls");
-    const actionSelect = select(
+    const actionPicker = groupedPicker(
       actionState.type,
-      QUICK_ACTIONS,
+      ACTION_GROUPS,
       (v) => {
         setQuickActionType(rule, v);
-        redraw(anchorId);
+        redraw();
       },
       (v) => v === "delete" ? r("delete") : actionName(v),
+      r("quick_action_label"),
     );
-    actionControlRow.append(actionSelect);
+    actionWrap.append(actionPicker);
 
     if (actionState.format !== null && rule.actions[0]) {
       const formatOpts = fieldChoices(rule.actions[0], "format") ?? choices.format;
-      const formatSelect = select(
-        actionState.format,
-        formatOpts,
-        (v) => {
-          writeQuickCompressFormat(rule, v);
-          redraw(anchorId);
-        },
-        (v) => r(`enum.${v}`),
-      );
-      formatSelect.setAttribute("aria-label", r("action_fields.format"));
-      actionControlRow.append(formatSelect);
+      const formatRow = el("div", "", "quick-inline-segment");
+      formatRow.append(el("span", r("action_fields.format"), "field-label-text"));
+      const seg = el("div", "", "segmented-radio-group");
+      for (const fmt of formatOpts) {
+        const b = el("button", r(`enum.${fmt}`), "segmented-radio-btn");
+        b.type = "button";
+        b.setAttribute("aria-checked", String(fmt === actionState.format));
+        b.onclick = () => {
+          writeQuickCompressFormat(rule, fmt);
+          redraw();
+        };
+        seg.append(b);
+      }
+      formatRow.append(seg);
+      actionWrap.append(formatRow);
     }
-
-    actionWrap.append(actionControlRow);
 
     if (actionState.type === "delete") {
       actionWrap.append(
         check(r("action_fields.permanent"), actionState.permanent, (v) => {
           writeQuickDeletePermanent(rule, v);
-          redraw(anchorId);
+          redraw();
         }),
       );
       if (actionState.permanent) {
@@ -1329,23 +1505,24 @@ function ruleForm(rule: Rule, title: HTMLElement, syncSummary: () => void, ancho
       actionWrap.append(banner("warning", t("risk.delete_source"), "error"));
     } else if (actionState.type === "join" && rule.actions[0]?.delete_parts === true) {
       actionWrap.append(banner("warning", t("risk.delete_source"), "error"));
-    } else if (
-      actionState.type === "encrypt"
-      || actionState.type === "decrypt"
-      || actionState.type === "split"
-      || actionState.type === "copy_to_clipboard"
-      || actionState.type === "change_properties"
-    ) {
-      actionWrap.append(el("p", r("m2_quick_hint"), "field-hint"));
+    }
+
+    // 修复 upload / send_mail / encrypt / split 等需要高级参数的动作在基础页缺少引导的问题
+    if (ACTION_NEEDS_ADVANCED.has(actionState.type)) {
+      const hintBar = el("div", "", "quick-advanced-prompt");
+      hintBar.append(
+        el("span", r("m2_quick_hint"), "field-hint"),
+        button(r("open_advanced_params"), switchToAdvanced, "secondary"),
+      );
+      actionWrap.append(hintBar);
     }
   } else {
     actionWrap.append(banner("warning", r("opaque_quick_hint"), "caution"));
   }
 
-  quickGrid.append(nameWrap, matchWrap, actionWrap);
+  panel.append(nameWrap, matchWrap, actionWrap);
 
-  // ④ Target Location (when action uses destination, destination_dir, template, or executable)
-  let quickTargetInput: HTMLInputElement | undefined;
+  // ④ 目标位置 / 命名模板 / 程序路径 + 行内分标签占位符抽屉
   if (actionState.supported && actionState.targetKey) {
     const targetWrap = el("div", "", "quick-field quick-field-wide");
     const targetHead = el("div", "", "quick-field-head");
@@ -1369,21 +1546,19 @@ function ruleForm(rule: Rule, title: HTMLElement, syncSummary: () => void, ancho
     targetInput.className = "mono-input quick-target-input";
     targetInput.oninput = () => {
       writeQuickTarget(rule, targetInput.value);
-      hooks.onQuickTargetInput?.(targetInput.value);
-      syncSummary();
+      syncHeader();
       changed();
     };
-    quickTargetInput = targetInput;
 
     const applyTargetValue = (next: string) => {
       targetInput.value = next;
       writeQuickTarget(rule, next);
-      hooks.onQuickTargetInput?.(next);
-      syncSummary();
+      syncHeader();
     };
 
     const bar = el("div", "", "target-input-bar");
     bar.append(targetInput);
+    let placeholderDrawer: HTMLElement | undefined;
     if (actionState.targetKey === "destination" || actionState.targetKey === "destination_dir") {
       bar.append(
         browseFolderButton(
@@ -1393,11 +1568,15 @@ function ruleForm(rule: Rule, title: HTMLElement, syncSummary: () => void, ancho
           applyTargetValue,
         ),
       );
-      bar.append(placeholderMenu(targetInput, applyTargetValue));
+      const ph = createPlaceholderControl(targetInput, applyTargetValue);
+      bar.append(ph.trigger);
+      placeholderDrawer = ph.drawer;
     } else if (actionState.targetKey === "executable") {
       bar.append(browseExecutableButton(() => targetInput.value, applyTargetValue));
     } else {
-      bar.append(placeholderMenu(targetInput, applyTargetValue));
+      const ph = createPlaceholderControl(targetInput, applyTargetValue);
+      bar.append(ph.trigger);
+      placeholderDrawer = ph.drawer;
     }
 
     const hintKey = actionState.targetKey === "template"
@@ -1407,121 +1586,213 @@ function ruleForm(rule: Rule, title: HTMLElement, syncSummary: () => void, ancho
       : actionState.targetKey === "destination_dir"
       ? "destination_dir_hint"
       : "destination_hint";
-    targetWrap.append(
-      targetHead,
-      bar,
-      el("p", r(hintKey), "field-hint"),
-    );
-    quickGrid.append(targetWrap);
+    targetWrap.append(targetHead, bar);
+    if (placeholderDrawer) targetWrap.append(placeholderDrawer);
+    targetWrap.append(el("p", r(hintKey), "field-hint"));
+    panel.append(targetWrap);
   }
 
-  quickCard.append(quickGrid);
-  section.append(quickCard);
+  return panel;
+}
 
-  // Bidirectional live DOM sync between Quick 4-field controls and Advanced inputs
-  hooks.onQuickPatternInput = (v) => {
-    const adv = section.querySelector<HTMLInputElement | HTMLTextAreaElement>("[data-sync-advanced-pattern]");
-    if (adv && adv.value !== v) adv.value = v;
-  };
-  hooks.onAdvancedPatternInput = (v) => {
-    if (matchInput.value !== v) matchInput.value = v;
-  };
-  hooks.onQuickTargetInput = (v) => {
-    const adv = section.querySelector<HTMLInputElement | HTMLTextAreaElement>("[data-sync-advanced-target]");
-    if (adv && adv.value !== v) adv.value = v;
-  };
-  hooks.onAdvancedTargetInput = (v) => {
-    if (quickTargetInput && quickTargetInput.value !== v) quickTargetInput.value = v;
-  };
-
-  // Collapsible Advanced Section
-  const advanced = el("details", "", "advanced-disclosure");
-  advanced.open = advancedOpen.has(rule);
-  advanced.addEventListener("toggle", () => {
-    if (advanced.open) advancedOpen.add(rule);
-    else advancedOpen.delete(rule);
-  });
-
-  const advSummary = el("summary", "", "advanced-summary");
-  const advBadge = badge(
-    r("advanced_summary", { conditions: rule.conditions.length, actions: rule.actions.length }),
-    hasAdvancedConfig(rule) ? "accent" : "neutral",
-  );
-  advSummary.append(
-    el("span", r("advanced_toggle"), "advanced-summary-title"),
-    advBadge,
-  );
-  advanced.append(advSummary);
-
+function buildAdvancedRulePanel(rule: Rule, syncHeader: () => void) {
   const advBody = el("div", "", "advanced-body");
+  const hooks: SyncHooks = { syncSummary: syncHeader };
+
   const basic = el("section", "", "editor-section");
   const basicHead = el("div", "", "editor-section-head");
   basicHead.append(el("h4", r("basic_info")));
   const grid = el("div", "", "rule-grid");
+
+  const makeSegment = (
+    current: string,
+    opts: readonly string[],
+    onChange: (v: string) => void,
+  ) => {
+    const seg = el("div", "", "segmented-radio-group");
+    for (const opt of opts) {
+      const b = el("button", r(opt), "segmented-radio-btn");
+      b.type = "button";
+      b.setAttribute("aria-checked", String(opt === current));
+      b.onclick = () => {
+        if (opt !== current) onChange(opt);
+      };
+      seg.append(b);
+    }
+    return seg;
+  };
+
+  const targetField = el("div", "", "rule-field");
+  targetField.append(
+    el("span", r("target_kind"), "field-label-text"),
+    makeSegment(rule.target_kind, ["file", "directory", "both"], (v) => {
+      rule.target_kind = v;
+      redraw();
+    }),
+  );
+  const modeField = el("div", "", "rule-field");
+  modeField.append(
+    el("span", r("filter_mode"), "field-label-text"),
+    makeSegment(rule.filter_mode, ["all", "any", "none"], (v) => {
+      rule.filter_mode = v;
+      redraw();
+    }),
+  );
+
   grid.append(
     field(r("rule_id"), input(rule.id, (v) => { rule.id = v; })),
-    field(
-      r("target_kind"),
-      select(rule.target_kind, ["file", "directory", "both"], (v) => {
-        rule.target_kind = v;
-        changed();
-      }),
-    ),
-    field(
-      r("filter_mode"),
-      select(rule.filter_mode, ["all", "any", "none"], (v) => {
-        rule.filter_mode = v;
-        redraw(anchorId);
-      }),
-    ),
+    targetField,
+    modeField,
   );
   basic.append(
     basicHead,
     grid,
     check(r("continue_matching"), rule.continue_matching, (v) => {
       rule.continue_matching = v;
-      redraw(anchorId);
+      redraw();
     }),
   );
 
-  let conditionsSection = itemList(rule, "conditions", hooks);
-  hooks.syncAdvancedConditions = () => {
-    const next = itemList(rule, "conditions", hooks);
-    conditionsSection.replaceWith(next);
-    conditionsSection = next;
-    advBadge.textContent = r("advanced_summary", {
-      conditions: rule.conditions.length,
-      actions: rule.actions.length,
-    });
-    advBadge.dataset.tone = hasAdvancedConfig(rule) ? "accent" : "neutral";
-  };
-
   advBody.append(
     basic,
-    conditionsSection,
+    itemList(rule, "conditions", hooks),
     itemList(rule, "actions", hooks),
   );
-  advanced.append(advBody);
-  section.append(advanced);
+  return advBody;
+}
 
-  const footer = el("div", "", "editor-danger-row");
-  const remove = button(r("rule_remove"), () => {
-    const confirm = row(
-      button(r("cancel"), () => confirm.replaceWith(remove)),
-      button(r("remove_confirm"), () => {
-        const rules = editor!.draft!.rules;
-        rules.splice(rules.indexOf(rule), 1);
-        active = undefined;
-        if (selectedRule === rule) selectedRule = undefined;
-        if (copyTargetRule === rule) copyTargetRule = undefined;
-        redraw();
-      }, "secondary danger"),
-    );
-    remove.replaceWith(confirm);
-  }, "secondary danger");
-  footer.append(remove);
-  section.append(footer);
-  return section;
+function renderEditorDialogContent(anchor?: string) {
+  if (!editorDialog || !editingRule) return;
+  const rule = editingRule;
+  const body = editorDialog.querySelector<HTMLElement>(".editor-dialog-body");
+  const titleEl = editorDialog.querySelector<HTMLElement>(".editor-dialog-title");
+  const summaryEl = editorDialog.querySelector<HTMLElement>(".editor-dialog-summary");
+  const tabsSlot = editorDialog.querySelector<HTMLElement>(".editor-dialog-tabs-slot");
+  if (!body || !titleEl || !summaryEl || !tabsSlot) return;
+
+  const syncHeader = () => {
+    titleEl.textContent = rule.name || r("rule_edit");
+    summaryEl.textContent = summarizeRuleNatural(rule, t, actionName);
+    const badgeEl = tabsSlot.querySelector<HTMLElement>(".badge");
+    if (badgeEl) {
+      badgeEl.textContent = r("advanced_summary", {
+        conditions: rule.conditions.length,
+        actions: rule.actions.length,
+      });
+      badgeEl.dataset.tone = hasAdvancedConfig(rule) ? "accent" : "neutral";
+    }
+  };
+
+  const { wrap: tabs } = buildRuleEditorTabs(rule, (nextTab) => {
+    if (editingTab === nextTab) return;
+    editingTab = nextTab;
+    renderEditorDialogContent();
+  });
+  tabsSlot.replaceChildren(tabs);
+  syncHeader();
+
+  body.replaceChildren(
+    editingTab === "basic"
+      ? buildBasicRulePanel(rule, syncHeader, () => {
+        editingTab = "advanced";
+        renderEditorDialogContent();
+      })
+      : buildAdvancedRulePanel(rule, syncHeader),
+  );
+  if (anchor) {
+    body.querySelector(`#${anchor}`)?.scrollIntoView({ block: "nearest" });
+  }
+}
+
+function closeRuleDialog(commit: boolean) {
+  const rule = editingRule;
+  const isNew = editingIsNew;
+  const snapshot = editingSnapshot;
+  const profile = editor?.draft;
+  if (!commit && rule && profile) {
+    if (isNew) {
+      const idx = profile.rules.indexOf(rule);
+      if (idx >= 0) profile.rules.splice(idx, 1);
+      if (selectedRule === rule) selectedRule = profile.rules[idx] ?? profile.rules[idx - 1];
+    } else if (snapshot) {
+      const idx = profile.rules.indexOf(rule);
+      if (idx >= 0) {
+        profile.rules[idx] = snapshot;
+        if (selectedRule === rule) selectedRule = snapshot;
+      }
+    }
+  }
+  const targetIdx = commit && rule && profile ? profile.rules.indexOf(rule) : -1;
+  disposeDialogs();
+  redraw(targetIdx >= 0 ? `rule-${targetIdx}` : undefined);
+}
+
+function openRuleDialog(
+  rule: Rule,
+  options: { isNew?: boolean; focusSelector?: string; tab?: "basic" | "advanced" } = {},
+) {
+  disposeDialogs();
+  editingRule = rule;
+  editingIsNew = Boolean(options.isNew);
+  editingSnapshot = editingIsNew ? undefined : structuredClone(rule);
+  editingTab = options.tab ?? "basic";
+  selectedRule = rule;
+
+  const dlg = el("dialog", "", "rule-editor-dialog");
+  editorDialog = dlg;
+
+  const head = el("div", "", "editor-dialog-head");
+  const titleBox = el("div", "", "editor-dialog-title-box");
+  titleBox.append(
+    el("h3", rule.name || r("rule_edit"), "editor-dialog-title"),
+    el("p", "", "editor-dialog-summary field-hint"),
+  );
+  const closeBtn = button("✕", () => closeRuleDialog(false), "secondary icon-btn");
+  closeBtn.setAttribute("aria-label", r("cancel"));
+  head.append(titleBox, closeBtn);
+
+  const tabsSlot = el("div", "", "editor-dialog-tabs-slot");
+  const body = el("div", "", "editor-dialog-body");
+
+  const foot = el("div", "", "editor-dialog-foot");
+  const leftFoot = el("div", "", "editor-dialog-foot-left");
+  if (!editingIsNew) {
+    const removeBtn = button(r("rule_remove"), () => {
+      const confirm = row(
+        button(r("cancel"), () => confirm.replaceWith(removeBtn)),
+        button(r("remove_confirm"), () => {
+          const rules = editor!.draft!.rules;
+          const idx = rules.indexOf(rule);
+          if (idx >= 0) rules.splice(idx, 1);
+          if (selectedRule === rule) selectedRule = rules[idx] ?? rules[idx - 1];
+          if (copyTargetRule === rule) copyTargetRule = undefined;
+          disposeDialogs();
+          redraw();
+        }, "secondary danger"),
+      );
+      removeBtn.replaceWith(confirm);
+    }, "secondary danger");
+    leftFoot.append(removeBtn);
+  }
+  const rightFoot = row(
+    button(r("cancel"), () => closeRuleDialog(false)),
+    button(r("editor_done"), () => closeRuleDialog(true), "primary"),
+  );
+  foot.append(leftFoot, rightFoot);
+
+  dlg.append(head, tabsSlot, body, foot);
+  dlg.addEventListener("cancel", (event) => {
+    event.preventDefault();
+    closeRuleDialog(false);
+  });
+  document.body.append(dlg);
+  renderEditorDialogContent();
+  dlg.showModal();
+  if (options.focusSelector) {
+    const target = dlg.querySelector<HTMLInputElement>(options.focusSelector);
+    target?.focus();
+    target?.select();
+  }
 }
 
 function starterTemplatesSection(profile: ProfileEditor["draft"]) {
@@ -1541,12 +1812,9 @@ function starterTemplatesSection(profile: ProfileEditor["draft"]) {
         if (!profile) return;
         const created = createStarterRule(profile, tpl.id, t);
         profile.rules.push(created);
-        active = created;
         selectedRule = created;
         redraw();
-        const target = root.querySelector<HTMLInputElement>(".quick-target-input");
-        target?.focus();
-        target?.select();
+        openRuleDialog(created, { isNew: true, focusSelector: ".quick-target-input" });
       }, "secondary"),
     );
     grid.append(card);
@@ -1592,14 +1860,12 @@ function addNewRuleAndFocus() {
   const rules = editor.draft.rules;
   const created = newRule(editor.draft, r("rule_default", { n: rules.length + 1 }));
   created.actions = [action("move")];
-  active = created;
   selectedRule = created;
   copyTargetRule = undefined;
   rules.push(created);
   redraw();
-  const name = root.querySelector<HTMLInputElement>(".quick-name-input");
-  name?.focus();
-  name?.select();
+  // 修改点(Step 4): 新增规则直接打开居中编辑弹窗并聚焦规则名，点取消自动撤销空规则。
+  openRuleDialog(created, { isNew: true, focusSelector: ".quick-name-input" });
 }
 
 function ruleList(e: ProfileEditor) {
@@ -1609,11 +1875,12 @@ function ruleList(e: ProfileEditor) {
   const section = el("section", "", "rule-list");
   const add = button(r("rule_add"), () => addNewRuleAndFocus(), "primary");
   add.prepend(icon("add"));
+  const presetBtn = button(r("preset_add_menu"), () => openPresetLibraryDialog(profile), "secondary");
 
   const listHead = el("div", "", "section-head");
-  // 修改点(内置预设): 规则列表顶部并排展示「预设规则 ▾」与「+ 添加规则」
+  // 修改点(Step 4): 规则列表顶部并排展示「预设规则」弹窗按钮与「+ 添加规则」
   const listActions = el("div", "", "rule-list-actions");
-  listActions.append(addPresetRuleMenu(profile), add);
+  listActions.append(presetBtn, add);
   listHead.append(el("h3", r("rule_count", { count: rules.length })), listActions);
   section.append(listHead, el("p", r(rules.length ? "order" : "no_rules"), "section-hint"));
   if (rules.length) {
@@ -1624,12 +1891,11 @@ function ruleList(e: ProfileEditor) {
 
   const anchor = (i: number) => `rule-${i}`;
   rules.forEach((rule, i) => {
-    const expanded = active === rule;
     const isSelected = selectedRule === rule;
     const card = el("article", "", "rule-card");
     card.id = anchor(i);
     card.dataset.enabled = String(rule.enabled);
-    card.dataset.expanded = String(expanded);
+    card.dataset.expanded = "false";
     card.dataset.selected = String(isSelected);
 
     // Drag grip + priority badge
@@ -1682,9 +1948,9 @@ function ruleList(e: ProfileEditor) {
     const dupBtn = button(r("rule_duplicate"), () => {
       const cloned = duplicateRule(profile, rule, r("copy_suffix"));
       selectedRule = cloned;
-      active = cloned;
       copyTargetRule = undefined;
       redraw(anchor(i + 1));
+      openRuleDialog(cloned, { focusSelector: ".quick-name-input" });
     });
     const copyBtn = otherProfiles.length > 0
       ? button(r("copy_to_profile"), () => {
@@ -1694,13 +1960,10 @@ function ruleList(e: ProfileEditor) {
       })
       : null;
 
-    const edit = button(r(expanded ? "rule_close" : "rule_edit"), () => {
-      active = expanded ? undefined : rule;
-      selectedRule = rule;
-      render();
-      root.querySelector(`#${anchor(i)} .drag-handle`)?.scrollIntoView({ block: "nearest" });
+    // 修改点(Step 4): 点击「编辑」或双击卡片统一打开居中规则编辑弹窗，无需行内展开/收起。
+    const edit = button(r("rule_edit"), () => {
+      openRuleDialog(rule);
     });
-    edit.setAttribute("aria-expanded", String(expanded));
 
     const controls = el("div", "", "rule-row-actions");
     controls.append(...arrows(rules, i, anchor), dupBtn);
@@ -1728,17 +1991,13 @@ function ruleList(e: ProfileEditor) {
 
     summaryRow.addEventListener("dblclick", (event) => {
       if (isInteractiveControl(event.target)) return;
-      active = active === rule ? undefined : rule;
-      selectedRule = rule;
-      render();
-      root.querySelector(`#${anchor(i)} .drag-handle`)?.scrollIntoView({ block: "nearest" });
+      openRuleDialog(rule);
     });
 
     card.append(summaryRow);
     if (copyTargetRule === rule && otherProfiles.length > 0) {
       card.append(copyToProfileBar(rule, otherProfiles));
     }
-    if (expanded) card.append(ruleForm(rule, title, renderSummaryContent, anchor(i)));
     section.append(card);
   });
 
@@ -1773,7 +2032,7 @@ function render() {
       picker.value = current;
       void run(async (ed) => {
         await ed.select(id);
-        active = undefined;
+        disposeDialogs();
         selectedRule = undefined;
         copyTargetRule = undefined;
         note("selected");
@@ -1788,8 +2047,8 @@ function render() {
   const toolButtons = el("div", "", "profile-tool-actions");
   toolButtons.append(
     button(r("new_profile"), () => {
+      disposeDialogs();
       e.create(r("new_profile"));
-      active = undefined;
       selectedRule = undefined;
       copyTargetRule = undefined;
       redraw();
@@ -1854,22 +2113,20 @@ function render() {
   updateStatus();
 }
 
-// 修改点(内置预设): 点击空白处、打开其他下拉菜单或按 Escape 时自动收起展开中的 .placeholder-menu，避免多个浮层重叠
+// 修改点(Step 4): 点击分类选择器外部时自动收起展开中的 .grouped-picker-panel。
 document.addEventListener("pointerdown", (event) => {
-  if (root.hidden) return;
-  const current = event.target instanceof Element ? event.target.closest("details.placeholder-menu") : null;
-  root.querySelectorAll<HTMLDetailsElement>("details.placeholder-menu[open]").forEach((menu) => {
-    if (menu !== current) menu.open = false;
+  const target = event.target instanceof Element ? event.target : null;
+  const currentPicker = target?.closest(".grouped-picker") ?? null;
+  document.querySelectorAll<HTMLElement>(".grouped-picker-panel:not([hidden])").forEach((panel) => {
+    if (panel.closest(".grouped-picker") !== currentPicker) {
+      panel.hidden = true;
+      panel.previousElementSibling?.setAttribute("aria-expanded", "false");
+    }
   });
 });
 
 // Guarded keyboard shortcuts for the Rules page (Ctrl+N new rule, Delete remove selected rule).
 window.addEventListener("keydown", (event) => {
-  if (event.key === "Escape" && !root.hidden) {
-    root.querySelectorAll<HTMLDetailsElement>("details.placeholder-menu[open]").forEach((menu) => {
-      menu.open = false;
-    });
-  }
   const cmd = classifyRulesShortcut({
     key: event.key,
     ctrlKey: event.ctrlKey,
@@ -1893,7 +2150,7 @@ window.addEventListener("keydown", (event) => {
     const idx = rules.indexOf(selectedRule);
     if (idx < 0) return;
     const removed = rules.splice(idx, 1)[0];
-    if (active === removed) active = undefined;
+    if (editingRule === removed) disposeDialogs();
     if (copyTargetRule === removed) copyTargetRule = undefined;
     selectedRule = rules[idx] ?? rules[idx - 1];
     redraw();
@@ -1908,14 +2165,10 @@ export function openQuickRuleForPattern(pattern: string) {
   const profile = editor.draft!;
   const created = createRuleForPattern(profile, pattern, r("quick_rule_for", { pattern }));
   profile.rules.push(created);
-  active = created;
   selectedRule = created;
   copyTargetRule = undefined;
   redraw(`rule-${profile.rules.length - 1}`);
-  const target = root.querySelector<HTMLInputElement>(".quick-target-input")
-    ?? root.querySelector<HTMLInputElement>(".quick-name-input");
-  target?.focus();
-  target?.select();
+  openRuleDialog(created, { isNew: true, focusSelector: ".quick-target-input" });
 }
 
 export function isRulesDirty(): boolean {
@@ -1924,7 +2177,7 @@ export function isRulesDirty(): boolean {
 
 export function clearRulesDraft() {
   storageFailed = !clearProfileDraft(localStorage);
-  active = undefined;
+  disposeDialogs();
   selectedRule = undefined;
   copyTargetRule = undefined;
   editor?.discard();
@@ -1934,6 +2187,7 @@ export function renderRules(locale: Locale) {
   activeLocale = locale;
   t = translator(locale);
   render();
+  if (editorDialog?.open && editingRule) renderEditorDialogContent();
 }
 export async function loadRules(options: { discardDraft?: boolean } = {}) {
   notice = undefined;
@@ -1946,7 +2200,7 @@ export async function loadRules(options: { discardDraft?: boolean } = {}) {
     const loaded = loadProfileEditorWithDraft(state, localStorage, options);
     editor = loaded.editor;
     storageFailed = loaded.storageFailed;
-    active = undefined;
+    disposeDialogs();
     selectedRule = undefined;
     copyTargetRule = undefined;
     if (loaded.restored) note("restored");

@@ -925,7 +925,7 @@
     "builtin_preset_root_label": "Preset target root folder",
     "builtin_preset_load_all": "Load Built-in Preset Profile",
     "builtin_preset_loaded": "Loaded built-in preset ({count} rules). Review target folders and click Save.",
-    "preset_add_menu": "Add Preset ▾",
+    "preset_add_menu": "Preset Library",
     "preset_add_all": "Add all 8 category presets",
     "preset_pattern_menu": "Type Presets ▾",
     "preset_pattern_title": "Common file type presets (click to fill, + to append)",
@@ -938,7 +938,19 @@
     "preset_installers": "Installers",
     "preset_code": "Code & Config",
     "preset_fonts": "Fonts",
-    "preset_rule_name": "Organize {category}"
+    "preset_rule_name": "Organize {category}",
+    "editor_tab_basic": "Basic",
+    "editor_tab_advanced": "Advanced Conditions & Chain",
+    "editor_done": "Done",
+    "open_advanced_params": "Configure parameters in Advanced",
+    "action_group_organize": "File Organization",
+    "action_group_archive": "Archive & Split",
+    "action_group_security_net": "Encryption & Transfer",
+    "action_group_lists": "Shortcuts & Lists",
+    "action_group_system": "System & Attributes",
+    "condition_group_name_path": "Name & Path",
+    "condition_group_file_meta": "Size, Date & Attributes",
+    "condition_group_content_media": "Content & Media Tags"
   },
   "archive": {
     "bomb_suspected": "Archive rejected: abnormal decompression expansion ratio detected."

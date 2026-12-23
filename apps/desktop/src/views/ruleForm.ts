@@ -110,6 +110,71 @@ export const QUICK_ACTIONS = [
   "send_mail",
 ] as const;
 
+// 修改点(Step 4 规则添加与编辑重构): 为动作与条件提供分类分组元数据，驱动固定高度可滚动分类选择器，
+// 替代 21 项平铺巨长原生下拉框。
+export type PickerGroup = {
+  id: string;
+  labelKey: string;
+  items: readonly string[];
+};
+
+export const ACTION_GROUPS: readonly PickerGroup[] = [
+  {
+    id: "organize",
+    labelKey: "rules.action_group_organize",
+    items: ["move", "copy", "rename", "delete", "ignore"],
+  },
+  {
+    id: "archive",
+    labelKey: "rules.action_group_archive",
+    items: ["compress", "extract", "split", "join"],
+  },
+  {
+    id: "security_net",
+    labelKey: "rules.action_group_security_net",
+    items: ["encrypt", "decrypt", "upload", "send_mail"],
+  },
+  {
+    id: "lists",
+    labelKey: "rules.action_group_lists",
+    items: ["create_shortcut", "create_list", "create_playlist", "create_gallery"],
+  },
+  {
+    id: "system",
+    labelKey: "rules.action_group_system",
+    items: ["copy_to_clipboard", "change_properties", "print", "open_with"],
+  },
+];
+
+export const CONDITION_GROUPS: readonly PickerGroup[] = [
+  {
+    id: "name_path",
+    labelKey: "rules.condition_group_name_path",
+    items: ["name_glob", "name_regex", "extension", "path_glob"],
+  },
+  {
+    id: "file_meta",
+    labelKey: "rules.condition_group_file_meta",
+    items: ["size", "date", "attribute", "hash_sha256"],
+  },
+  {
+    id: "content_media",
+    labelKey: "rules.condition_group_content_media",
+    items: ["text_contains", "exif", "audio_tag"],
+  },
+];
+
+// 修改点(Step 4): 需要在高级标签补充凭据/主机/属性等参数的动作集合（修复 upload/send_mail 基础页空白无提示）。
+export const ACTION_NEEDS_ADVANCED = new Set<string>([
+  "encrypt",
+  "decrypt",
+  "split",
+  "copy_to_clipboard",
+  "change_properties",
+  "upload",
+  "send_mail",
+]);
+
 const DESTINATION_ACTIONS = new Set([
   "move",
   "copy",
