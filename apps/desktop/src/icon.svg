@@ -1,5 +1,63 @@
+<!-- 修改点(Step 3 全新应用图标): 升级为「现代 Fluent 蓝青晶体」风格矢量图标（纯渐变+几何路径，兼容 QtSvg 与 WebView2，16px–256px 全尺寸清晰） -->
 <svg xmlns="http://www.w3.org/2000/svg" width="512" height="512" viewBox="0 0 64 64">
-  <rect x="2" y="2" width="60" height="60" rx="16" fill="#163d43"/>
-  <path d="M13 38v5a6 6 0 0 0 6 6h26a6 6 0 0 0 6-6v-5" fill="none" stroke="#fffdf6" stroke-width="5" stroke-linecap="round"/>
-  <path d="M32 12v25m-11-11 11 11 11-11" fill="none" stroke="#8de6bd" stroke-width="6" stroke-linecap="round" stroke-linejoin="round"/>
+  <defs>
+    <!-- 主底深蓝青磨砂渐变 -->
+    <linearGradient id="bg" x1="8" y1="4" x2="56" y2="60" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#196975"/>
+      <stop offset="52%" stop-color="#114654"/>
+      <stop offset="100%" stop-color="#08232d"/>
+    </linearGradient>
+    <!-- 顶部玻璃高光弧面 -->
+    <linearGradient id="glass" x1="32" y1="3" x2="32" y2="33" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#ffffff" stop-opacity="0.28"/>
+      <stop offset="100%" stop-color="#8bf5cb" stop-opacity="0"/>
+    </linearGradient>
+    <!-- 中心微光晕 -->
+    <radialGradient id="halo" cx="32" cy="28" r="20" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#5eead4" stop-opacity="0.34"/>
+      <stop offset="65%" stop-color="#2dd4bf" stop-opacity="0.08"/>
+      <stop offset="100%" stop-color="#2dd4bf" stop-opacity="0"/>
+    </radialGradient>
+    <!-- 外缘浅薄荷晶体描边 -->
+    <linearGradient id="rim" x1="10" y1="4" x2="54" y2="60" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#a7f3d0" stop-opacity="0.72"/>
+      <stop offset="50%" stop-color="#5eead4" stop-opacity="0.24"/>
+      <stop offset="100%" stop-color="#0f766e" stop-opacity="0.55"/>
+    </linearGradient>
+    <!-- 荧光薄荷投递箭头渐变 -->
+    <linearGradient id="arrow" x1="32" y1="11" x2="32" y2="39" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#ccfbf1"/>
+      <stop offset="48%" stop-color="#6ee7b7"/>
+      <stop offset="100%" stop-color="#2dd4bf"/>
+    </linearGradient>
+    <!-- 晶体收纳托槽前景渐变 -->
+    <linearGradient id="trayFill" x1="32" y1="34" x2="32" y2="52" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#f8fffe" stop-opacity="0.96"/>
+      <stop offset="100%" stop-color="#cceee8" stop-opacity="0.92"/>
+    </linearGradient>
+    <!-- 后层晶体卡片渐变（营造多层文件收纳景深） -->
+    <linearGradient id="trayBack" x1="32" y1="30" x2="32" y2="48" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#99f6e4" stop-opacity="0.34"/>
+      <stop offset="100%" stop-color="#5eead4" stop-opacity="0.14"/>
+    </linearGradient>
+  </defs>
+
+  <!-- 1. 超椭圆深蓝青外壳 + 晶体描边 -->
+  <rect x="2.5" y="2.5" width="59" height="59" rx="16.5" fill="url(#bg)"/>
+  <path d="M19 3.5h26a15.5 15.5 0 0 1 15.5 15.5v4c-11 7.5-46 7.5-57 0v-4A15.5 15.5 0 0 1 19 3.5Z" fill="url(#glass)"/>
+  <circle cx="32" cy="28" r="20" fill="url(#halo)"/>
+  <rect x="3.25" y="3.25" width="57.5" height="57.5" rx="15.75" fill="none" stroke="url(#rim)" stroke-width="1.5"/>
+
+  <!-- 2. 后层磨砂收纳夹层（景深） -->
+  <rect x="14" y="32" width="36" height="17" rx="5.5" fill="url(#trayBack)" stroke="#a7f3d0" stroke-opacity="0.35" stroke-width="1"/>
+
+  <!-- 3. 前景晶体收纳托槽（带中央凹口与柔影） -->
+  <path d="M12 37.5A3.5 3.5 0 0 1 15.5 34h6.8a3 3 0 0 1 2.75 1.82c1.1 2.55 3.68 4.18 6.95 4.18s5.85-1.63 6.95-4.18A3 3 0 0 1 41.7 34h6.8a3.5 3.5 0 0 1 3.5 3.5V46a6.5 6.5 0 0 1-6.5 6.5h-27A6.5 6.5 0 0 1 12 46v-8.5Z" fill="#051920" fill-opacity="0.35" transform="translate(0 1.4)"/>
+  <path d="M12 37.5A3.5 3.5 0 0 1 15.5 34h6.8a3 3 0 0 1 2.75 1.82c1.1 2.55 3.68 4.18 6.95 4.18s5.85-1.63 6.95-4.18A3 3 0 0 1 41.7 34h6.8a3.5 3.5 0 0 1 3.5 3.5V46a6.5 6.5 0 0 1-6.5 6.5h-27A6.5 6.5 0 0 1 12 46v-8.5Z" fill="url(#trayFill)"/>
+  <!-- 托槽底部薄荷亮条，增强小尺寸识别度 -->
+  <rect x="23" y="46.2" width="18" height="2.4" rx="1.2" fill="#14797d" fill-opacity="0.32"/>
+
+  <!-- 4. 居中悬浮荧光薄荷投递箭头（实体圆润几何，16px 依然锐利） -->
+  <path d="M32 11.5a3.2 3.2 0 0 1 3.2 3.2v12.8l4.15-4.15a3.1 3.1 0 1 1 4.38 4.38l-9.54 9.54a3.1 3.1 0 0 1-4.38 0l-9.54-9.54a3.1 3.1 0 1 1 4.38-4.38l4.15 4.15V14.7a3.2 3.2 0 0 1 3.2-3.2Z" fill="#06212a" fill-opacity="0.28" transform="translate(0 1.4)"/>
+  <path d="M32 11.5a3.2 3.2 0 0 1 3.2 3.2v12.8l4.15-4.15a3.1 3.1 0 1 1 4.38 4.38l-9.54 9.54a3.1 3.1 0 0 1-4.38 0l-9.54-9.54a3.1 3.1 0 1 1 4.38-4.38l4.15 4.15V14.7a3.2 3.2 0 0 1 3.2-3.2Z" fill="url(#arrow)"/>
 </svg>

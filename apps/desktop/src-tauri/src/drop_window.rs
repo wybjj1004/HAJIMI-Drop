@@ -1805,7 +1805,8 @@ fn sample_backdrop_pixel(
     color
 }
 
-// 修改点(Step 1): 新增 center_glyph 参数；当逻辑尺寸 < 64px 隐藏底部文字时，将投递图形光学居中。
+// 修改点(Step 1 & Step 3): 小尺寸(<64px)自动光学居中；图形升级为与新「Fluent 蓝青晶体」图标一致的
+// 圆角晶体收纳托槽 + 饱满圆润投递箭头 + 柔光高光层次。
 #[allow(clippy::too_many_arguments)]
 fn sample_pixel(
     style: FloatingStyle,
@@ -1828,27 +1829,65 @@ fn sample_pixel(
     let y_shift = if center_glyph { h * 0.08 } else { 0.0 };
     let gy = py - y_shift;
 
-    // Anti-aliased centered vector drop icon: downward arrow + U-shaped tray base.
-    let half_stroke = (w * 0.029).max(1.35);
-    let arrow_d = sd_segment(px, gy, w * 0.50, h * 0.26, w * 0.50, h * 0.49)
-        .min(sd_segment(px, gy, w * 0.36, h * 0.38, w * 0.50, h * 0.50))
-        .min(sd_segment(px, gy, w * 0.64, h * 0.38, w * 0.50, h * 0.50));
+    // 后层轻磨砂收纳夹层背板（营造分层立体感）
+    let back_d = sd_round_box(
+        px - w * 0.50,
+        gy - h * 0.50,
+        w * 0.22,
+        h * 0.085,
+        (w * 0.05).max(1.5),
+    );
+    let back_cov = (0.5 - back_d).clamp(0.0, 1.0);
+    if back_cov > 0.0 {
+        color = color.blend(palette.glow, back_cov * 0.22);
+    }
+
+    // 前景圆角实心晶体收纳托槽（带中央弧形投递凹口）
+    let tray_box_d = sd_round_box(
+        px - w * 0.50,
+        gy - h * 0.535,
+        w * 0.255,
+        h * 0.085,
+        (w * 0.055).max(1.8),
+    );
+    let notch_d = (px - w * 0.50).hypot((gy - h * 0.445) * 1.15) - w * 0.105;
+    let tray_d = tray_box_d.max(-notch_d);
+    let tray_cov = (0.5 - tray_d).clamp(0.0, 1.0);
+    if tray_cov > 0.0 {
+        let tray_v = ((gy - h * 0.45) / (h * 0.17)).clamp(0.0, 1.0);
+        let tray_col = palette.tray_base.blend(palette.bottom, tray_v * 0.12);
+        color = color.blend(tray_col, tray_cov * 0.95);
+    }
+
+    // 居中圆润饱满的投递箭头（带纵向微渐变提亮）
+    let half_stroke = (w * 0.036).max(1.45);
+    let arrow_d = sd_segment(px, gy, w * 0.50, h * 0.23, w * 0.50, h * 0.44)
+        .min(sd_segment(
+            px,
+            gy,
+            w * 0.365,
+            h * 0.355,
+            w * 0.50,
+            h * 0.465,
+        ))
+        .min(sd_segment(
+            px,
+            gy,
+            w * 0.635,
+            h * 0.355,
+            w * 0.50,
+            h * 0.465,
+        ));
     let arrow_cov = (half_stroke - arrow_d + 0.5).clamp(0.0, 1.0);
     if arrow_cov > 0.0 {
-        let icon_color = if hovered {
+        let base_icon = if hovered {
             palette.icon_hover
         } else {
             palette.icon
         };
+        let arrow_t = (1.0 - ((gy - h * 0.20) / (h * 0.28)).clamp(0.0, 1.0)) * 0.26;
+        let icon_color = base_icon.blend(palette.sheen, arrow_t);
         color = color.blend(icon_color, arrow_cov);
-    }
-
-    let tray_d = sd_segment(px, gy, w * 0.27, h * 0.50, w * 0.27, h * 0.59)
-        .min(sd_segment(px, gy, w * 0.27, h * 0.59, w * 0.73, h * 0.59))
-        .min(sd_segment(px, gy, w * 0.73, h * 0.50, w * 0.73, h * 0.59));
-    let tray_cov = (half_stroke - tray_d + 0.5).clamp(0.0, 1.0);
-    if tray_cov > 0.0 {
-        color = color.blend(palette.tray_base, tray_cov * 0.94);
     }
 
     color
