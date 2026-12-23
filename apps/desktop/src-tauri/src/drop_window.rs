@@ -64,30 +64,141 @@ pub enum FloatingStyle {
     Classic,
 }
 
-#[derive(Debug, Default, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub enum FloatingSize {
-    Small,
-    #[default]
-    Medium,
-    Large,
-}
+// 修改点(Step 1 悬浮框自由调节尺寸): 将原固定 3 档枚举升级为 36..=160 逻辑像素数值类型，
+// 自定义 Deserialize 100% 兼容旧版 "small"|"medium"|"large" 与整数配置。
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(transparent)]
+pub struct FloatingSize(pub u16);
 
 impl FloatingSize {
+    pub const MIN_LOGICAL: u16 = 36;
+    pub const MAX_LOGICAL: u16 = 160;
+    pub const CAPTION_MIN_LOGICAL: u16 = 64;
+    pub const WHEEL_STEP_LOGICAL: i16 = 8;
+
+    pub const SMALL: Self = Self(84);
+    pub const MEDIUM: Self = Self(104);
+    pub const LARGE: Self = Self(128);
+
+    pub const fn new(px: u16) -> Self {
+        Self(if px < Self::MIN_LOGICAL {
+            Self::MIN_LOGICAL
+        } else if px > Self::MAX_LOGICAL {
+            Self::MAX_LOGICAL
+        } else {
+            px
+        })
+    }
+
+    pub const fn clamped(self) -> Self {
+        Self::new(self.0)
+    }
+
     pub const fn logical_px(self) -> i32 {
-        match self {
-            Self::Small => 84,
-            Self::Medium => 104,
-            Self::Large => 128,
+        self.clamped().0 as i32
+    }
+
+    // 修改点(Step 1): 按逻辑尺寸平滑缩放内边距与圆角，避免小尺寸下内边距挤压图标区域。
+    pub const fn inset_logical(self) -> i32 {
+        let raw = self.logical_px() / 13;
+        if raw < 2 {
+            2
+        } else if raw > 8 {
+            8
+        } else {
+            raw
         }
     }
 
     pub const fn corner_diameter_logical(self) -> i32 {
-        match self {
-            Self::Small => 22,
-            Self::Medium => 28,
-            Self::Large => 32,
+        let raw = (self.logical_px() * 27) / 100;
+        if raw < 10 {
+            10
+        } else if raw > 40 {
+            40
+        } else {
+            raw
         }
+    }
+
+    pub const fn shows_caption(self) -> bool {
+        self.clamped().0 >= Self::CAPTION_MIN_LOGICAL
+    }
+
+    pub const fn stepped_by_wheel(self, delta: i16) -> Self {
+        let current = self.logical_px();
+        let next = if delta > 0 {
+            current + Self::WHEEL_STEP_LOGICAL as i32
+        } else if delta < 0 {
+            current - Self::WHEEL_STEP_LOGICAL as i32
+        } else {
+            current
+        };
+        let clamped = if next < Self::MIN_LOGICAL as i32 {
+            Self::MIN_LOGICAL
+        } else if next > Self::MAX_LOGICAL as i32 {
+            Self::MAX_LOGICAL
+        } else {
+            next as u16
+        };
+        Self(clamped)
+    }
+}
+
+impl Default for FloatingSize {
+    fn default() -> Self {
+        Self::MEDIUM
+    }
+}
+
+impl<'de> Deserialize<'de> for FloatingSize {
+    fn deserialize<D>(deserializer: D) -> Result<Self, D::Error>
+    where
+        D: serde::Deserializer<'de>,
+    {
+        struct FloatingSizeVisitor;
+
+        impl serde::de::Visitor<'_> for FloatingSizeVisitor {
+            type Value = FloatingSize;
+
+            fn expecting(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+                f.write_str(
+                    "a logical pixel integer (36..=160) or legacy preset small/medium/large",
+                )
+            }
+
+            fn visit_u64<E>(self, value: u64) -> Result<Self::Value, E>
+            where
+                E: serde::de::Error,
+            {
+                let px = u16::try_from(value).unwrap_or(FloatingSize::MAX_LOGICAL);
+                Ok(FloatingSize::new(px))
+            }
+
+            fn visit_i64<E>(self, value: i64) -> Result<Self::Value, E>
+            where
+                E: serde::de::Error,
+            {
+                if value < 0 {
+                    return Err(E::custom("floating size must be positive"));
+                }
+                self.visit_u64(value as u64)
+            }
+
+            fn visit_str<E>(self, value: &str) -> Result<Self::Value, E>
+            where
+                E: serde::de::Error,
+            {
+                match value {
+                    "small" => Ok(FloatingSize::SMALL),
+                    "medium" => Ok(FloatingSize::MEDIUM),
+                    "large" => Ok(FloatingSize::LARGE),
+                    _ => Err(E::unknown_variant(value, &["small", "medium", "large"])),
+                }
+            }
+        }
+
+        deserializer.deserialize_any(FloatingSizeVisitor)
     }
 }
 
@@ -124,6 +235,8 @@ impl Default for FloatingSettings {
 impl FloatingSettings {
     fn clamp(&mut self) {
         self.opacity = self.opacity.clamp(20, 100);
+        // 修改点(Step 1): 确保直接构造的 FloatingSize 也在 36..=160 有效范围内。
+        self.size = self.size.clamped();
         if self
             .image
             .as_ref()
@@ -415,6 +528,8 @@ enum WorkerMessage {
     Drop(Vec<PathBuf>),
     CtrlDropWatch(Vec<PathBuf>),
     SavePosition((i32, i32)),
+    // 修改点(Step 1): 支持悬浮窗 Ctrl+滚轮缩放后异步落盘并同步设置页滑块。
+    SaveSize(FloatingSize),
     SwitchProfile(String),
 }
 struct Target {
@@ -774,6 +889,25 @@ pub fn install(app: &AppHandle) -> io::Result<()> {
                             );
                         }
                     }
+                    // 修改点(Step 1): 持久化 Ctrl+滚轮缩放后的尺寸并广播给打开的设置窗口。
+                    WorkerMessage::SaveSize(size) => {
+                        if update_settings(&settings_file_for_worker, |settings| {
+                            settings.size = size.clamped();
+                        })
+                        .is_err()
+                        {
+                            notify_main_thread(
+                                &handle,
+                                crate::commands::Notices {
+                                    failures: 1,
+                                    detail: Some("settings.save_failed"),
+                                    ..Default::default()
+                                },
+                            );
+                        } else {
+                            crate::lifecycle::emit_host_state_changed(&handle, "floating");
+                        }
+                    }
                     WorkerMessage::SwitchProfile(profile_id) => {
                         let host = handle.state::<DesktopHost>();
                         if host.switch_profile(&profile_id).is_err() {
@@ -1082,6 +1216,7 @@ pub fn probe_body(app: &AppHandle, opacity: u8) -> io::Result<()> {
                 rect.right - rect.left,
                 rect.bottom - rect.top,
                 physical_size(floating_size.corner_diameter_logical(), dpi) as f32 * 0.5,
+                !floating_size.shows_caption(),
                 mid - rect.left,
                 mid / 2 - rect.top,
             )
@@ -1201,8 +1336,9 @@ unsafe fn set_opacity(hwnd: HWND, opacity: u8) -> bool {
     SetLayeredWindowAttributes(hwnd, 0, (255 * u16::from(opacity) / 100) as u8, LWA_ALPHA) != 0
 }
 
+// 修改点(Step 1): 内边距按逻辑尺寸比例缩放，小尺寸下保留足够绘制面积。
 fn body_rect(size: FloatingSize, dpi: u32) -> RECT {
-    let inset = physical_size(8, dpi);
+    let inset = physical_size(size.inset_logical(), dpi);
     let end = physical_size(size.logical_px(), dpi) - inset;
     RECT {
         left: inset,
@@ -1669,12 +1805,15 @@ fn sample_backdrop_pixel(
     color
 }
 
+// 修改点(Step 1): 新增 center_glyph 参数；当逻辑尺寸 < 64px 隐藏底部文字时，将投递图形光学居中。
+#[allow(clippy::too_many_arguments)]
 fn sample_pixel(
     style: FloatingStyle,
     hovered: bool,
     width: i32,
     height: i32,
     radius: f32,
+    center_glyph: bool,
     x: i32,
     y: i32,
 ) -> Rgb {
@@ -1686,11 +1825,14 @@ fn sample_pixel(
 
     let mut color = sample_backdrop_pixel(style, hovered, width, height, radius, x, y);
 
+    let y_shift = if center_glyph { h * 0.08 } else { 0.0 };
+    let gy = py - y_shift;
+
     // Anti-aliased centered vector drop icon: downward arrow + U-shaped tray base.
     let half_stroke = (w * 0.029).max(1.35);
-    let arrow_d = sd_segment(px, py, w * 0.50, h * 0.26, w * 0.50, h * 0.49)
-        .min(sd_segment(px, py, w * 0.36, h * 0.38, w * 0.50, h * 0.50))
-        .min(sd_segment(px, py, w * 0.64, h * 0.38, w * 0.50, h * 0.50));
+    let arrow_d = sd_segment(px, gy, w * 0.50, h * 0.26, w * 0.50, h * 0.49)
+        .min(sd_segment(px, gy, w * 0.36, h * 0.38, w * 0.50, h * 0.50))
+        .min(sd_segment(px, gy, w * 0.64, h * 0.38, w * 0.50, h * 0.50));
     let arrow_cov = (half_stroke - arrow_d + 0.5).clamp(0.0, 1.0);
     if arrow_cov > 0.0 {
         let icon_color = if hovered {
@@ -1701,9 +1843,9 @@ fn sample_pixel(
         color = color.blend(icon_color, arrow_cov);
     }
 
-    let tray_d = sd_segment(px, py, w * 0.27, h * 0.50, w * 0.27, h * 0.59)
-        .min(sd_segment(px, py, w * 0.27, h * 0.59, w * 0.73, h * 0.59))
-        .min(sd_segment(px, py, w * 0.73, h * 0.50, w * 0.73, h * 0.59));
+    let tray_d = sd_segment(px, gy, w * 0.27, h * 0.50, w * 0.27, h * 0.59)
+        .min(sd_segment(px, gy, w * 0.27, h * 0.59, w * 0.73, h * 0.59))
+        .min(sd_segment(px, gy, w * 0.73, h * 0.50, w * 0.73, h * 0.59));
     let tray_cov = (half_stroke - tray_d + 0.5).clamp(0.0, 1.0);
     if tray_cov > 0.0 {
         color = color.blend(palette.tray_base, tray_cov * 0.94);
@@ -1797,11 +1939,13 @@ unsafe fn paint_dib_surface(
             }
         }
     } else {
+        let center_glyph = !size.shows_caption();
         for y in 0..height {
             let row = (y as usize) * width_usize;
             for x in 0..width {
                 pixels[row + x as usize] =
-                    sample_pixel(style, hovered, width, height, radius, x, y).to_bgra();
+                    sample_pixel(style, hovered, width, height, radius, center_glyph, x, y)
+                        .to_bgra();
             }
         }
     }
@@ -1852,14 +1996,14 @@ unsafe fn paint_target(
         FillRect(dc, &rect, GetStockObject(DC_BRUSH));
         SetDCBrushColor(dc, old_color);
     }
+    // 修改点(Step 1): 逻辑尺寸 < 64px 时跳过底部配置集文字，避免拥挤裁切；>= 64px 平滑计算字号。
+    if !size.shows_caption() {
+        return;
+    }
     let caption: Vec<_> = caption().encode_utf16().chain([0]).collect();
     let height = rect.bottom - rect.top;
     let pad = physical_size(6, dpi);
-    let font_logical = match size {
-        FloatingSize::Small => 11,
-        FloatingSize::Medium => 12,
-        FloatingSize::Large => 13,
-    };
+    let font_logical = (size.logical_px() / 9).clamp(10, 14);
     let mut text_rect = RECT {
         left: rect.left + pad,
         top: rect.top + (height * 66 / 100),
@@ -2189,7 +2333,32 @@ unsafe extern "system" fn window_proc(hwnd: HWND, msg: u32, w: WPARAM, l: LPARAM
             0
         }
         WM_MOUSEWHEEL => {
+            const MK_CONTROL_MASK: usize = 0x0008;
             let delta = ((w >> 16) as u16) as i16;
+            // 修改点(Step 1): 按住 Ctrl 滚动滚轮可现场自由缩放悬浮框（±8px，钳位 36..=160），
+            // 普通滚轮仍保持原有的配置集切换行为。
+            if delta != 0 && (w & MK_CONTROL_MASK) != 0 {
+                let next_settings = WINDOW.with_borrow(|slot| {
+                    let target = slot.as_ref()?;
+                    let next_size = target.settings.size.stepped_by_wheel(delta);
+                    if next_size == target.settings.size {
+                        return None;
+                    }
+                    let mut updated = target.settings.clone();
+                    updated.size = next_size;
+                    Some(updated)
+                });
+                if let Some(updated) = next_settings {
+                    let committed_size = updated.size;
+                    apply_live_settings_on_window_thread(updated, false);
+                    DROPS.with_borrow(|sender| {
+                        if let Some(sender) = sender {
+                            let _ = sender.send(WorkerMessage::SaveSize(committed_size));
+                        }
+                    });
+                }
+                return 0;
+            }
             let app = WINDOW.with_borrow(|slot| {
                 slot.as_ref()
                     .filter(|t| t.settings.wheel_switch_profile)
@@ -2527,15 +2696,20 @@ mod tests {
     use super::*;
     #[test]
     fn floating_body_excludes_the_rim_and_rounded_corners_across_sizes_and_dpis() {
+        // 修改点(Step 1): 覆盖 36..=160 自由尺寸（含超小无文字档与大档）在多 DPI 下的圆角区域边界。
         for floating_size in [
-            FloatingSize::Small,
-            FloatingSize::Medium,
-            FloatingSize::Large,
+            FloatingSize::new(36),
+            FloatingSize::new(48),
+            FloatingSize::new(64),
+            FloatingSize::SMALL,
+            FloatingSize::MEDIUM,
+            FloatingSize::LARGE,
+            FloatingSize::new(160),
         ] {
             for dpi in [96, 120, 144, 192] {
                 let size = physical_size(floating_size.logical_px(), dpi);
                 let mid = size / 2;
-                let inset = physical_size(8, dpi);
+                let inset = physical_size(floating_size.inset_logical(), dpi);
                 // SAFETY: this test owns the standalone region and never transfers it to Windows.
                 unsafe {
                     let region = rounded_region(floating_size, dpi);
@@ -2584,11 +2758,11 @@ mod tests {
         fs::remove_file(&path)?;
         let missing = load_custom_image(&path);
         assert!(loaded.is_some() && missing.is_none());
-        let floating_size = FloatingSize::Medium;
+        let floating_size = FloatingSize::MEDIUM;
         let canvas_size = physical_size(floating_size.logical_px(), 120);
         let mid = canvas_size / 2;
         let beside_y = mid / 2;
-        let inset = physical_size(8, 120);
+        let inset = physical_size(floating_size.inset_logical(), 120);
         let rect = body_rect(floating_size, 120);
         let expected_beside = sample_pixel(
             FloatingStyle::Glass,
@@ -2596,6 +2770,7 @@ mod tests {
             rect.right - rect.left,
             rect.bottom - rect.top,
             physical_size(floating_size.corner_diameter_logical(), 120) as f32 * 0.5,
+            !floating_size.shows_caption(),
             mid - rect.left,
             beside_y - rect.top,
         )
@@ -2652,11 +2827,11 @@ mod tests {
             FloatingStyle::FluentLight,
             FloatingStyle::Classic,
         ];
-        let floating_size = FloatingSize::Medium;
+        let floating_size = FloatingSize::MEDIUM;
         for dpi in [96u32, 120, 144, 192] {
             let size = physical_size(floating_size.logical_px(), dpi);
             let mid = size / 2;
-            let inset = physical_size(8, dpi);
+            let inset = physical_size(floating_size.inset_logical(), dpi);
             let rect = body_rect(floating_size, dpi);
             let mut style_samples = Vec::new();
             // SAFETY: draw only into our in-memory bitmap. No screen DC or window is used.
@@ -2743,7 +2918,7 @@ mod tests {
         )
         .map_err(io::Error::other)?;
         assert_eq!(legacy.style, FloatingStyle::Glass);
-        assert_eq!(legacy.size, FloatingSize::Medium);
+        assert_eq!(legacy.size, FloatingSize::MEDIUM);
         assert!(legacy.wheel_switch_profile);
         assert!(!legacy.lock_position);
         assert!(!legacy.auto_hide_edge);
@@ -2757,8 +2932,35 @@ mod tests {
         )
         .map_err(io::Error::other)?;
         assert_eq!(legacy_with_style.style, FloatingStyle::Classic);
-        assert_eq!(legacy_with_style.size, FloatingSize::Medium);
+        assert_eq!(legacy_with_style.size, FloatingSize::MEDIUM);
         assert!(legacy_with_style.wheel_switch_profile);
+
+        // 修改点(Step 1): 验证旧版字符串预设 ("small"|"medium"|"large") 与自由整数尺寸双向兼容及边界钳位。
+        for (legacy_str, expected) in [
+            ("\"small\"", FloatingSize::SMALL),
+            ("\"medium\"", FloatingSize::MEDIUM),
+            ("\"large\"", FloatingSize::LARGE),
+            ("12", FloatingSize::new(FloatingSize::MIN_LOGICAL)),
+            ("48", FloatingSize::new(48)),
+            ("92", FloatingSize::new(92)),
+            ("999", FloatingSize::new(FloatingSize::MAX_LOGICAL)),
+        ] {
+            let parsed: FloatingSize =
+                serde_json::from_str(legacy_str).map_err(io::Error::other)?;
+            assert_eq!(parsed, expected);
+        }
+        assert!(serde_json::from_str::<FloatingSize>("\"xl\"").is_err());
+        assert!(serde_json::from_str::<FloatingSize>("-10").is_err());
+        assert_eq!(
+            FloatingSize::new(40).stepped_by_wheel(-120),
+            FloatingSize::new(36)
+        );
+        assert_eq!(
+            FloatingSize::new(48).stepped_by_wheel(120),
+            FloatingSize::new(56)
+        );
+        assert!(!FloatingSize::new(48).shows_caption());
+        assert!(FloatingSize::new(64).shows_caption());
 
         // Unknown fields remain rejected by deny_unknown_fields.
         assert!(serde_json::from_str::<FloatingSettings>(r#"{"bogus":1}"#).is_err());
@@ -2770,9 +2972,10 @@ mod tests {
             (FloatingStyle::Classic, "\"classic\""),
         ] {
             for (size, size_token) in [
-                (FloatingSize::Small, "\"small\""),
-                (FloatingSize::Medium, "\"medium\""),
-                (FloatingSize::Large, "\"large\""),
+                (FloatingSize::new(48), "\"size\":48"),
+                (FloatingSize::SMALL, "\"size\":84"),
+                (FloatingSize::MEDIUM, "\"size\":104"),
+                (FloatingSize::LARGE, "\"size\":128"),
             ] {
                 let settings = FloatingSettings {
                     style,
@@ -2911,7 +3114,7 @@ mod tests {
                 always_preview: true,
                 position: Some((120, 240)),
                 style: FloatingStyle::FluentDark,
-                size: FloatingSize::Large,
+                size: FloatingSize::LARGE,
                 wheel_switch_profile: false,
                 lock_position: true,
                 auto_hide_edge: true,
@@ -3119,11 +3322,11 @@ mod tests {
 
     #[test]
     fn transparent_decoded_image_composites_over_rounded_style_surface_and_clips_corners() {
-        let floating_size = FloatingSize::Small;
+        let floating_size = FloatingSize::SMALL;
         let dpi = 96;
         let size = physical_size(floating_size.logical_px(), dpi);
         let mid = size / 2;
-        let inset = physical_size(8, dpi);
+        let inset = physical_size(floating_size.inset_logical(), dpi);
         let rect = body_rect(floating_size, dpi);
         // 1x1 fully transparent premultiplied BGRA pixel -> must reveal style backdrop, not black!
         let transparent = DecodedImage {

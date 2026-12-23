@@ -362,55 +362,93 @@
                   </div>
                 </div>
 
-                <div class="settings-card">
-                  <span class="card-icon icon" data-glyph="size" aria-hidden="true"></span>
-                  <div class="card-body">
-                    <div class="card-title-row">
-                      <span id="floating-size-label" class="card-title"></span>
-                      <span class="info-tip-wrap">
-                        <button
-                          type="button"
-                          class="info-tip"
-                          data-tip-for="floating-size-hint"
-                          aria-describedby="floating-size-hint"
-                        >
-                          <span class="icon" data-glyph="info" aria-hidden="true"></span>
-                        </button>
-                        <span id="floating-size-hint" class="info-tip-popover" role="tooltip"></span>
-                      </span>
+                <!-- 修改点(Step 1 悬浮框自由调节尺寸): 升级为 5 档快捷按钮 + 36..160px 连续滑块与实时像素读数 -->
+                <div class="settings-card settings-card-stacked">
+                  <div class="settings-card-header">
+                    <span class="card-icon icon" data-glyph="size" aria-hidden="true"></span>
+                    <div class="card-body">
+                      <div class="card-title-row">
+                        <label id="floating-size-label" class="card-title" for="floating-size-range"></label>
+                        <span class="info-tip-wrap">
+                          <button
+                            type="button"
+                            class="info-tip"
+                            data-tip-for="floating-size-hint"
+                            aria-describedby="floating-size-hint"
+                          >
+                            <span class="icon" data-glyph="info" aria-hidden="true"></span>
+                          </button>
+                          <span id="floating-size-hint" class="info-tip-popover" role="tooltip"></span>
+                        </span>
+                      </div>
+                    </div>
+                    <div class="card-control slider-control">
+                      <input
+                        id="floating-size-range"
+                        type="range"
+                        min="36"
+                        max="160"
+                        step="2"
+                        value="104"
+                        aria-describedby="floating-size-hint"
+                      />
+                      <output id="floating-size-value" class="slider-value" for="floating-size-range"></output>
                     </div>
                   </div>
-                  <div
-                    id="floating-size-group"
-                    class="card-control segmented-radio-group"
-                    role="radiogroup"
-                    aria-labelledby="floating-size-label"
-                    aria-describedby="floating-size-hint"
-                  >
-                    <button
-                      type="button"
-                      role="radio"
-                      class="segmented-radio-btn"
-                      data-floating-size="small"
-                      aria-checked="false"
-                      tabindex="-1"
-                    ></button>
-                    <button
-                      type="button"
-                      role="radio"
-                      class="segmented-radio-btn"
-                      data-floating-size="medium"
-                      aria-checked="true"
-                      tabindex="0"
-                    ></button>
-                    <button
-                      type="button"
-                      role="radio"
-                      class="segmented-radio-btn"
-                      data-floating-size="large"
-                      aria-checked="false"
-                      tabindex="-1"
-                    ></button>
+                  <div class="settings-card-content">
+                    <div
+                      id="floating-size-group"
+                      class="segmented-radio-group floating-size-presets"
+                      role="radiogroup"
+                      aria-labelledby="floating-size-label"
+                      aria-describedby="floating-size-hint"
+                    >
+                      <button
+                        type="button"
+                        role="radio"
+                        class="segmented-radio-btn"
+                        data-floating-size="48"
+                        data-floating-size-key="mini"
+                        aria-checked="false"
+                        tabindex="-1"
+                      ></button>
+                      <button
+                        type="button"
+                        role="radio"
+                        class="segmented-radio-btn"
+                        data-floating-size="64"
+                        data-floating-size-key="compact"
+                        aria-checked="false"
+                        tabindex="-1"
+                      ></button>
+                      <button
+                        type="button"
+                        role="radio"
+                        class="segmented-radio-btn"
+                        data-floating-size="84"
+                        data-floating-size-key="small"
+                        aria-checked="false"
+                        tabindex="-1"
+                      ></button>
+                      <button
+                        type="button"
+                        role="radio"
+                        class="segmented-radio-btn"
+                        data-floating-size="104"
+                        data-floating-size-key="medium"
+                        aria-checked="true"
+                        tabindex="0"
+                      ></button>
+                      <button
+                        type="button"
+                        role="radio"
+                        class="segmented-radio-btn"
+                        data-floating-size="128"
+                        data-floating-size-key="large"
+                        aria-checked="false"
+                        tabindex="-1"
+                      ></button>
+                    </div>
                   </div>
                 </div>
 

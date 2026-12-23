@@ -9,7 +9,8 @@ import type {
 import type { TranslateFn } from "./viewFormat.ts";
 
 export type FloatingStyle = "glass" | "fluent_dark" | "fluent_light" | "classic";
-export type FloatingSize = "small" | "medium" | "large";
+// 修改点(Step 1 悬浮框自由调节尺寸): 尺寸改为 36..=160 逻辑像素数值，同时兼容旧版 small/medium/large 字符串。
+export type FloatingSize = number;
 
 export const FLOATING_STYLES: readonly FloatingStyle[] = [
   "glass",
@@ -18,7 +19,18 @@ export const FLOATING_STYLES: readonly FloatingStyle[] = [
   "classic",
 ];
 
-export const FLOATING_SIZES: readonly FloatingSize[] = ["small", "medium", "large"];
+export const FLOATING_SIZE_MIN = 36;
+export const FLOATING_SIZE_MAX = 160;
+export const FLOATING_SIZE_DEFAULT = 104;
+export const FLOATING_SIZES: readonly FloatingSize[] = [48, 64, 84, 104, 128];
+
+const LEGACY_FLOATING_SIZES: Readonly<Record<string, FloatingSize>> = {
+  mini: 48,
+  compact: 64,
+  small: 84,
+  medium: 104,
+  large: 128,
+};
 
 export type FloatingSettingsPayload = {
   image: string | null;
@@ -51,9 +63,22 @@ export function normalizeFloatingStyle(value: unknown): FloatingStyle {
 }
 
 export function normalizeFloatingSize(value: unknown): FloatingSize {
-  return typeof value === "string" && (FLOATING_SIZES as readonly string[]).includes(value)
-    ? (value as FloatingSize)
-    : "medium";
+  if (typeof value === "number" && Number.isFinite(value)) {
+    return Math.min(FLOATING_SIZE_MAX, Math.max(FLOATING_SIZE_MIN, Math.round(value)));
+  }
+  if (typeof value === "string") {
+    const trimmed = value.trim();
+    if (trimmed in LEGACY_FLOATING_SIZES) {
+      return LEGACY_FLOATING_SIZES[trimmed];
+    }
+    if (/^\d+$/.test(trimmed)) {
+      const parsed = Number(trimmed);
+      if (Number.isFinite(parsed)) {
+        return Math.min(FLOATING_SIZE_MAX, Math.max(FLOATING_SIZE_MIN, Math.round(parsed)));
+      }
+    }
+  }
+  return FLOATING_SIZE_DEFAULT;
 }
 
 export function resolveScopedImage(

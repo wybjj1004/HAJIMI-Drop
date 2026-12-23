@@ -740,7 +740,8 @@ mod tests {
             opacity: 72,
             always_preview: true,
             style: FloatingStyle::FluentDark,
-            size: FloatingSize::Large,
+            // 修改点(Step 1): 适配 FloatingSize 数值预设常量。
+            size: FloatingSize::LARGE,
             wheel_switch_profile: false,
             lock_position: true,
             auto_hide_edge: true,

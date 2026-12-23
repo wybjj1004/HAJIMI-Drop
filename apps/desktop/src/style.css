@@ -949,15 +949,25 @@ select option {
   gap: 10px;
 }
 
-#floating-opacity {
+/* 修改点(Step 1): 悬浮框尺寸滑块复用透明度滑块视觉，并增加 5 档快捷按钮换行布局 */
+#floating-opacity,
+#floating-size-range {
   flex: 1;
   min-width: 140px;
   accent-color: var(--accent);
   cursor: pointer;
 }
 
+.floating-size-presets {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px;
+  width: fit-content;
+  max-width: 100%;
+}
+
 .slider-value {
-  min-width: 4ch;
+  min-width: 5ch;
   text-align: right;
   font-size: 0.8125rem;
   font-weight: 600;

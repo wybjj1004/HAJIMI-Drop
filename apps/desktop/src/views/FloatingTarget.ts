@@ -5,6 +5,7 @@ import type { Locale } from "../i18n/index";
 import { translator } from "../i18n/index";
 import {
   browseImagePath,
+  FLOATING_SIZE_DEFAULT,
   nextRadioIndex,
   normalizeFloatingSize,
   normalizeFloatingStyle,
@@ -25,7 +26,7 @@ type RawFloatingSettings = {
   always_preview: boolean;
   position: [number, number] | null;
   style?: FloatingStyle;
-  size?: FloatingSize;
+  size?: FloatingSize | string;
   wheel_switch_profile?: boolean;
   lock_position?: boolean;
   auto_hide_edge?: boolean;
@@ -36,6 +37,9 @@ const styleGroup = document.querySelector<HTMLElement>("#floating-style-cards")!
 const styleCards = [...styleGroup.querySelectorAll<HTMLButtonElement>("button[data-floating-style]")];
 const sizeGroup = document.querySelector<HTMLElement>("#floating-size-group")!;
 const sizeButtons = [...sizeGroup.querySelectorAll<HTMLButtonElement>("button[data-floating-size]")];
+// 修改点(Step 1): 新增悬浮框自由调节滑块与实时像素读数元素引用。
+const sizeRange = document.querySelector<HTMLInputElement>("#floating-size-range")!;
+const sizeValue = document.querySelector<HTMLElement>("#floating-size-value")!;
 const imageScope = document.querySelector<HTMLSelectElement>("#floating-image-scope")!;
 const image = document.querySelector<HTMLInputElement>("#floating-image")!;
 const browseImage = document.querySelector<HTMLButtonElement>("#browse-floating-image")!;
@@ -49,7 +53,7 @@ const status = document.querySelector<HTMLElement>("#floating-status")!;
 
 let locale: Locale | undefined;
 let selectedStyle: FloatingStyle = "glass";
-let selectedSize: FloatingSize = "medium";
+let selectedSize: FloatingSize = FLOATING_SIZE_DEFAULT;
 let globalImagePath = "";
 let profileImageMap: Record<string, string> = {};
 let availableProfiles: [string, string][] = [];
@@ -90,18 +94,19 @@ function syncStyleCards(style: FloatingStyle) {
   );
 }
 
-function syncSizeButtons(size: FloatingSize) {
+// 修改点(Step 1): 统一同步快捷预设按钮高亮、滑块值与实时像素读数（非预设值时按钮全部取消高亮但保持首项可 Tab 聚焦）。
+function syncSizeControls(size: FloatingSize) {
   selectedSize = normalizeFloatingSize(size);
-  syncRadioCards(
-    sizeButtons.map((button) => ({
-      value: normalizeFloatingSize(button.dataset.floatingSize),
-      setChecked: (checked) => button.setAttribute("aria-checked", String(checked)),
-      setTabIndex: (value) => {
-        button.tabIndex = value;
-      },
-    })),
-    selectedSize,
+  sizeRange.value = String(selectedSize);
+  sizeValue.textContent = `${selectedSize} px`;
+  const hasMatch = sizeButtons.some(
+    (button) => normalizeFloatingSize(button.dataset.floatingSize) === selectedSize,
   );
+  for (const [index, button] of sizeButtons.entries()) {
+    const matched = normalizeFloatingSize(button.dataset.floatingSize) === selectedSize;
+    button.setAttribute("aria-checked", String(matched));
+    button.tabIndex = hasMatch ? (matched ? 0 : -1) : index === 0 ? 0 : -1;
+  }
 }
 
 function syncOpacityValue() {
@@ -195,7 +200,7 @@ for (const [index, card] of styleCards.entries()) {
 
 for (const [index, button] of sizeButtons.entries()) {
   button.addEventListener("click", () => {
-    syncSizeButtons(normalizeFloatingSize(button.dataset.floatingSize));
+    syncSizeControls(normalizeFloatingSize(button.dataset.floatingSize));
     scheduleLivePreview(true);
   });
   button.addEventListener("keydown", (event) => {
@@ -203,11 +208,17 @@ for (const [index, button] of sizeButtons.entries()) {
     if (next === null) return;
     event.preventDefault();
     const target = sizeButtons[next];
-    syncSizeButtons(normalizeFloatingSize(target.dataset.floatingSize));
+    syncSizeControls(normalizeFloatingSize(target.dataset.floatingSize));
     target.focus();
     scheduleLivePreview(true);
   });
 }
+
+// 修改点(Step 1): 拖动滑块时实时预览悬浮框尺寸。
+sizeRange.addEventListener("input", () => {
+  syncSizeControls(normalizeFloatingSize(sizeRange.value));
+  scheduleLivePreview(false);
+});
 
 imageScope.addEventListener("change", () => {
   syncImageInputForScope();
@@ -253,7 +264,7 @@ for (const toggle of [previewSetting, wheelSwitch, lockPosition, autoHideEdge]) 
 }
 
 syncStyleCards(selectedStyle);
-syncSizeButtons(selectedSize);
+syncSizeControls(selectedSize);
 syncOpacityValue();
 
 export function renderFloatingTarget(next: Locale) {
@@ -274,12 +285,12 @@ export function renderFloatingTarget(next: Locale) {
   document.querySelector("#floating-size-label")!.textContent = t("settings.floating_size");
   setTooltip("floating-size-hint", infoLabel, t("settings.floating_size_hint"));
   for (const button of sizeButtons) {
-    const size = normalizeFloatingSize(button.dataset.floatingSize);
-    const label = t(`settings.floating_size_${size}`);
+    const key = button.dataset.floatingSizeKey ?? "medium";
+    const label = t(`settings.floating_size_${key}`);
     button.textContent = label;
     button.setAttribute("aria-label", label);
   }
-  syncSizeButtons(selectedSize);
+  syncSizeControls(selectedSize);
 
   document.querySelector("label[for=floating-image]")!.textContent = t("settings.floating_image");
   setTooltip("floating-image-hint", infoLabel, t("settings.floating_image_hint"));
@@ -318,7 +329,7 @@ export async function loadFloatingTarget() {
   try {
     const value = await invoke<RawFloatingSettings>("get_floating_settings");
     syncStyleCards(normalizeFloatingStyle(value.style));
-    syncSizeButtons(normalizeFloatingSize(value.size));
+    syncSizeControls(normalizeFloatingSize(value.size));
     globalImagePath = value.image ?? "";
     profileImageMap = normalizeProfileImages(value.profile_images);
     sanitizeProfileImages();

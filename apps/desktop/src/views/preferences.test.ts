@@ -59,12 +59,22 @@ test("normalizeFloatingStyle accepts all 4 Win32 styles and defaults to glass", 
   }
 });
 
-test("normalizeFloatingSize accepts small/medium/large and defaults to medium", () => {
+test("normalizeFloatingSize accepts free numeric sizes, legacy names, clamps range, and defaults to 104", () => {
+  // 修改点(Step 1): 覆盖 36..=160 自由数值、边界钳位与旧版字符串预设兼容。
   for (const size of FLOATING_SIZES) {
     assert.equal(normalizeFloatingSize(size), size);
+    assert.equal(normalizeFloatingSize(String(size)), size);
   }
-  for (const invalid of [null, undefined, "", "LARGE", "xl", 104]) {
-    assert.equal(normalizeFloatingSize(invalid), "medium");
+  assert.equal(normalizeFloatingSize("mini"), 48);
+  assert.equal(normalizeFloatingSize("compact"), 64);
+  assert.equal(normalizeFloatingSize("small"), 84);
+  assert.equal(normalizeFloatingSize("medium"), 104);
+  assert.equal(normalizeFloatingSize("large"), 128);
+  assert.equal(normalizeFloatingSize(12), 36);
+  assert.equal(normalizeFloatingSize(52), 52);
+  assert.equal(normalizeFloatingSize(999), 160);
+  for (const invalid of [null, undefined, "", "LARGE", "xl", Number.NaN]) {
+    assert.equal(normalizeFloatingSize(invalid), 104);
   }
 });
 

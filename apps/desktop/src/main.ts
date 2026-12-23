@@ -516,6 +516,9 @@ async function subscribeHostStateSync() {
       } else if (kind === "reviews") {
         void refreshReviewBadge();
         if (activePage === "review") void loadWatches("review");
+      } else if (kind === "floating") {
+        // 修改点(Step 1): 悬浮框现场 Ctrl+滚轮缩放落盘后同步刷新设置页尺寸滑块。
+        void loadFloatingTarget();
       } else if (kind === "backup") {
         if (importingBackup) return;
         if (!isRulesDirty()) void loadRules();
