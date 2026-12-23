@@ -14,13 +14,55 @@ export type UndoState =
   | "already_undone"
   | "trash_recovery"
   | "not_supported";
-export type Row = {id: number; run_id: number; profile_id: string; rule: string; source: string; target: string | null; time: number; action: string; phase: string; status: string; committed: boolean; message: LocalizedMessage; uncertain: boolean; claimed: boolean; undo_state: UndoState};
+// 修改点(历史页移植): Row 增加可选 started_at_ms 与 related_record_id，用于展示已配对 Started 意图核验信息。
+export type Row = {
+  id: number;
+  run_id: number;
+  profile_id: string;
+  rule: string;
+  source: string;
+  target: string | null;
+  time: number;
+  action: string;
+  phase: string;
+  status: string;
+  committed: boolean;
+  message: LocalizedMessage;
+  uncertain: boolean;
+  claimed: boolean;
+  undo_state: UndoState;
+  started_at_ms?: number | null;
+  related_record_id?: number | null;
+};
 export type UndoOutcome = {results: {execution_record_id: number; status: string; message: LocalizedMessage}[]; uncertain: boolean; cleanup_failures: number};
 export type HistoryStatusGroup = "all" | "executed" | "unmatched_ignored" | "failed";
+export type HistoryFilterOptions = { query?: string; collapseStarted?: boolean };
 export function newFolder(profile: string): Folder {
   // 修改点(Step 2): 新建监控目录默认采用「自动整理」(auto)，高危动作与目标冲突仍由核心引擎自动转入待审队列。
   return {id: crypto.randomUUID(), path: "", profile_id: profile, mode: "auto", recursive: false};
 }
+
+// 修改点(历史页移植): 支持 YYYY-MM-DD 本地日期按 [当天 00:00, 次日 00:00) 半开区间解析，
+// 同时兼容原有 datetime-local 精确时间戳字符串。
+function parseFilterTime(raw: string, bound: "start" | "end"): number | null {
+  if (!raw) return null;
+  const dateOnly = /^(\d{4})-(\d{2})-(\d{2})$/.exec(raw);
+  if (dateOnly) {
+    const year = Number(dateOnly[1]);
+    const month = Number(dateOnly[2]);
+    const day = Number(dateOnly[3]);
+    const base = new Date(year, month - 1, day, 0, 0, 0, 0);
+    if (base.getFullYear() !== year || base.getMonth() !== month - 1 || base.getDate() !== day) {
+      return Number.NaN;
+    }
+    if (bound === "end") {
+      return new Date(year, month - 1, day + 1, 0, 0, 0, 0).getTime();
+    }
+    return base.getTime();
+  }
+  return new Date(raw).getTime();
+}
+
 export function historyFilter(
   filename: string,
   rule: string,
@@ -29,9 +71,10 @@ export function historyFilter(
   run: number | null,
   offset: number,
   statusGroup: HistoryStatusGroup = "all",
+  options?: HistoryFilterOptions,
 ) {
-  const from = start ? new Date(start).getTime() : null;
-  const to = end ? new Date(end).getTime() : null;
+  const from = parseFilterTime(start, "start");
+  const to = parseFilterTime(end, "end");
   if (Number.isNaN(from) || Number.isNaN(to) || (from !== null && to !== null && to <= from)) throw {key: "journal.interval"};
   const base: {
     filename: string | null;
@@ -41,9 +84,15 @@ export function historyFilter(
     run: number | null;
     offset: number;
     status_group?: HistoryStatusGroup;
+    query?: string;
+    collapse_started?: boolean;
   } = {filename: filename || null, rule: rule || null, from, to, run, offset};
   // 修改点(Step 5): 仅当选择非默认状态分组时附加 status_group，100% 兼容原有调用与后端默认反序列化。
   if (statusGroup !== "all") base.status_group = statusGroup;
+  // 修改点(历史页移植): 按需附加统一搜索词与配对 Started 折叠标记。
+  const trimmedQuery = options?.query?.trim();
+  if (trimmedQuery) base.query = trimmedQuery;
+  if (options?.collapseStarted) base.collapse_started = true;
   return base;
 }
 export function undoHint(row: Pick<Row, "undo_state">): string | null {

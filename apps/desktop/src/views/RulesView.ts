@@ -2037,7 +2037,22 @@ function addNewRuleAndFocus() {
   openRuleDialog(created, { isNew: true, focusSelector: ".quick-name-input" });
 }
 
-function ruleList(e: ProfileEditor) {
+// 修改点：次级操作在原生对话框内展开，列表重绘时连同旧目标一起移除。
+function actionDialog(title: string, actions: HTMLButtonElement[], question?: string) {
+  const dialog = el("dialog", "", "rule-actions-dialog");
+  dialog.setAttribute("aria-label", title);
+  const cancel = button(r("cancel"), () => dialog.close());
+  dialog.append(el("h3", title));
+  if (question) dialog.append(el("p", question));
+  for (const control of actions) control.addEventListener("click", () => dialog.close(), { capture: true });
+  dialog.append(row(...actions, cancel));
+  dialog.onclose = () => dialog.remove();
+  root.append(dialog);
+  dialog.showModal();
+  if (question) cancel.focus();
+}
+
+function ruleList(e: ProfileEditor, topRow: HTMLElement) {
   const profile = e.draft!;
   const rules = profile.rules;
   const otherProfiles = e.state.profiles.filter(([id]) => id !== profile.id);
@@ -2047,16 +2062,18 @@ function ruleList(e: ProfileEditor) {
   const presetBtn = button(r("preset_add_menu"), () => openPresetLibraryDialog(profile), "secondary");
 
   const listHead = el("div", "", "section-head");
-  // 修改点(Step 4): 规则列表顶部并排展示「预设规则」弹窗按钮与「+ 添加规则」
+  // 修改点：预设库与添加规则并列常驻，配置管理收起时不影响模板和高级编辑。
   const listActions = el("div", "", "rule-list-actions");
   listActions.append(presetBtn, add);
-  listHead.append(el("h3", r("rule_count", { count: rules.length })), listActions);
-  section.append(listHead, el("p", r(rules.length ? "order" : "no_rules"), "section-hint"));
-  if (rules.length) {
-    section.append(el("p", r("shortcuts_hint"), "section-hint shortcuts-hint"));
-  } else {
-    section.append(starterTemplatesSection(profile));
-  }
+  topRow.append(listActions);
+  const count = el("span", "", "muted-text");
+  const updateCount = () => {
+    count.textContent = r("rule_summary", { count: rules.length, enabled: rules.filter(rule => rule.enabled).length });
+  };
+  updateCount();
+  listHead.append(el("h3", r("rule_order")), count);
+  section.append(listHead);
+  if (!rules.length) section.append(el("p", r("no_rules"), "section-hint"), starterTemplatesSection(profile));
 
   const anchor = (i: number) => `rule-${i}`;
   rules.forEach((rule, i) => {
@@ -2075,6 +2092,7 @@ function ruleList(e: ProfileEditor) {
     const enableToggle = toggleSwitch(r("enabled"), rule.enabled, (v) => {
       rule.enabled = v;
       card.dataset.enabled = String(v);
+      updateCount();
     });
     const toggleInput = enableToggle.querySelector<HTMLInputElement>("input")!;
 
@@ -2106,8 +2124,8 @@ function ruleList(e: ProfileEditor) {
       destChip.title = actSummary.destination;
       actionWrap.append(destChip);
     }
-    pills.append(condEl, actionWrap);
-    main.append(titleLine, pills);
+    pills.append(condEl);
+    main.append(titleLine, pills, actionWrap);
 
     // Compact row actions: ↑ ↓ Duplicate Copy-to Edit
     const dupBtn = button(r("rule_duplicate"), () => {
@@ -2128,13 +2146,35 @@ function ruleList(e: ProfileEditor) {
     // 修改点(Step 4): 点击「编辑」或双击卡片统一打开居中规则编辑弹窗，无需行内展开/收起。
     const edit = button(r("rule_edit"), () => openRuleDialog(rule), "secondary rule-edit");
 
+    // 修改点：保留全部原动作；快捷键排序只作用于当前规则行，不截获表单按键。
     const controls = el("div", "", "rule-row-actions");
-    controls.append(...arrows(rules, i, anchor), dupBtn);
-    if (copyBtn) controls.append(copyBtn);
-    controls.append(edit);
+    const more = button("", () => {
+      const ops = [...arrows(rules, i, anchor), dupBtn];
+      if (copyBtn) ops.push(copyBtn);
+      actionDialog(rule.name, ops);
+    }, "secondary rule-more");
+    for (const [control, key, glyph] of [[edit, "rule_edit", "edit"], [more, "rule_more", "more"]] as const) {
+      control.title = r(key);
+      control.setAttribute("aria-label", control.title);
+      control.replaceChildren(icon(glyph));
+    }
+    controls.append(enableToggle, edit, more);
 
     const summaryRow = el("div", "", "rule-summary-row");
-    summaryRow.append(grip, enableToggle, main, controls);
+    summaryRow.append(grip, main, controls);
+    summaryRow.tabIndex = 0;
+    summaryRow.onkeydown = (event) => {
+      if (event.target !== summaryRow || event.altKey || event.ctrlKey || event.metaKey || event.shiftKey) return;
+      if (event.key === "Enter") openRuleDialog(rule);
+      if (event.key !== "ArrowUp" && event.key !== "ArrowDown") return;
+      event.preventDefault();
+      const to = i + (event.key === "ArrowUp" ? -1 : 1);
+      if (to < 0 || to >= rules.length) return;
+      selectedRule = rule;
+      move(rules, i, to);
+      redraw(anchor(to));
+      root.querySelector<HTMLElement>(`#${anchor(to)} .rule-summary-row`)?.focus();
+    };
 
     summaryRow.addEventListener("click", (event) => {
       if (isInteractiveControl(event.target)) return;
@@ -2143,6 +2183,7 @@ function ruleList(e: ProfileEditor) {
         rule.enabled = !rule.enabled;
         toggleInput.checked = rule.enabled;
         card.dataset.enabled = String(rule.enabled);
+        updateCount();
         changed();
         return;
       }
@@ -2164,6 +2205,7 @@ function ruleList(e: ProfileEditor) {
     section.append(card);
   });
 
+  if (rules.length) section.append(el("p", `${r("order")} ${r("shortcuts_hint")}`, "section-hint shortcuts-hint"));
   cancelDrag = bindRuleDrag(section, (from, to) => {
     move(rules, from, to);
     redraw(anchor(to));
@@ -2185,14 +2227,35 @@ function render() {
     return;
   }
 
-  // Compact Fluent Profile Toolbar Card
-  const toolbar = el("section", "", "fluent-card profile-bar");
+  // 修改点：管理区按需展开；新建/导入时自动展示名称和 ID，避免误编辑原配置。
+  const toolbar = el("section", "", "profile-bar");
   const topRow = el("div", "", "profile-bar-top");
+  const management = el("div", "", "fluent-card profile-management");
+  management.id = "profile-management";
+  management.hidden = Boolean(e.state.json && !e.creating && !e.importing);
+  const manage = button(r("manage_profile"), () => {
+    management.hidden = !management.hidden;
+    manage.setAttribute("aria-expanded", String(!management.hidden));
+  }, "secondary profile-manager");
+  manage.setAttribute("aria-controls", management.id);
+  manage.setAttribute("aria-expanded", String(!management.hidden));
+  const createProfile = () => {
+    disposeDialogs();
+    e.create(r("new_profile"));
+    selectedRule = undefined;
+    copyTargetRule = undefined;
+    redraw();
+    const name = root.querySelector<HTMLInputElement>("#profile-name");
+    name?.focus();
+    name?.select();
+  };
   if (e.state.json) {
     const names = new Map(e.state.profiles);
     const current = JSON.parse(e.state.json).id;
     const picker = select(current, [...names.keys()], (id) => {
       picker.value = current;
+      // 空 ID 不是合法配置 ID，可安全作为新建入口，不与自定义名称冲突。
+      if (!id) return createProfile();
       void run(async (ed) => {
         await ed.select(id);
         disposeDialogs();
@@ -2202,23 +2265,17 @@ function render() {
       });
     }, (id) => `${names.get(id)} · ${id}`);
     picker.className = "requires-clean";
-    topRow.append(field(r("profile"), picker));
+    picker.add(new Option(`＋ ${r("new_profile")}`, ""));
+    picker.setAttribute("aria-label", r("profile"));
+    picker.title = r("profile_hint");
+    topRow.append(picker);
   } else {
     topRow.append(el("p", r("no_profiles"), "muted-text"));
   }
 
   const toolButtons = el("div", "", "profile-tool-actions");
   toolButtons.append(
-    button(r("new_profile"), () => {
-      disposeDialogs();
-      e.create(r("new_profile"));
-      selectedRule = undefined;
-      copyTargetRule = undefined;
-      redraw();
-      const name = root.querySelector<HTMLInputElement>("#profile-name");
-      name?.focus();
-      name?.select();
-    }, "secondary requires-clean"),
+    button(r("new_profile"), createProfile, "secondary requires-clean"),
     // 修改点(内置预设): 工具栏提供一键载入 APP 内置分类预设配置入口
     button(r("builtin_preset_btn"), () => {
       loadBuiltinPresetProfile(e);
@@ -2235,10 +2292,29 @@ function render() {
       ),
     );
   }
-  topRow.append(toolButtons);
-  toolbar.append(topRow);
+  topRow.append(manage);
+  toolbar.append(topRow, management);
+  management.append(toolButtons);
 
   const p = e.draft;
+  if (p && e.state.json && !e.creating && !e.importing) {
+    // 修改点：只向后端提交已核对的保存快照；切换配置或重绘后旧确认框不能删除新配置。
+    toolButtons.append(button(r("delete_profile"), () => {
+      const expected = e.state.json;
+      const confirm = button(r("delete_profile"), () => {
+        if (editor !== e || e.dirty || e.state.json !== expected) return;
+        void run(async (ed) => {
+          await ed.remove();
+          selectedRule = undefined;
+          copyTargetRule = undefined;
+          note("profile_deleted");
+        });
+      }, "danger-primary");
+      actionDialog(r("delete_profile"), [confirm], r("delete_profile_confirm", {
+        name: p.name, id: p.id, count: p.rules.length,
+      }));
+    }, "secondary danger requires-clean profile-delete"));
+  }
   if (p) {
     const name = input(p.name, (v) => p.name = v);
     name.id = "profile-name";
@@ -2246,8 +2322,8 @@ function render() {
     id.readOnly = !e.creating;
     const identity = el("div", "", "profile-identity-row");
     identity.append(field(r("profile_name"), name), field(r("profile_id"), id));
-    toolbar.append(identity);
-    if (e.creating) toolbar.append(el("p", r("id_hint"), "field-hint"));
+    management.append(identity);
+    if (e.creating) management.append(el("p", r("id_hint"), "field-hint"));
   }
 
   if (e.state.json) {
@@ -2261,13 +2337,13 @@ function render() {
       );
       meta.append(pathDetails);
     }
-    toolbar.append(meta);
+    management.append(meta);
   }
   root.append(toolbar);
 
   // Keep .rule-footer immediately after .rule-list so bindRuleDrag's list.nextElementSibling works!
   if (p) {
-    root.append(e.importing ? importReview(e) : ruleList(e));
+    root.append(e.importing ? importReview(e) : ruleList(e, topRow));
   } else {
     // 修改点(内置预设): 首次使用或无配置时直接展示内置文件类型预设总览与一键创建入口
     root.append(builtinPresetProfileSection(e));

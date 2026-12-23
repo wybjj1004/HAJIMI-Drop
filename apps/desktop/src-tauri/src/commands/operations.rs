@@ -1,7 +1,10 @@
 //! Settings commands share the pipe, watcher and drag/drop host lock.
 use super::*;
 use hajimi_core::{
-    ledger::{HistoryQuery, LedgerError, RecordPhase, ReviewAuthority, ReviewDecision, RunStatus},
+    ledger::{
+        DisplayHistoryQuery, DisplayHistoryRecord, HistoryQuery, LedgerError, RecordPhase,
+        ReviewAuthority, ReviewDecision, RunStatus,
+    },
     undo::{Undo, UndoResult},
     watcher::DROPITIGNORE_FILENAME,
     CoreError,
@@ -74,6 +77,12 @@ pub struct Filter {
     // 修改点(Step 5): 支持历史页按状态分组过滤（all / executed / unmatched_ignored / failed）。
     #[serde(default)]
     pub status_group: hajimi_core::ledger::HistoryStatusGroup,
+    // 修改点(历史页移植): 新增统一字面量搜索词（文件名/规则/路径）与已配对 Started 折叠开关，
+    // 默认关闭以保持非 UI 及现有调用方行为不变。
+    #[serde(default)]
+    pub query: Option<String>,
+    #[serde(default)]
+    pub collapse_started: bool,
 }
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "snake_case")]
@@ -137,6 +146,11 @@ pub struct Row {
     uncertain: bool,
     claimed: bool,
     pub undo_state: UndoState,
+    // 修改点(历史页移植): 可靠配对了同 run Started 意图时透传意图开始时间与关联记录 ID，便于详情核验。
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub started_at_ms: Option<i64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub related_record_id: Option<i64>,
 }
 #[derive(Serialize)]
 pub struct UndoOutcome {
@@ -530,25 +544,46 @@ impl Host {
                 .is_empty())
     }
     pub fn history(&self, filter: Filter) -> Result<Vec<Row>> {
-        let records = self
-            .ledger
-            .history_filtered(
-                &HistoryQuery {
-                    filename_contains: filter.filename,
-                    rule_id: filter.rule,
-                    from_ms: filter.from,
-                    to_ms: filter.to,
-                    run_id: filter.run,
-                    offset: filter.offset,
-                    limit: 51,
-                },
-                filter.status_group,
-            )
-            .map_err(storage)?;
+        let base = HistoryQuery {
+            filename_contains: filter.filename,
+            rule_id: filter.rule,
+            from_ms: filter.from,
+            to_ms: filter.to,
+            run_id: filter.run,
+            offset: filter.offset,
+            limit: 51,
+        };
+        let query_text = filter
+            .query
+            .map(|value| value.trim().to_owned())
+            .filter(|value| !value.is_empty());
+        // 修改点(历史页移植): 仅当 UI 明确请求 collapse_started 或统一 query 时启用配对折叠视图，
+        // 保持原有 history_filtered 行为与返回条数对非 UI 调用完全兼容。
+        let records = if filter.collapse_started || query_text.is_some() {
+            self.ledger
+                .history_display(&DisplayHistoryQuery {
+                    base,
+                    status_group: filter.status_group,
+                    text_contains: query_text,
+                    collapse_started: filter.collapse_started,
+                })
+                .map_err(storage)?
+        } else {
+            self.ledger
+                .history_filtered(&base, filter.status_group)
+                .map_err(storage)?
+                .into_iter()
+                .map(|record| DisplayHistoryRecord {
+                    record,
+                    started_at_ms: None,
+                })
+                .collect()
+        };
         let mut runs = HashMap::new();
         records
             .into_iter()
-            .map(|record| {
+            .map(|entry| {
+                let record = entry.record;
                 let d = record.data;
                 if let std::collections::hash_map::Entry::Vacant(entry) = runs.entry(d.run_id) {
                     let run = self
@@ -584,6 +619,8 @@ impl Host {
                     uncertain: *uncertain,
                     claimed,
                     undo_state,
+                    started_at_ms: entry.started_at_ms,
+                    related_record_id: d.related_record_id,
                 })
             })
             .collect()
@@ -899,6 +936,65 @@ mod undo_state_tests {
                 .ok()
                 .as_deref(),
             Some("\"not_supported\"")
+        );
+    }
+
+    // 修改点(历史页移植): 验证 Filter 向后兼容反序列化，以及 Started 意图永不被判定为可撤销。
+    #[test]
+    fn filter_defaults_preserve_legacy_calls_and_started_is_never_available_for_undo() {
+        let legacy: super::Filter = serde_json::from_str(
+            r#"{"filename":null,"rule":null,"from":null,"to":null,"run":null,"offset":0}"#,
+        )
+        .ok()
+        .unwrap_or_default();
+        assert!(!legacy.collapse_started);
+        assert!(legacy.query.is_none());
+
+        let modern: super::Filter = serde_json::from_str(
+            r#"{"filename":null,"rule":null,"from":null,"to":null,"run":null,"offset":0,"query":"report","collapse_started":true}"#,
+        )
+        .ok()
+        .unwrap_or_default();
+        assert!(modern.collapse_started);
+        assert_eq!(modern.query.as_deref(), Some("report"));
+
+        let move_action = ActionSpec::Move {
+            destination: "C:\\Out\\a.txt".into(),
+            conflict_policy: ConflictPolicy::RenameNew,
+            on_error: OnError::Stop,
+        };
+        assert_eq!(
+            UndoState::classify(
+                &move_action,
+                RecordPhase::Execution,
+                ActionStatus::Started,
+                false,
+                true,
+                false
+            ),
+            UndoState::RecoveryRequired
+        );
+        assert_eq!(
+            UndoState::classify(
+                &move_action,
+                RecordPhase::Execution,
+                ActionStatus::Started,
+                false,
+                false,
+                false
+            ),
+            UndoState::NotApplied
+        );
+        assert_eq!(
+            UndoState::classify(
+                &move_action,
+                RecordPhase::Undo,
+                ActionStatus::Started,
+                false,
+                true,
+                false
+            ),
+            UndoState::RecoveryRequired
         );
     }
 }

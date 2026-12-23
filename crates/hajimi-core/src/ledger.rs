@@ -195,6 +195,22 @@ impl Default for HistoryQuery {
         }
     }
 }
+// 修改点(历史页移植): 桌面历史页专用查询参数与返回结构，不影响 Ledger::history / history_filtered 原有行为。
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct DisplayHistoryQuery {
+    pub base: HistoryQuery,
+    pub status_group: HistoryStatusGroup,
+    /// 字面量关键字搜索（ASCII 忽略大小写，匹配文件名、规则 ID、源路径、目标路径）。
+    pub text_contains: Option<String>,
+    /// 是否按同 run 的 related_record_id 精确收拢已配对的 Started 意图记录。
+    pub collapse_started: bool,
+}
+#[derive(Debug, Clone, PartialEq)]
+pub struct DisplayHistoryRecord {
+    pub record: ActionRecord,
+    /// 已配对 Started 意图的 recorded_at_ms；未配对或本身为 Started 意图时为 None。
+    pub started_at_ms: Option<i64>,
+}
 /// One synchronous connection per worker. Never share a transaction across filesystem I/O.
 pub struct Ledger {
     connection: Connection,
@@ -492,20 +508,7 @@ impl Ledger {
         if matches!((query.from_ms, query.to_ms), (Some(from), Some(to)) if from > to) {
             return Err(failure(LedgerErrorKind::InvalidInput));
         }
-        let status_clause = match status_group {
-            HistoryStatusGroup::All => "",
-            HistoryStatusGroup::Executed => {
-                " AND json_extract(payload, '$.phase') != 'observation' \
-                  AND json_extract(payload, '$.status') IN ('succeeded', 'started')"
-            }
-            HistoryStatusGroup::UnmatchedIgnored => {
-                " AND (json_extract(payload, '$.phase') = 'observation' \
-                  OR json_extract(payload, '$.status') = 'skipped')"
-            }
-            HistoryStatusGroup::Failed => {
-                " AND json_extract(payload, '$.status') IN ('failed', 'conflict', 'stale', 'cancelled')"
-            }
-        };
+        let status_clause = status_group_sql(status_group, false);
         let sql = format!(
             "SELECT id,payload FROM action_records \
              WHERE (?1 IS NULL OR instr(filename,?1)>0) \
@@ -533,6 +536,96 @@ impl Ledger {
             Ok(ActionRecord {
                 id,
                 data: decode(&payload)?,
+            })
+        })
+        .collect()
+    }
+
+    // 修改点(历史页移植): 历史视图专用查询；仅通过同 run 的外键 related_record_id 与同 phase
+    // 明确配对结果收拢已配对的 Started 执行前意图，未配对意图保留提示核验，绝不按路径或时间猜测。
+    pub fn history_display(
+        &self,
+        query: &DisplayHistoryQuery,
+    ) -> Result<Vec<DisplayHistoryRecord>> {
+        let offset = page(query.base.limit, query.base.offset)?;
+        if matches!((query.base.from_ms, query.base.to_ms), (Some(from), Some(to)) if from > to) {
+            return Err(failure(LedgerErrorKind::InvalidInput));
+        }
+        let status_clause = status_group_sql(query.status_group, true);
+        let collapse_clause = if query.collapse_started {
+            " AND NOT (\
+                json_extract(a.payload, '$.status') = 'started' \
+                AND EXISTS (\
+                    SELECT 1 FROM action_records o \
+                    WHERE o.run_id = a.run_id \
+                      AND o.related_record_id = a.id \
+                      AND json_extract(o.payload, '$.phase') = json_extract(a.payload, '$.phase') \
+                      AND json_extract(o.payload, '$.status') != 'started'\
+                )\
+            )"
+        } else {
+            ""
+        };
+        let text_filter = query
+            .text_contains
+            .as_deref()
+            .filter(|value| !value.is_empty());
+        let sql = format!(
+            "SELECT \
+               a.id, \
+               a.payload, \
+               CASE \
+                 WHEN json_extract(a.payload, '$.status') != 'started' \
+                  AND i.id IS NOT NULL \
+                  AND json_extract(i.payload, '$.status') = 'started' \
+                  AND json_extract(i.payload, '$.phase') = json_extract(a.payload, '$.phase') \
+                 THEN i.recorded_at_ms \
+                 ELSE NULL \
+               END AS started_at_ms \
+             FROM action_records a \
+             LEFT JOIN action_records i \
+               ON i.id = a.related_record_id AND i.run_id = a.run_id \
+             WHERE (?1 IS NULL OR instr(a.filename,?1)>0) \
+               AND (?2 IS NULL OR a.rule_id=?2) \
+               AND (?3 IS NULL OR a.recorded_at_ms>=?3) \
+               AND (?4 IS NULL OR a.recorded_at_ms<?4) \
+               AND (?5 IS NULL OR a.run_id=?5) \
+               AND (?8 IS NULL \
+                 OR instr(lower(a.filename), lower(?8)) > 0 \
+                 OR instr(lower(a.rule_id), lower(?8)) > 0 \
+                 OR instr(lower(COALESCE(json_extract(a.payload, '$.source.path'), '')), lower(?8)) > 0 \
+                 OR instr(lower(COALESCE(json_extract(a.payload, '$.target'), '')), lower(?8)) > 0)\
+               {status_clause}{collapse_clause} \
+             ORDER BY a.recorded_at_ms DESC, a.id DESC LIMIT ?6 OFFSET ?7"
+        );
+        let mut statement = self.connection.prepare(&sql)?;
+        let rows = statement.query_map(
+            params![
+                query.base.filename_contains,
+                query.base.rule_id,
+                query.base.from_ms,
+                query.base.to_ms,
+                query.base.run_id,
+                query.base.limit,
+                offset,
+                text_filter
+            ],
+            |r| {
+                Ok((
+                    r.get::<_, i64>(0)?,
+                    r.get::<_, String>(1)?,
+                    r.get::<_, Option<i64>>(2)?,
+                ))
+            },
+        )?;
+        rows.map(|row| {
+            let (id, payload, started_at_ms) = row?;
+            Ok(DisplayHistoryRecord {
+                record: ActionRecord {
+                    id,
+                    data: decode(&payload)?,
+                },
+                started_at_ms,
             })
         })
         .collect()
@@ -843,6 +936,34 @@ fn system_time_to_nanos(time: std::time::SystemTime) -> i128 {
     match time.duration_since(std::time::UNIX_EPOCH) {
         Ok(duration) => duration.as_nanos() as i128,
         Err(err) => -(err.duration().as_nanos() as i128),
+    }
+}
+// 修改点(历史页移植): 统一状态分组 SQL 片段，供原始历史与折叠视图查询共享。
+fn status_group_sql(status_group: HistoryStatusGroup, aliased: bool) -> &'static str {
+    match (status_group, aliased) {
+        (HistoryStatusGroup::All, _) => "",
+        (HistoryStatusGroup::Executed, false) => {
+            " AND json_extract(payload, '$.phase') != 'observation' \
+              AND json_extract(payload, '$.status') IN ('succeeded', 'started')"
+        }
+        (HistoryStatusGroup::Executed, true) => {
+            " AND json_extract(a.payload, '$.phase') != 'observation' \
+              AND json_extract(a.payload, '$.status') IN ('succeeded', 'started')"
+        }
+        (HistoryStatusGroup::UnmatchedIgnored, false) => {
+            " AND (json_extract(payload, '$.phase') = 'observation' \
+              OR json_extract(payload, '$.status') = 'skipped')"
+        }
+        (HistoryStatusGroup::UnmatchedIgnored, true) => {
+            " AND (json_extract(a.payload, '$.phase') = 'observation' \
+              OR json_extract(a.payload, '$.status') = 'skipped')"
+        }
+        (HistoryStatusGroup::Failed, false) => {
+            " AND json_extract(payload, '$.status') IN ('failed', 'conflict', 'stale', 'cancelled')"
+        }
+        (HistoryStatusGroup::Failed, true) => {
+            " AND json_extract(a.payload, '$.status') IN ('failed', 'conflict', 'stale', 'cancelled')"
+        }
     }
 }
 fn page(limit: u32, offset: u64) -> Result<i64> {

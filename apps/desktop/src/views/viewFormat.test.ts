@@ -12,8 +12,10 @@ import {
   createIgnoreDrawerState,
   extractUnmatchedPattern,
   formatByteSize,
+  formatHistoryTimestamp,
   formatLocalTimestamp,
   formatLocalizedMessage,
+  historyDisplayStatus,
   pruneIgnoreDrawers,
   splitPath,
   statusTone,
@@ -339,6 +341,77 @@ test("undoStatusCapsule classifies all history row states authoritatively from b
     canUndo: false,
     needsRecovery: false,
   });
+});
+
+// 修改点(历史页移植): 验证未配对 Started 严格归类为待核验且保留后端 recovery_required 权威，以及当天/跨日紧凑时间格式。
+test("historyDisplayStatus classifies unconfirmed started intents without claiming running and keeps recovery authority", () => {
+  assert.deepEqual(
+    historyDisplayStatus({ phase: "execution", status: "started", rule: "r1", undo_state: "recovery_required" }),
+    {
+      labelKey: "journal.status_unconfirmed",
+      fallbackKey: "status.uncertain",
+      tone: "caution",
+      unconfirmedIntent: "execution",
+      recoveryWarning: true,
+    },
+  );
+  assert.deepEqual(
+    historyDisplayStatus({ phase: "undo", status: "started", rule: "r1", undo_state: "recovery_required" }),
+    {
+      labelKey: "journal.status_undo_unconfirmed",
+      fallbackKey: "status.uncertain",
+      tone: "caution",
+      unconfirmedIntent: "undo",
+      recoveryWarning: true,
+    },
+  );
+  assert.deepEqual(
+    historyDisplayStatus({ phase: "execution", status: "succeeded", rule: "r1", undo_state: "recovery_required" }),
+    {
+      labelKey: "journal.undo_capsule_recovery",
+      fallbackKey: "status.uncertain",
+      tone: "caution",
+      unconfirmedIntent: null,
+      recoveryWarning: true,
+    },
+  );
+  assert.deepEqual(
+    historyDisplayStatus({ phase: "execution", status: "succeeded", rule: "r1", undo_state: "already_undone" }),
+    {
+      labelKey: "journal.undo_capsule_undone",
+      fallbackKey: "status.succeeded",
+      tone: "neutral",
+      unconfirmedIntent: null,
+      recoveryWarning: false,
+    },
+  );
+  assert.deepEqual(
+    historyDisplayStatus({ phase: "observation", status: "skipped", rule: "_ignored", undo_state: "not_applied" }),
+    {
+      labelKey: "journal.rule_ignored",
+      fallbackKey: "journal.observation",
+      tone: "neutral",
+      unconfirmedIntent: null,
+      recoveryWarning: false,
+    },
+  );
+  assert.deepEqual(
+    historyDisplayStatus({ phase: "execution", status: "failed", rule: "r1", undo_state: "not_applied" }),
+    {
+      labelKey: "status.failed",
+      fallbackKey: "status.failed",
+      tone: "error",
+      unconfirmedIntent: null,
+      recoveryWarning: false,
+    },
+  );
+
+  const now = new Date(2026, 11, 23, 15, 0, 0).getTime();
+  const sameDay = new Date(2026, 11, 23, 9, 5, 0).getTime();
+  const prevDay = new Date(2026, 11, 22, 18, 41, 0).getTime();
+  assert.equal(formatHistoryTimestamp(sameDay, "今天", now), "今天 09:05");
+  assert.equal(formatHistoryTimestamp(prevDay, "今天", now), "2026-12-22 18:41");
+  assert.equal(formatHistoryTimestamp(Number.NaN, "今天", now), "");
 });
 
 test("formatLocalizedMessage translates reason keys, booleans, archive errors, and 1-based indices in zh-CN and en-US", () => {

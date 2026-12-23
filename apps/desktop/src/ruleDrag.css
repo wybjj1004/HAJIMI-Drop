@@ -1,0 +1,42 @@
+/* 修改点：新增规则列表双向半高换位拖动样式表，严格遵守 style-src 'self' CSP（无内联样式），
+ * 仅依赖静态类名与 Web Animations API，并复用 style.css 的亮/暗双主题语义变量。 */
+
+body.rule-dragging {
+  cursor: grabbing;
+  user-select: none;
+}
+
+/* 拖动移动占位符期间禁用滚动锚定，防止 .content / .rule-list 自动跳动 */
+body.rule-dragging .content,
+body.rule-dragging .rule-list {
+  overflow-anchor: none;
+}
+
+/* 视觉占位槽位，与 .rule-card 保持相同的 6px 顶部间距与圆角 */
+.rule-list > .rule-drag-placeholder {
+  margin-top: 6px;
+  border-radius: 6px;
+  background: color-mix(in srgb, var(--accent) 14%, var(--card));
+  outline: 1.5px dashed var(--accent);
+  outline-offset: -3px;
+}
+
+/* 浮起跟手的规则整行卡片：特异性高于 style.css 旧 .rule-card.dragging，确保从 style.css 顶部 @import 也能稳定生效 */
+.rule-list > .rule-card.dragging {
+  position: fixed;
+  margin: 0;
+  z-index: 25;
+  opacity: 1;
+  border-style: solid;
+  border-color: var(--accent);
+  background: var(--card);
+  border-radius: var(--radius-md, 8px);
+  box-shadow: var(--dialog-shadow), 0 0 0 1px var(--accent);
+  pointer-events: none;
+  will-change: transform;
+  transition: none;
+}
+
+.rule-list > .rule-card.dragging .drag-handle {
+  cursor: grabbing;
+}

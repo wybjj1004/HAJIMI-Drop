@@ -464,6 +464,29 @@ export class ProfileEditor {
     if (!this.state.json) throw "drop.profile_unavailable";
     return invoke<string>("export_profile", { expected: this.state.json });
   }
+  // 修改点(安全删除配置): 删除当前已保存配置，调用 IPC delete_profile 并同步自身 state/draft；
+  // 拦截冲突/脏草稿/空配置，过期返回 rules.changed 时捕获冲突并刷新基准快照。
+  async remove(): Promise<void> {
+    if (this.conflict) throw "rules.conflict";
+    this.clean();
+    if (!this.state.json || !this.draft) throw "drop.profile_unavailable";
+    const expected = this.state.json;
+    const id = this.draft.id;
+    let state: State;
+    try {
+      state = await invoke<State>("delete_profile", { id, expected });
+    } catch (error) {
+      await this.captureConflict(error);
+      throw error;
+    }
+    if (this.dirty) {
+      // 后端删除已提交，但请求期间草稿被并发修改：同步最新后端基准并转入冲突态保护本地草稿。
+      this.state = state;
+      this.conflict = true;
+      throw "rules.dirty";
+    }
+    this.accept(state);
+  }
 
   private async captureConflict(error: unknown) {
     if ((error as { key?: string } | null)?.key !== "rules.changed") return;

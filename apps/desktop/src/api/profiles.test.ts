@@ -572,3 +572,142 @@ test("create supports pre-populated built-in preset rules without aliasing input
   assert.equal(editor.draft, undefined);
   assert.equal(editor.creating, false);
 });
+
+// 修改点(安全删除配置): 测试先行覆盖 ProfileEditor.remove() 的切换、空集、脏草稿拦截、过期冲突、引用冲突与并发编辑保护
+test("remove deletes active profile, switches to next or empty state, and blocks when unavailable", async (t) => {
+  Object.defineProperty(globalThis, "window", { configurable: true, value: {} });
+  t.after(() => {
+    clearMocks();
+    Reflect.deleteProperty(globalThis, "window");
+  });
+  const remaining = {
+    profiles: [["a", "Other"]] as [string, string][],
+    path: "profile-1.json",
+    json: '{"schema_version":1,"id":"a","name":"Other","rules":[]}',
+  };
+  const empty = { profiles: [] as [string, string][], path: null, json: null };
+  const payloads: Array<{ id: string; expected: string | null }> = [];
+  mockIPC((cmd, args) => {
+    assert.equal(cmd, "delete_profile");
+    const body = args as { id: string; expected: string | null };
+    payloads.push(body);
+    return payloads.length === 1 ? remaining : empty;
+  });
+
+  const editor = new ProfileEditor(saved);
+  await editor.remove();
+  assert.deepEqual(payloads[0], { id: "z", expected: saved.json });
+  assert.deepEqual(editor.state, remaining);
+  assert.equal(editor.draft?.id, "a");
+  assert.equal(editor.draft?.name, "Other");
+  assert.equal(editor.dirty, false);
+  assert.equal(editor.conflict, false);
+
+  await editor.remove();
+  assert.deepEqual(payloads[1], { id: "a", expected: remaining.json });
+  assert.deepEqual(editor.state, empty);
+  assert.equal(editor.draft, undefined);
+  assert.equal(editor.dirty, false);
+  assert.equal(editor.backup(), null);
+
+  await assert.rejects(editor.remove(), /drop\.profile_unavailable/);
+  assert.equal(payloads.length, 2);
+
+  // 删除成空集后仍可正常新建配置
+  editor.create("Fresh");
+  assert.equal(editor.creating, true);
+  assert.equal(parse(JSON.parse(editor.backup()!).draft).name, "Fresh");
+});
+
+test("remove refuses dirty draft, creating draft, import preview, and conflict without IPC", async (t) => {
+  Object.defineProperty(globalThis, "window", { configurable: true, value: {} });
+  t.after(() => {
+    clearMocks();
+    Reflect.deleteProperty(globalThis, "window");
+  });
+  const calls: string[] = [];
+  mockIPC((cmd) => {
+    calls.push(cmd);
+    if (cmd === "preview_profile_import") return { json: saved.json, warnings: [] };
+    throw new Error(`unexpected ipc: ${cmd}`);
+  });
+
+  const dirty = new ProfileEditor(saved);
+  dirty.draft!.name = "Unsaved";
+  await assert.rejects(dirty.remove(), /rules\.dirty/);
+
+  const creating = new ProfileEditor(saved);
+  creating.create("New");
+  await assert.rejects(creating.remove(), /rules\.dirty/);
+
+  const importing = new ProfileEditor(saved);
+  await importing.preview("[A]", true);
+  await assert.rejects(importing.remove(), /rules\.dirty/);
+
+  assert.deepEqual(calls, ["preview_profile_import"]);
+});
+
+test("remove captures stale rules.changed conflicts and keeps state clean on reference rejections", async (t) => {
+  Object.defineProperty(globalThis, "window", { configurable: true, value: {} });
+  t.after(() => {
+    clearMocks();
+    Reflect.deleteProperty(globalThis, "window");
+  });
+  const newer = { ...saved, json: saved.json.replace("Docs", "Remote") };
+  const calls: string[] = [];
+  let mode: "watches" | "reviews" | "changed" = "watches";
+  mockIPC((cmd) => {
+    calls.push(cmd);
+    if (cmd === "get_profiles") return newer;
+    if (cmd === "delete_profile") {
+      if (mode === "watches") throw { key: "rules.delete_in_use_watches", params: { count: 2 } };
+      if (mode === "reviews") throw { key: "rules.delete_in_use_reviews", params: { count: 1 } };
+      throw { key: "rules.changed", params: {} };
+    }
+    throw new Error(`unexpected ipc: ${cmd}`);
+  });
+
+  const editor = new ProfileEditor(saved);
+  await assert.rejects(editor.remove(), (err: unknown) => (err as { key?: string })?.key === "rules.delete_in_use_watches");
+  assert.equal(editor.conflict, false);
+  assert.equal(editor.dirty, false);
+  assert.equal(editor.state.json, saved.json);
+
+  mode = "reviews";
+  await assert.rejects(editor.remove(), (err: unknown) => (err as { key?: string })?.key === "rules.delete_in_use_reviews");
+  assert.equal(editor.conflict, false);
+  assert.equal(editor.dirty, false);
+
+  mode = "changed";
+  await assert.rejects(editor.remove(), (err: unknown) => (err as { key?: string })?.key === "rules.changed");
+  assert.equal(editor.conflict, true);
+  assert.equal(editor.state.json, newer.json);
+  assert.equal(editor.draft?.name, "Docs");
+  await assert.rejects(editor.remove(), /rules\.conflict/);
+  assert.deepEqual(calls, ["delete_profile", "delete_profile", "delete_profile", "get_profiles"]);
+});
+
+test("remove preserves mid-flight local edits as conflict while syncing committed backend state", async (t) => {
+  Object.defineProperty(globalThis, "window", { configurable: true, value: {} });
+  t.after(() => {
+    clearMocks();
+    Reflect.deleteProperty(globalThis, "window");
+  });
+  const remaining = {
+    profiles: [["a", "Other"]] as [string, string][],
+    path: "profile-1.json",
+    json: '{"schema_version":1,"id":"a","name":"Other","rules":[]}',
+  };
+  let editor!: ProfileEditor;
+  mockIPC((cmd) => {
+    assert.equal(cmd, "delete_profile");
+    editor.draft!.name = "Edited During IPC";
+    return remaining;
+  });
+
+  editor = new ProfileEditor(saved);
+  await assert.rejects(editor.remove(), /rules\.dirty/);
+  assert.deepEqual(editor.state, remaining);
+  assert.equal(editor.conflict, true);
+  assert.equal(editor.draft?.name, "Edited During IPC");
+});

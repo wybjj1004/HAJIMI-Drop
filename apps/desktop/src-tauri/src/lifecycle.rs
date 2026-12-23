@@ -570,6 +570,22 @@ pub async fn select_profile<R: tauri::Runtime>(
     Ok(state)
 }
 
+// 修改点(安全删除配置): 暴露 delete_profile IPC 命令，删除成功后同步悬浮窗活动配置并广播 profiles 状态变更。
+#[tauri::command]
+pub async fn delete_profile<R: tauri::Runtime>(
+    app: tauri::AppHandle<R>,
+    host: tauri::State<'_, DesktopHost>,
+    id: String,
+    expected: Option<String>,
+) -> Result<ProfileState, LocalizedMessage> {
+    let state = host
+        .with_host_async(move |h| h.delete_profile(&id, expected.as_deref()))
+        .await?;
+    crate::drop_window::sync_active_profile(&app);
+    emit_host_state_changed(&app, "profiles");
+    Ok(state)
+}
+
 #[tauri::command]
 pub async fn export_profile(
     host: tauri::State<'_, DesktopHost>,
@@ -968,6 +984,102 @@ mod tests {
                 assert_eq!(folder["mode"], "review");
                 assert_eq!(folder["recursive"], false);
             }
+            Ok(())
+        })();
+        let _ = fs::remove_dir_all(&root);
+        result
+    }
+
+    // 修改点(安全删除配置): 验证 Tauri IPC 命令 delete_profile 端到端删除、切换、冲突错误码与重开持久化。
+    #[test]
+    fn delete_profile_ipc_command_deletes_switches_and_rejects_stale_expected(
+    ) -> Result<(), Box<dyn std::error::Error>> {
+        use crate::paths::Mode;
+        use serde_json::json;
+        use std::fs;
+        use tauri::{ipc::CallbackFn, test, webview::InvokeRequest};
+
+        let root = std::env::current_exe()?.with_file_name(format!(
+            "s5-delete-ipc-{}-{:?}",
+            std::process::id(),
+            std::thread::current().id()
+        ));
+        fs::create_dir(&root)?;
+        let result = (|| -> Result<(), Box<dyn std::error::Error>> {
+            let paths = DataPaths {
+                mode: Mode::Portable,
+                locales: root.join("locales"),
+                history: root.join("history.sqlite"),
+                profile: root.join("profile.json"),
+                webview: root.join("webview"),
+                root: root.clone(),
+            };
+            let shared = Arc::new(Mutex::new(Host::open(paths.clone())?));
+            let app = crate::register(test::mock_builder(), paths.clone())
+                .build(test::mock_context(test::noop_assets()))?;
+            let window = WebviewWindowBuilder::new(&app, "settings", Default::default()).build()?;
+            window.manage(DesktopHost::from_shared(&shared));
+
+            let invoke =
+                |cmd: &str, args: serde_json::Value| -> Result<serde_json::Value, String> {
+                    let reply = test::get_ipc_response(
+                        &window,
+                        InvokeRequest {
+                            cmd: cmd.into(),
+                            callback: CallbackFn(0),
+                            error: CallbackFn(1),
+                            url: "http://tauri.localhost"
+                                .parse()
+                                .map_err(|e| format!("{e}"))?,
+                            body: args.into(),
+                            headers: Default::default(),
+                            invoke_key: test::INVOKE_KEY.into(),
+                        },
+                    )
+                    .map_err(|v| v.to_string())?;
+                    reply.deserialize().map_err(|e| format!("{e}"))
+                };
+
+            let first = invoke(
+                "save_profile",
+                json!({"expected": null, "create": true, "json": r#"{"schema_version":1,"id":"alpha","name":"Alpha"}"#}),
+            )?;
+            let second = invoke(
+                "save_profile",
+                json!({"expected": first["json"], "create": true, "json": r#"{"schema_version":1,"id":"beta","name":"Beta"}"#}),
+            )?;
+
+            // 过期 expected 必须返回 rules.changed
+            let stale_err = invoke(
+                "delete_profile",
+                json!({"id": "beta", "expected": first["json"]}),
+            )
+            .err()
+            .ok_or("expected stale error")?;
+            assert!(stale_err.contains("rules.changed"));
+
+            // 删除当前选中的 beta，自动切回 alpha
+            let after_beta = invoke(
+                "delete_profile",
+                json!({"id": "beta", "expected": second["json"]}),
+            )?;
+            assert_eq!(after_beta["profiles"], json!([["alpha", "Alpha"]]));
+            assert_eq!(after_beta["json"], first["json"]);
+
+            // 再删除最后一份 alpha，安全进入空集
+            let after_alpha = invoke(
+                "delete_profile",
+                json!({"id": "alpha", "expected": after_beta["json"]}),
+            )?;
+            assert_eq!(after_alpha["profiles"], json!([]));
+            assert!(after_alpha["json"].is_null());
+            assert!(after_alpha["path"].is_null());
+
+            drop(window);
+            drop(app);
+            drop(shared);
+            let reopened = Host::open(paths)?;
+            assert_eq!(reopened.profile_menu_snapshot(), (vec![], None));
             Ok(())
         })();
         let _ = fs::remove_dir_all(&root);

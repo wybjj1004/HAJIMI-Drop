@@ -36,11 +36,20 @@ FIXTURE = """async ({messages, theme}) => {
     undo_state: 'available'};
   window.filters = [];
   window.undos = [];
+  window.removed = [];
+  window.saved = [];
+  window.original = json;
   window.__TAURI_INTERNALS__ = {invoke: async (command, args) => {
     switch (command) {
       case 'get_profiles':
         return window.blank ? {profiles: [], json: null, path: null}
           : {profiles: [['main', path], ['other', 'Test']], path, json};
+      case 'save_profile':
+        saved.push(JSON.parse(args.json));
+        return {profiles: [['main', path], ['other', 'Test']], path, json: args.json};
+      case 'delete_profile':
+        removed.push(args);
+        return {profiles: [['other', 'Test']], path, json: JSON.stringify({...JSON.parse(json), id:'other', name:'Test'})};
       case 'get_history':
         filters.push(args.filter);
         return [row, {...row, id: 101, rule: '_ignored', phase: 'observation',
@@ -70,8 +79,9 @@ def check_widths(page, selector):
     for width in WIDTHS:
         page.set_viewport_size({'width': width, 'height': 850})
         overflow = page.evaluate('''() => [...document.querySelectorAll(`.content, .editor-dialog-body,
-          .editor-dialog-head, .editor-dialog-tabs-slot, .rule-card, .history-card, .preset-library-card,
-          .filter-card, .profile-bar, .preset-preview-card, .undo-report, .editor-dialog-foot`)]
+          .editor-dialog-head, .editor-dialog-tabs-slot, .rule-card, .history-panel, .history-entry,
+          .history-toolbar, dialog.history-confirm-dialog, .preset-library-card,
+          .profile-bar, .preset-preview-card, .undo-report, .editor-dialog-foot`)]
           .filter(e => e.clientWidth && e.scrollWidth > e.clientWidth + 1).map(e => e.className)''')
         assert not overflow, (selector, width, overflow)
         heights = page.locator(selector).evaluate_all('els => els.map(el => el.offsetHeight)')
@@ -99,6 +109,45 @@ def check_views(page, messages):
     page.locator('.preset-library-dialog input').first.fill('D:/' + 'longfolder' * 25)
     check_widths(page, '.preset-library-card')
     page.keyboard.press('Escape')
+    # 修改点：用生产表单验证预设、适用对象和多步动作保存后没有被紧凑界面裁掉。
+    def control(key):
+        return page.get_by_role('button', name=messages['rules.' + key], exact=True)
+
+    assert page.locator('.profile-manager').count() == 1
+    assert page.locator('.rule-card').first.bounding_box()['height'] < 90
+    control('rule_add').click()
+    chips = page.locator('dialog .preset-chip-fill')
+    assert chips.count() == 8
+    chips.first.click()
+    page.locator('dialog .preset-chip-add').nth(1).click()
+    pattern = page.locator('.quick-match-input').input_value()
+    assert pattern
+    page.locator('dialog .editor-tab').last.click()
+    targets = page.get_by_role('radiogroup', name=messages['rules.target_kind']).get_by_role('radio')
+    assert targets.count() == 3
+    for i in [1, 0, 2, 1]:
+        targets.nth(i).click()
+        assert targets.nth(i).get_attribute('aria-checked') == 'true'
+    control('condition_add').click()
+    control('action_add').click()
+    page.locator('dialog .editor-tab').first.click()
+    assert page.locator('.quick-match-input').input_value() == pattern
+    page.locator('dialog .editor-dialog-foot .primary').click()
+    assert page.locator('.profile-delete').is_disabled()
+    page.locator('.rule-footer .primary').click()
+    page.wait_for_function('saved.length === 1')
+    saved = page.evaluate('saved[0].rules')
+    assert saved[:-1] == page.evaluate('JSON.parse(original).rules')
+    assert saved[-1]['target_kind'] == 'directory' and len(saved[-1]['actions']) == 2
+    assert len(saved[-1]['conditions']) >= 2
+    page.locator('.profile-manager').click()
+    page.locator('.profile-delete').click()
+    page.keyboard.press('Escape')
+    assert page.evaluate('removed.length') == 0
+    page.locator('.profile-delete').click()
+    page.locator('dialog.rule-actions-dialog .danger-primary').click()
+    page.wait_for_function('removed.length === 1')
+    assert page.locator('.profile-bar select').input_value() == 'other'
     page.evaluate('showEmpty()')
     check_widths(page, '.preset-preview-card')
     page.evaluate("document.querySelector('#rules').hidden = true; document.querySelector('#history').hidden = false")
@@ -110,12 +159,14 @@ def check_views(page, messages):
         assert page.evaluate('''() => document.activeElement.matches('[role=radio][aria-checked=true]')
           && document.querySelectorAll('#history [role=radio][tabindex="0"]').length === 1'''), key
         assert page.evaluate('filters.at(-1).status_group ?? null') == group, key
-    page.locator('.history-card-foot button').last.click()
-    check_widths(page, '#history .confirm-box')
-    page.locator('#history .confirm-box button').last.click()
+    # 修改点：适配新版历史页紧凑行、详情展开整批撤销、原生确认弹窗和结果保留。
+    page.locator('.history-details-toggle').first.click()
+    page.locator('#history button[data-batch]').first.click()
+    check_widths(page, 'dialog.history-confirm-dialog')
+    page.locator('dialog.history-confirm-dialog [data-cancel-undo]').click()
     assert page.evaluate('undos') == []
-    page.locator('.history-card-foot button').first.click()
-    page.locator('#history .confirm-box button').first.click()
+    page.locator('#history button[data-undo]').first.click()
+    page.locator('dialog.history-confirm-dialog [data-confirm-undo]').click()
     assert page.evaluate('undos') == [{'run': 99, 'id': 100}]
     check_widths(page, '.undo-report')
 

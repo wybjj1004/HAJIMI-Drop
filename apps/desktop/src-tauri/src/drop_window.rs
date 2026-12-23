@@ -1725,20 +1725,6 @@ fn sd_round_box(px: f32, py: f32, bx: f32, by: f32, r: f32) -> f32 {
     outside + inside
 }
 
-fn sd_segment(px: f32, py: f32, ax: f32, ay: f32, bx: f32, by: f32) -> f32 {
-    let pax = px - ax;
-    let pay = py - ay;
-    let bax = bx - ax;
-    let bay = by - ay;
-    let denom = bax * bax + bay * bay;
-    let h = if denom > 0.0 {
-        ((pax * bax + pay * bay) / denom).clamp(0.0, 1.0)
-    } else {
-        0.0
-    };
-    (pax - bax * h).hypot(pay - bay * h)
-}
-
 fn sample_backdrop_pixel(
     style: FloatingStyle,
     hovered: bool,
@@ -1826,68 +1812,61 @@ fn sample_pixel(
 
     let mut color = sample_backdrop_pixel(style, hovered, width, height, radius, x, y);
 
-    let y_shift = if center_glyph { h * 0.08 } else { 0.0 };
-    let gy = py - y_shift;
+    // 修改点：与新版 icon.svg 同源的「折页文档 + V 形收纳托槽」SDF 图形，兼容无标题小尺寸居中与 4 种内置样式。
+    let scale = w.min(h) * 0.62;
+    let px_per_unit = scale / 24.0;
+    let cy = if center_glyph { h * 0.50 } else { h * 0.38 };
+    let sx = (px - w * 0.50) / px_per_unit + 12.0;
+    let sy = (py - cy) / px_per_unit + 12.0;
 
-    // 后层轻磨砂收纳夹层背板（营造分层立体感）
-    let back_d = sd_round_box(
-        px - w * 0.50,
-        gy - h * 0.50,
-        w * 0.22,
-        h * 0.085,
-        (w * 0.05).max(1.5),
-    );
-    let back_cov = (0.5 - back_d).clamp(0.0, 1.0);
-    if back_cov > 0.0 {
-        color = color.blend(palette.glow, back_cov * 0.22);
+    // 1. 折页文档主体（右上切角 sx - sy <= 9.5，底部收进 V 形托槽上沿）
+    let page_d = (7.5 - sx)
+        .max(sx - 17.0)
+        .max(4.5 - sy)
+        .max(sy - 16.0)
+        .max((sx - sy - 9.5) * std::f32::consts::FRAC_1_SQRT_2)
+        * px_per_unit;
+    let page_cov = (0.5 - page_d).clamp(0.0, 1.0);
+    if page_cov > 0.0 {
+        let page_base = if hovered {
+            palette.tray_base.blend(palette.sheen, 0.25)
+        } else {
+            palette.tray_base
+        };
+        let page_v = ((sy - 4.5) / 11.5).clamp(0.0, 1.0);
+        let page_col = page_base.blend(palette.bottom, page_v * 0.08);
+        color = color.blend(page_col, page_cov * 0.94);
+
+        // 右上折角三角形（sx >= 14.0 && sy <= 7.5）
+        let fold_d = (14.0 - sx)
+            .max(sy - 7.5)
+            .max((sx - sy - 9.5) * std::f32::consts::FRAC_1_SQRT_2)
+            * px_per_unit;
+        let fold_cov = (0.5 - fold_d).clamp(0.0, 1.0);
+        if fold_cov > 0.0 {
+            let fold_col = palette.icon.blend(palette.tray_base, 0.35);
+            color = color.blend(fold_col, fold_cov * 0.88);
+        }
     }
 
-    // 前景圆角实心晶体收纳托槽（带中央弧形投递凹口）
-    let tray_box_d = sd_round_box(
-        px - w * 0.50,
-        gy - h * 0.535,
-        w * 0.255,
-        h * 0.085,
-        (w * 0.055).max(1.8),
-    );
-    let notch_d = (px - w * 0.50).hypot((gy - h * 0.445) * 1.15) - w * 0.105;
-    let tray_d = tray_box_d.max(-notch_d);
+    // 2. 前景 V 形薄荷/主题色收纳托槽（M5 12 l7 4 7-4 v5 l-7 3 -7-3 Z）
+    let ax = (sx - 12.0).abs();
+    let top_y = 16.0 - ax * (4.0 / 7.0);
+    let bot_y = 20.0 - ax * (3.0 / 7.0);
+    let tray_d = (ax - 7.0)
+        .max((top_y - sy) * 0.868)
+        .max((sy - bot_y) * 0.919)
+        * px_per_unit;
     let tray_cov = (0.5 - tray_d).clamp(0.0, 1.0);
     if tray_cov > 0.0 {
-        let tray_v = ((gy - h * 0.45) / (h * 0.17)).clamp(0.0, 1.0);
-        let tray_col = palette.tray_base.blend(palette.bottom, tray_v * 0.12);
-        color = color.blend(tray_col, tray_cov * 0.95);
-    }
-
-    // 居中圆润饱满的投递箭头（带纵向微渐变提亮）
-    let half_stroke = (w * 0.036).max(1.45);
-    let arrow_d = sd_segment(px, gy, w * 0.50, h * 0.23, w * 0.50, h * 0.44)
-        .min(sd_segment(
-            px,
-            gy,
-            w * 0.365,
-            h * 0.355,
-            w * 0.50,
-            h * 0.465,
-        ))
-        .min(sd_segment(
-            px,
-            gy,
-            w * 0.635,
-            h * 0.355,
-            w * 0.50,
-            h * 0.465,
-        ));
-    let arrow_cov = (half_stroke - arrow_d + 0.5).clamp(0.0, 1.0);
-    if arrow_cov > 0.0 {
-        let base_icon = if hovered {
+        let accent = if hovered {
             palette.icon_hover
         } else {
             palette.icon
         };
-        let arrow_t = (1.0 - ((gy - h * 0.20) / (h * 0.28)).clamp(0.0, 1.0)) * 0.26;
-        let icon_color = base_icon.blend(palette.sheen, arrow_t);
-        color = color.blend(icon_color, arrow_cov);
+        let tray_v = ((sy - 12.0) / 8.0).clamp(0.0, 1.0);
+        let tray_col = accent.blend(palette.sheen, (1.0 - tray_v) * 0.22);
+        color = color.blend(tray_col, tray_cov * 0.96);
     }
 
     color
@@ -2856,6 +2835,22 @@ mod tests {
             assert_eq!(custom, [0xff00ff, 0xff00ff, 0, 0]);
         }
         Ok(())
+    }
+
+    // 修改点：有无标题两种布局都必须保留折页和托槽，不能只绘制背景。
+    #[test]
+    fn folded_page_and_tray_remain_visible() {
+        for (size, centered) in [(36, true), (104, false), (160, false)] {
+            let style = FloatingStyle::Glass;
+            for (x, y) in [(0.40, 0.24), (0.50, 0.57)] {
+                let x = (x * size as f32) as i32;
+                let y = ((y + if centered { 0.12 } else { 0.0 }) * size as f32) as i32;
+                assert_ne!(
+                    sample_pixel(style, false, size, size, 6.0, centered, x, y),
+                    sample_backdrop_pixel(style, false, size, size, 6.0, x, y)
+                );
+            }
+        }
     }
 
     #[test]

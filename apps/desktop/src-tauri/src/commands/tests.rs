@@ -2186,3 +2186,177 @@ fn set_paused_preserves_notices_and_restore_does_not_trigger_rescan() -> Result 
     assert_eq!(host.ledger.pending_review_count()?, 0);
     Ok(())
 }
+
+// 修改点(安全删除配置): 验证监控引用与未决待审引用阻断删除、已决待审不阻断、删除后 CLI 不误认原路径、
+// 旧预览失效、历史/撤销/其他配置与用户文件完好保留。
+#[test]
+fn delete_profile_blocks_watch_and_pending_review_refs_and_preserves_history_and_cli_safety(
+) -> Result {
+    use hajimi_core::MonitorMode::Paused;
+
+    let f = Fixture::new()?;
+    let inbox = f.0.join("inbox");
+    let mut host = Host::open(f.1.clone())?;
+    let mut notes = Notices::default();
+
+    // 1. 新增第二份配置 photos（落盘至 profile-1.json），再切回 docs（profile.json）。
+    let base_state = host.profile_state()?;
+    let photos_json = json!({
+        "schema_version": 1,
+        "id": "photos",
+        "name": "Photos",
+        "rules": [{
+            "id": "r-photo",
+            "name": "Rename Photo",
+            "actions": [{"type": "rename", "template": "photo-{filename}"}]
+        }]
+    })
+    .to_string();
+    let after_create = host.save_profile(&photos_json, true, base_state.json.as_deref())?;
+    let docs_state = host.select_profile("docs", after_create.json.as_deref())?;
+
+    // 2. 使用 docs 执行一条真实整理动作（用于验证删除后历史查询与撤销不受影响），并生成一条未决待审项。
+    let normal_file = f.0.join("keep_me.txt");
+    let risky_file = f.0.join("alert.pdf.exe");
+    fs::write(&normal_file, b"original-data")?;
+    fs::write(&risky_file, b"risky-data")?;
+    let run_resp = host.request(f.request(&[&normal_file, &risky_file]), &mut notes);
+    let run_id = match run_resp {
+        Response::RunPaths { outcomes } => match &outcomes[0] {
+            Outcome::Applied { run_id } => *run_id,
+            other => return Err(format!("unexpected outcome: {other:?}").into()),
+        },
+        other => return Err(format!("unexpected response: {other:?}").into()),
+    };
+    let renamed_file = f.0.join("sorted.txt");
+    assert_eq!(fs::read(&renamed_file)?, b"original-data");
+    assert_eq!(host.ledger.pending_review_count()?, 1);
+    let review_id = host.ledger.pending_reviews(10, 0)?[0].id;
+
+    // 3. 绑定即使处于 Paused 的监控目录到 docs -> 必须拒绝删除并回报 rules.delete_in_use_watches。
+    let watch_docs = WatchFolder {
+        id: "w-docs".into(),
+        path: inbox.clone(),
+        profile_id: "docs".into(),
+        mode: Paused,
+        recursive: false,
+    };
+    host.save_watches(vec![], vec![watch_docs.clone()])?;
+    let err_watch = host
+        .delete_profile("docs", docs_state.json.as_deref())
+        .err()
+        .ok_or("expected watch ref rejection")?;
+    assert_eq!(err_watch.message.key, "rules.delete_in_use_watches");
+    assert_eq!(err_watch.message.params.get("count"), Some(&json!(1)));
+    assert!(f.1.profile.is_file());
+
+    // 4. 改绑监控到 photos 后，仍存在 docs 的未决待审项 -> 必须拒绝删除并回报 rules.delete_in_use_reviews。
+    let watch_photos = WatchFolder {
+        id: "w-docs".into(),
+        path: inbox.clone(),
+        profile_id: "photos".into(),
+        mode: Paused,
+        recursive: false,
+    };
+    host.save_watches(vec![watch_docs], vec![watch_photos])?;
+    let err_review = host
+        .delete_profile("docs", docs_state.json.as_deref())
+        .err()
+        .ok_or("expected pending review ref rejection")?;
+    assert_eq!(err_review.message.key, "rules.delete_in_use_reviews");
+    assert_eq!(err_review.message.params.get("count"), Some(&json!(1)));
+    assert!(f.1.profile.is_file());
+
+    // 5. 生成一条属于 docs 的内存拖放预览，并拒绝/结案该待审项；随后删除 docs 应成功并切换到 photos。
+    let drop_file = f.0.join("pending.txt");
+    fs::write(&drop_file, b"wait")?;
+    let old_preview = host
+        .drop_paths(vec![drop_file.clone()], true, &mut notes)
+        .ok_or("expected preview")?;
+    host.reject_review(review_id)?;
+    assert_eq!(host.ledger.pending_review_count()?, 0);
+
+    let after_delete = host.delete_profile("docs", docs_state.json.as_deref())?;
+    assert!(!f.1.profile.exists());
+    assert_eq!(
+        serde_json::to_value(&after_delete)?["profiles"],
+        json!([["photos", "Photos"]])
+    );
+    assert_eq!(host.config.catalog.selected(), Some("photos"));
+
+    // 6. 原 docs 预览必须失效，禁止误执行（即便勾选全部高危确认也会因 drop.profile_changed 拒绝）。
+    assert_eq!(
+        host.approve_pending_drop(&old_preview.id, vec![0], vec![0], &mut notes)
+            .err(),
+        Some("drop.profile_changed")
+    );
+    assert_eq!(fs::read(&drop_file)?, b"wait");
+
+    // 7. CLI 请求指向已删除的 profile.json（无论传 docs 还是 photos，哪怕有人手工放回文件）都必须被拒绝；
+    //    但指向保留的 profile-1.json 的 photos 请求依然正常可信。
+    let slot1 = f.1.root.join("profile-1.json");
+    let cli_file = f.0.join("pic.txt");
+    fs::write(&cli_file, b"pic")?;
+    for fake_id in ["docs", "photos"] {
+        assert_eq!(
+            host.request(
+                Request::RunPaths {
+                    config: WirePath::from_path(&f.1.profile),
+                    profile_id: fake_id.into(),
+                    paths: vec![WirePath::from_path(&cli_file)],
+                },
+                &mut notes,
+            ),
+            Response::Rejected {
+                reason: Rejection::ProfileMismatch
+            }
+        );
+    }
+    fs::copy(&slot1, &f.1.profile)?;
+    assert_eq!(
+        host.request(
+            Request::RunPaths {
+                config: WirePath::from_path(&f.1.profile),
+                profile_id: "photos".into(),
+                paths: vec![WirePath::from_path(&cli_file)],
+            },
+            &mut notes,
+        ),
+        Response::Rejected {
+            reason: Rejection::ProfileMismatch
+        }
+    );
+    fs::remove_file(&f.1.profile)?;
+
+    assert!(matches!(
+        host.request(
+            Request::RunPaths {
+                config: WirePath::from_path(&slot1),
+                profile_id: "photos".into(),
+                paths: vec![WirePath::from_path(&cli_file)],
+            },
+            &mut notes,
+        ),
+        Response::RunPaths { .. }
+    ));
+    assert_eq!(fs::read(f.0.join("photo-pic.txt"))?, b"pic");
+
+    // 8. 已删除配置的历史记录仍可查询且支持条件撤销，用户文件被安全还原。
+    let history = host.history(operations::Filter {
+        run: Some(run_id),
+        ..Default::default()
+    })?;
+    assert!(!history.is_empty());
+    let undo = host.undo_history(run_id, None)?;
+    assert_eq!(undo.results.len(), 1);
+    assert_eq!(fs::read(&normal_file)?, b"original-data");
+    assert!(!renamed_file.exists());
+
+    // 9. 重启 Host 后监控绑定与保留配置完全正常。
+    drop(host);
+    let reopened = Host::open(f.1.clone())?;
+    assert_eq!(reopened.config.catalog.selected(), Some("photos"));
+    assert_eq!(reopened.watches_snapshot().len(), 1);
+    assert_eq!(reopened.watches_snapshot()[0].profile_id, "photos");
+    Ok(())
+}

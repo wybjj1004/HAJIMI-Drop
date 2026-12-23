@@ -244,6 +244,117 @@ export function formatLocalTimestamp(ms: number): string {
   return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())} ${pad(d.getHours())}:${pad(d.getMinutes())}`;
 }
 
+// 修改点(历史页移植): 当天时间以「今天 HH:mm」紧凑展示，跨日展示「YYYY-MM-DD HH:mm」。
+export function formatHistoryTimestamp(ms: number, todayLabel: string, nowMs = Date.now()): string {
+  if (!Number.isFinite(ms)) return "";
+  const d = new Date(ms);
+  const now = new Date(nowMs);
+  if (Number.isNaN(d.getTime()) || Number.isNaN(now.getTime())) return "";
+  const pad = (n: number) => String(n).padStart(2, "0");
+  const hhmm = `${pad(d.getHours())}:${pad(d.getMinutes())}`;
+  const sameDay =
+    d.getFullYear() === now.getFullYear()
+    && d.getMonth() === now.getMonth()
+    && d.getDate() === now.getDate();
+  return sameDay
+    ? `${todayLabel} ${hhmm}`
+    : `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())} ${hhmm}`;
+}
+
+export type HistoryDisplayStatus = {
+  labelKey: string;
+  fallbackKey: string;
+  tone: Tone;
+  unconfirmedIntent: "execution" | "undo" | null;
+  recoveryWarning: boolean;
+};
+
+// 修改点(历史页移植): 统一归类历史紧凑行状态；未配对 Started 严格标为待核验（绝不误报正在运行），
+// recoveryWarning 严格以服务端权威 undo_state 为准。
+export function historyDisplayStatus(
+  row: Pick<Row, "phase" | "status" | "rule" | "undo_state">,
+): HistoryDisplayStatus {
+  const recoveryWarning = row.undo_state === "recovery_required";
+  if (row.status === "started") {
+    const isUndo = row.phase === "undo";
+    return {
+      labelKey: isUndo ? "journal.status_undo_unconfirmed" : "journal.status_unconfirmed",
+      fallbackKey: "status.uncertain",
+      tone: "caution",
+      unconfirmedIntent: isUndo ? "undo" : "execution",
+      recoveryWarning,
+    };
+  }
+  if (row.phase === "observation") {
+    const labelKey = row.rule === "_unmatched"
+      ? "journal.rule_unmatched"
+      : row.rule === "_ignored"
+      ? "journal.rule_ignored"
+      : row.rule === "_rejected"
+      ? "journal.rule_rejected"
+      : "journal.observation";
+    return {
+      labelKey,
+      fallbackKey: "journal.observation",
+      tone: "neutral",
+      unconfirmedIntent: null,
+      recoveryWarning,
+    };
+  }
+  if (row.phase === "undo") {
+    if (row.status === "succeeded") {
+      return {
+        labelKey: "journal.undo_capsule_undone",
+        fallbackKey: "status.succeeded",
+        tone: "ok",
+        unconfirmedIntent: null,
+        recoveryWarning,
+      };
+    }
+    return {
+      labelKey: `status.${row.status}`,
+      fallbackKey: "status.failed",
+      tone: statusTone(row.status),
+      unconfirmedIntent: null,
+      recoveryWarning,
+    };
+  }
+  if (row.status === "succeeded") {
+    if (recoveryWarning) {
+      return {
+        labelKey: "journal.undo_capsule_recovery",
+        fallbackKey: "status.uncertain",
+        tone: "caution",
+        unconfirmedIntent: null,
+        recoveryWarning: true,
+      };
+    }
+    if (row.undo_state === "already_undone") {
+      return {
+        labelKey: "journal.undo_capsule_undone",
+        fallbackKey: "status.succeeded",
+        tone: "neutral",
+        unconfirmedIntent: null,
+        recoveryWarning: false,
+      };
+    }
+    return {
+      labelKey: "status.succeeded",
+      fallbackKey: "status.succeeded",
+      tone: "ok",
+      unconfirmedIntent: null,
+      recoveryWarning: false,
+    };
+  }
+  return {
+    labelKey: `status.${row.status}`,
+    fallbackKey: "status.failed",
+    tone: statusTone(row.status),
+    unconfirmedIntent: null,
+    recoveryWarning,
+  };
+}
+
 export function extractUnmatchedPattern(sourcePath: string): string {
   const { name } = splitPath(sourcePath);
   if (!name) return "*";

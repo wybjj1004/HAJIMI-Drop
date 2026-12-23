@@ -1255,3 +1255,166 @@ fn observation_dedup_atomic_rollback_and_dir_review_receipt_prefix_work() {
     };
     assert_eq!(remaining, vec![child_key]);
 }
+
+// 修改点(历史页移植): 验证 history_display 仅靠 related_record_id 折叠已配对 Started 意图、
+// 不按路径/时间猜测未配对 Started、支持统一字面量搜索与折叠后精确分页，同时不改变原有 history API。
+#[test]
+fn history_display_collapses_only_linked_started_intents_and_pages_accurately() {
+    let f = Fixture::new();
+    let mut ledger = Ledger::open(f.db()).unwrap();
+    let run = ledger.start_run("p1", 1_000).unwrap();
+
+    // 1) 已配对 Execution: Started(t=100) -> Succeeded(t=110)
+    let mut exec_intent = draft(run, "C:/Inbox/Report_100%.pdf", "rule-pdf", 100);
+    exec_intent.status = ActionStatus::Started;
+    exec_intent.committed = false;
+    exec_intent.verification = None;
+    let exec_intent_id = ledger.record_action(&exec_intent, None).unwrap();
+
+    let mut exec_done = draft(run, "C:/Inbox/Report_100%.pdf", "rule-pdf", 110);
+    exec_done.target = Some("D:/Archive/Report_100%.pdf".into());
+    exec_done.related_record_id = Some(exec_intent_id);
+    let exec_done_id = ledger.record_action(&exec_done, None).unwrap();
+
+    // 2) 已配对失败 Execution: Started(t=120) -> Failed(t=130)
+    let mut fail_intent = draft(run, "C:/Inbox/conflict.docx", "rule-doc", 120);
+    fail_intent.status = ActionStatus::Started;
+    fail_intent.committed = false;
+    fail_intent.verification = None;
+    let fail_intent_id = ledger.record_action(&fail_intent, None).unwrap();
+
+    let mut fail_done = draft(run, "C:/Inbox/conflict.docx", "rule-doc", 130);
+    fail_done.status = ActionStatus::Failed;
+    fail_done.committed = false;
+    fail_done.related_record_id = Some(fail_intent_id);
+    let fail_done_id = ledger.record_action(&fail_done, None).unwrap();
+
+    // 3) 已配对 Undo: Started(t=140, related=exec_done_id) -> Succeeded(t=150, related=undo_intent_id)
+    let mut undo_intent = draft(run, "C:/Inbox/Report_100%.pdf", "rule-pdf", 140);
+    undo_intent.phase = RecordPhase::Undo;
+    undo_intent.status = ActionStatus::Started;
+    undo_intent.committed = false;
+    undo_intent.verification = None;
+    undo_intent.related_record_id = Some(exec_done_id);
+    let undo_intent_id = ledger.record_action(&undo_intent, None).unwrap();
+
+    let mut undo_done = draft(run, "C:/Inbox/Report_100%.pdf", "rule-pdf", 150);
+    undo_done.phase = RecordPhase::Undo;
+    undo_done.status = ActionStatus::Succeeded;
+    undo_done.related_record_id = Some(undo_intent_id);
+    let undo_done_id = ledger.record_action(&undo_done, None).unwrap();
+
+    // 4) 同路径同时间附近的孤立 Started（无 related_record_id 结果指向它）绝不可靠路径/时间猜配对
+    let mut orphan_exec = draft(run, "C:/Inbox/Report_100%.pdf", "rule-pdf", 109);
+    orphan_exec.status = ActionStatus::Started;
+    orphan_exec.committed = false;
+    orphan_exec.verification = None;
+    let orphan_exec_id = ledger.record_action(&orphan_exec, None).unwrap();
+
+    // 5) 未配对 Undo/Started 必须保留
+    let mut orphan_undo = draft(run, "C:/Inbox/audio.m4a", "rule-audio", 160);
+    orphan_undo.phase = RecordPhase::Undo;
+    orphan_undo.status = ActionStatus::Started;
+    orphan_undo.committed = false;
+    orphan_undo.verification = None;
+    let orphan_undo_id = ledger.record_action(&orphan_undo, None).unwrap();
+
+    // 原有 history() 仍保留全部 8 条原始记录，不受 UI 折叠影响
+    assert_eq!(ledger.history(&query()).unwrap().len(), 8);
+
+    // history_display(collapse_started=true) 精确收拢 3 条已配对 Started，剩余 5 条
+    let display_all = ledger
+        .history_display(&DisplayHistoryQuery {
+            base: query(),
+            status_group: HistoryStatusGroup::All,
+            text_contains: None,
+            collapse_started: true,
+        })
+        .unwrap();
+    let ids: Vec<i64> = display_all.iter().map(|row| row.record.id).collect();
+    assert_eq!(
+        ids,
+        vec![
+            orphan_undo_id,
+            undo_done_id,
+            fail_done_id,
+            exec_done_id,
+            orphan_exec_id,
+        ]
+    );
+    assert_eq!(display_all[0].started_at_ms, None);
+    assert_eq!(display_all[1].started_at_ms, Some(140));
+    assert_eq!(display_all[2].started_at_ms, Some(120));
+    assert_eq!(display_all[3].started_at_ms, Some(100));
+    assert_eq!(display_all[4].started_at_ms, None);
+
+    // Executed 分组不再包含已配对失败记录的 Started 意图
+    let executed = ledger
+        .history_display(&DisplayHistoryQuery {
+            base: query(),
+            status_group: HistoryStatusGroup::Executed,
+            text_contains: None,
+            collapse_started: true,
+        })
+        .unwrap();
+    assert_eq!(
+        executed.iter().map(|r| r.record.id).collect::<Vec<_>>(),
+        vec![orphan_undo_id, undo_done_id, exec_done_id, orphan_exec_id]
+    );
+
+    // Failed 分组仅含失败结果，且带回意图时间
+    let failed = ledger
+        .history_display(&DisplayHistoryQuery {
+            base: query(),
+            status_group: HistoryStatusGroup::Failed,
+            text_contains: None,
+            collapse_started: true,
+        })
+        .unwrap();
+    assert_eq!(failed.len(), 1);
+    assert_eq!(failed[0].record.id, fail_done_id);
+    assert_eq!(failed[0].started_at_ms, Some(120));
+
+    // 精确分页：折叠后每页 2 条，3 页合并后与全量严格一致
+    let mut paged = Vec::new();
+    for offset in [0u64, 2, 4] {
+        paged.extend(
+            ledger
+                .history_display(&DisplayHistoryQuery {
+                    base: HistoryQuery {
+                        limit: 2,
+                        offset,
+                        ..query()
+                    },
+                    status_group: HistoryStatusGroup::All,
+                    text_contains: None,
+                    collapse_started: true,
+                })
+                .unwrap(),
+        );
+    }
+    assert_eq!(paged, display_all);
+
+    // 统一字面量搜索：不把 % 当通配符，ASCII 忽略大小写，可匹配目标路径和规则 ID
+    let by_target = ledger
+        .history_display(&DisplayHistoryQuery {
+            base: query(),
+            status_group: HistoryStatusGroup::All,
+            text_contains: Some("d:/archive/report_100%".into()),
+            collapse_started: true,
+        })
+        .unwrap();
+    assert_eq!(by_target.len(), 1);
+    assert_eq!(by_target[0].record.id, exec_done_id);
+
+    let by_rule = ledger
+        .history_display(&DisplayHistoryQuery {
+            base: query(),
+            status_group: HistoryStatusGroup::All,
+            text_contains: Some("RULE-AUDIO".into()),
+            collapse_started: true,
+        })
+        .unwrap();
+    assert_eq!(by_rule.len(), 1);
+    assert_eq!(by_rule[0].record.id, orphan_undo_id);
+}

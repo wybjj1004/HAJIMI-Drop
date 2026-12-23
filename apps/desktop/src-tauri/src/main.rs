@@ -50,6 +50,8 @@ fn register<R: tauri::Runtime>(builder: tauri::Builder<R>, paths: DataPaths) -> 
             lifecycle::get_profiles,
             lifecycle::save_profile,
             lifecycle::select_profile,
+            // 修改点(安全删除配置): 注册 delete_profile IPC 命令。
+            lifecycle::delete_profile,
             lifecycle::export_profile,
             lifecycle::copy_rule_to_profile,
             lifecycle::get_pending_drop_previews,

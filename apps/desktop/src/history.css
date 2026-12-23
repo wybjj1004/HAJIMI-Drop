@@ -1,0 +1,471 @@
+/* 修改点(历史页移植): 独立承载历史与撤销页紧凑行、日期与状态筛选、详情展开、确认弹窗及撤销结果样式；
+   复用了全局双主题语义变量（主色蓝 --accent、细分隔线 --line/--card-stroke、无大阴影），由 style.css 引入。 */
+
+#history .history-shell {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: 12px;
+}
+
+#history .history-toolbar {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: 10px;
+}
+
+#history .history-filter-bar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+}
+
+#history .history-filter-input {
+  flex: 1 1 13rem;
+  min-width: 0;
+  background: var(--card);
+  border-color: var(--control-stroke);
+  border-radius: var(--radius-md);
+}
+
+#history .history-date-toggle,
+#history .history-clear-btn {
+  flex: 0 0 auto;
+  border-radius: var(--radius-md);
+}
+
+#history .history-date-toggle.active {
+  border-color: var(--accent);
+  color: var(--accent);
+  background: color-mix(in srgb, var(--accent) 12%, var(--card));
+}
+
+#history .history-run-slot {
+  display: inline-flex;
+  align-items: center;
+}
+
+#history .history-date-row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: flex-end;
+  gap: 10px 14px;
+  padding: 10px 12px;
+  background: var(--card);
+  border: 1px solid var(--card-stroke);
+  border-radius: var(--radius-md);
+}
+
+#history .history-date-field {
+  flex: 1 1 10rem;
+  min-width: 0;
+  display: grid;
+  gap: 4px;
+  font-size: 0.8rem;
+  color: var(--text2);
+}
+
+#history .history-date-field input[type="date"] {
+  width: 100%;
+  background: var(--control);
+  border-radius: var(--radius-md);
+}
+
+/* 状态分段筛选：无重边框投影，激活态主色蓝淡底，对齐预览风格 */
+#history .history-status-filter {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 4px;
+  padding: 0;
+  border: 0;
+  background: transparent;
+  justify-self: start;
+}
+
+#history .history-status-filter .segmented-radio-btn {
+  min-height: var(--control-h-sm);
+  padding: 5px 11px;
+  border-radius: var(--radius-md);
+  border: 1px solid transparent;
+  background: transparent;
+  color: var(--text2);
+  font-size: 0.82rem;
+  font-weight: 500;
+  box-shadow: none;
+  white-space: normal;
+}
+
+#history .history-status-filter .segmented-radio-btn:hover:enabled {
+  color: var(--accent);
+  background: color-mix(in srgb, var(--accent) 8%, transparent);
+}
+
+#history .history-status-filter .segmented-radio-btn[aria-checked="true"] {
+  color: var(--accent);
+  background: color-mix(in srgb, var(--accent) 14%, transparent);
+  border-color: transparent;
+  box-shadow: none;
+  font-weight: 600;
+}
+
+/* 撤销结果卡片与状态区 */
+#history .view-live-status {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: 10px;
+}
+
+#history .view-live-status:empty {
+  display: none;
+}
+
+#history .undo-report {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: 8px;
+  padding: 12px 14px;
+  background: var(--card);
+  border: 1px solid var(--card-stroke);
+  border-inline-start: 3px solid var(--accent);
+  border-radius: var(--radius-lg);
+  box-shadow: none;
+}
+
+#history .undo-report:focus {
+  outline: 2px solid var(--accent);
+  outline-offset: 2px;
+}
+
+#history .undo-report-head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+#history .undo-report-title {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+}
+
+#history .undo-report-title h3 {
+  margin: 0;
+  font-size: 0.92rem;
+  color: var(--text);
+}
+
+#history .undo-report-list {
+  display: grid;
+  gap: 6px;
+}
+
+#history .undo-report-item {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px 8px;
+  padding: 7px 10px;
+  border-radius: var(--radius-sm);
+  background: var(--sheet);
+  border: 1px solid var(--line);
+}
+
+#history .undo-report-msg {
+  flex: 1 1 14rem;
+  min-width: 0;
+  font-size: 0.82rem;
+  color: var(--text2);
+  overflow-wrap: anywhere;
+}
+
+/* 紧凑历史列表面板：统一细边框 + 1px 行分隔线，无大阴影 */
+#history .history-panel {
+  background: var(--card);
+  border: 1px solid var(--card-stroke);
+  border-radius: var(--radius-lg);
+  overflow: hidden;
+}
+
+#history .history-empty {
+  padding: 30px 16px;
+  text-align: center;
+  color: var(--text2);
+}
+
+#history .history-entry {
+  padding: 11px 16px;
+  overflow-wrap: anywhere;
+  transition: background-color 120ms ease;
+}
+
+#history .history-entry + .history-entry {
+  border-top: 1px solid var(--line);
+}
+
+#history .history-entry:hover {
+  background: color-mix(in srgb, var(--sheet) 60%, var(--card));
+}
+
+#history .history-entry-main {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  align-items: center;
+  gap: 10px 12px;
+}
+
+#history .history-entry-info {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: 3px;
+  min-width: 0;
+}
+
+#history .history-entry-title {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 4px 10px;
+  min-width: 0;
+}
+
+#history .history-file-name {
+  font-size: 0.9rem;
+  font-weight: 600;
+  color: var(--text);
+  overflow-wrap: anywhere;
+}
+
+/* 轻量圆点状态标签，对齐预览 .tag */
+#history .history-tag {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  font-size: 0.76rem;
+  font-weight: 600;
+  color: var(--text2);
+  white-space: nowrap;
+}
+
+#history .history-tag::before {
+  content: "";
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  background: currentColor;
+  flex: none;
+}
+
+#history .history-tag[data-tone="ok"] { color: var(--ok); }
+#history .history-tag[data-tone="accent"] { color: var(--accent); }
+#history .history-tag[data-tone="caution"] { color: var(--caution); }
+#history .history-tag[data-tone="error"] { color: var(--error); }
+#history .history-tag[data-tone="neutral"] { color: var(--text2); }
+
+#history .history-entry-meta {
+  font-size: 0.8rem;
+  color: var(--text2);
+  overflow-wrap: anywhere;
+}
+
+#history .history-entry-note {
+  font-size: 0.8rem;
+  color: var(--text2);
+  overflow-wrap: anywhere;
+}
+
+#history .history-note-warn {
+  color: var(--caution);
+}
+
+#history .history-entry-info .alert-banner {
+  margin-top: 4px;
+}
+
+#history .history-entry-actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 6px;
+}
+
+#history button.quiet {
+  background: transparent;
+  border-color: transparent;
+  color: var(--text2);
+  padding-inline: 10px;
+}
+
+#history button.quiet:hover:enabled {
+  background: color-mix(in srgb, var(--accent) 10%, transparent);
+  color: var(--accent);
+}
+
+/* 详情折叠区 */
+#history .history-details {
+  margin-top: 10px;
+  padding: 10px 12px;
+  border-radius: var(--radius-md);
+  background: var(--sheet);
+  border: 1px solid var(--line);
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: 8px;
+  font-size: 0.82rem;
+}
+
+#history .history-detail-row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: 4px 6px;
+  min-width: 0;
+}
+
+#history .history-detail-label {
+  color: var(--text2);
+  font-weight: 500;
+  flex: none;
+}
+
+#history .history-detail-value,
+#history .history-path-code {
+  min-width: 0;
+  overflow-wrap: anywhere;
+  word-break: break-word;
+  user-select: text;
+}
+
+#history .history-path-code {
+  font-family: "Cascadia Mono", Consolas, monospace;
+  font-size: 0.79rem;
+  color: var(--text);
+  background: var(--card);
+  border: 1px solid var(--line);
+  border-radius: var(--radius-sm);
+  padding: 1px 6px;
+}
+
+#history .history-detail-badges {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+}
+
+#history .history-detail-note {
+  font-size: 0.8rem;
+  color: var(--text2);
+  overflow-wrap: anywhere;
+}
+
+#history .history-detail-actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+  padding-top: 4px;
+  border-top: 1px solid var(--line);
+}
+
+/* 分页栏 */
+#history .pagination-row {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: flex-end;
+  gap: 8px;
+}
+
+/* 单条 / 整批撤销模态确认弹窗 */
+#history dialog.history-confirm-dialog {
+  width: min(440px, calc(100vw - 32px));
+  max-height: 90dvh;
+  padding: 0;
+  border: 1px solid var(--card-stroke);
+  border-radius: var(--radius-lg);
+  background: var(--card);
+  color: var(--text);
+  box-shadow: 0 14px 36px rgba(0, 0, 0, 0.2);
+  overflow: auto;
+}
+
+#history dialog.history-confirm-dialog::backdrop {
+  background: rgba(15, 23, 42, 0.36);
+}
+
+#history .history-confirm-inner {
+  margin: 0;
+  padding: 18px;
+  border: 0;
+  border-radius: 0;
+  background: transparent;
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: 12px;
+}
+
+#history .history-confirm-title {
+  margin: 0;
+  font-size: 1rem;
+  font-weight: 600;
+  color: var(--text);
+}
+
+#history .history-confirm-body {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: 10px;
+}
+
+#history .history-confirm-item {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: 4px;
+  padding: 8px 10px;
+  border-radius: var(--radius-md);
+  background: var(--sheet);
+  border: 1px solid var(--line);
+  font-size: 0.82rem;
+}
+
+#history .history-confirm-actions {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: flex-end;
+  gap: 8px;
+  padding-top: 4px;
+}
+
+/* 窄容器响应式：320px ~ 544px 零水平溢出 */
+@container (max-width: 34rem) {
+  #history .history-entry {
+    padding: 11px 12px;
+  }
+
+  #history .history-entry-main {
+    grid-template-columns: minmax(0, 1fr);
+    gap: 8px;
+  }
+
+  #history .history-entry-actions {
+    justify-content: flex-start;
+  }
+
+  #history .history-filter-input {
+    flex-basis: 100%;
+  }
+
+  #history .history-confirm-actions button {
+    flex: 1 1 auto;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  #history .history-entry {
+    transition: none;
+  }
+}

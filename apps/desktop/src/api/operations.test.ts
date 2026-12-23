@@ -18,6 +18,36 @@ test("history uses local half-open times and literal filename, exact rule and ru
   assert.deepEqual(obs, { filename: null, rule: null, from: null, to: null, run: null, offset: 0, status_group: "unmatched_ignored" });
   assert.throws(() => historyFilter("", "", start, start, null, 0));
 });
+// 修改点(历史页移植): 验证日期筛选闭区间转半开区间、同一天合法、倒置报错，以及统一搜索词与 Started 折叠参数。
+test("history date filters support inclusive local dates, reject reversed or invalid dates, and pass display options", () => {
+  const sameDay = historyFilter("", "", "2026-12-14", "2026-12-14", null, 0, "all", {
+    query: "  合同.pdf ",
+    collapseStarted: true,
+  });
+  assert.deepEqual(sameDay, {
+    filename: null,
+    rule: null,
+    from: new Date(2026, 11, 14, 0, 0, 0, 0).getTime(),
+    to: new Date(2026, 11, 15, 0, 0, 0, 0).getTime(),
+    run: null,
+    offset: 0,
+    query: "合同.pdf",
+    collapse_started: true,
+  });
+  const blankQuery = historyFilter("", "", "", "", null, 0, "failed", { query: "   ", collapseStarted: true });
+  assert.deepEqual(blankQuery, {
+    filename: null,
+    rule: null,
+    from: null,
+    to: null,
+    run: null,
+    offset: 0,
+    status_group: "failed",
+    collapse_started: true,
+  });
+  assert.throws(() => historyFilter("", "", "2026-12-15", "2026-12-14", null, 0));
+  assert.throws(() => historyFilter("", "", "2026-02-30", "", null, 0));
+});
 test("only reversible verified results allow undo and trash has separate guidance", () => {
   assert.equal(undoHint({ undo_state: "available" }), null);
   assert.equal(undoHint({ undo_state: "recovery_required" }), "undo.recovery_required");
