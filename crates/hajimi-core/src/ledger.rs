@@ -92,6 +92,20 @@ pub enum ActionStatus {
 pub enum RecordPhase {
     Execution,
     Undo,
+    // 修改点(Step 5 历史记录补全): 记录未匹配规则、.dropitignore 忽略与预览取消等观测项；
+    // 独立于 Execution/Undo，不影响撤销、崩溃恢复与待审权威证据。
+    Observation,
+}
+
+// 修改点(Step 5): 历史查询按状态分组过滤（使用内置 SQLite JSON1 保持精确分页）。
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum HistoryStatusGroup {
+    #[default]
+    All,
+    Executed,
+    UnmatchedIgnored,
+    Failed,
 }
 /// An append-only event for one plan step. `source` is the actual step input,
 /// not necessarily the original chain source; indices refer to the frozen plan.
@@ -465,11 +479,43 @@ impl Ledger {
             .transpose()
     }
     pub fn history(&self, query: &HistoryQuery) -> Result<Vec<ActionRecord>> {
+        self.history_filtered(query, HistoryStatusGroup::All)
+    }
+
+    // 修改点(Step 5): 支持按状态分组（全部 / 已执行 / 未匹配与忽略 / 失败）在 SQLite 层精确分页过滤。
+    pub fn history_filtered(
+        &self,
+        query: &HistoryQuery,
+        status_group: HistoryStatusGroup,
+    ) -> Result<Vec<ActionRecord>> {
         let offset = page(query.limit, query.offset)?;
         if matches!((query.from_ms, query.to_ms), (Some(from), Some(to)) if from > to) {
             return Err(failure(LedgerErrorKind::InvalidInput));
         }
-        let mut statement = self.connection.prepare("SELECT id,payload FROM action_records WHERE (?1 IS NULL OR instr(filename,?1)>0) AND (?2 IS NULL OR rule_id=?2) AND (?3 IS NULL OR recorded_at_ms>=?3) AND (?4 IS NULL OR recorded_at_ms<?4) AND (?5 IS NULL OR run_id=?5) ORDER BY recorded_at_ms DESC,id DESC LIMIT ?6 OFFSET ?7")?;
+        let status_clause = match status_group {
+            HistoryStatusGroup::All => "",
+            HistoryStatusGroup::Executed => {
+                " AND json_extract(payload, '$.phase') != 'observation' \
+                  AND json_extract(payload, '$.status') IN ('succeeded', 'started')"
+            }
+            HistoryStatusGroup::UnmatchedIgnored => {
+                " AND (json_extract(payload, '$.phase') = 'observation' \
+                  OR json_extract(payload, '$.status') = 'skipped')"
+            }
+            HistoryStatusGroup::Failed => {
+                " AND json_extract(payload, '$.status') IN ('failed', 'conflict', 'stale', 'cancelled')"
+            }
+        };
+        let sql = format!(
+            "SELECT id,payload FROM action_records \
+             WHERE (?1 IS NULL OR instr(filename,?1)>0) \
+               AND (?2 IS NULL OR rule_id=?2) \
+               AND (?3 IS NULL OR recorded_at_ms>=?3) \
+               AND (?4 IS NULL OR recorded_at_ms<?4) \
+               AND (?5 IS NULL OR run_id=?5){status_clause} \
+             ORDER BY recorded_at_ms DESC,id DESC LIMIT ?6 OFFSET ?7"
+        );
+        let mut statement = self.connection.prepare(&sql)?;
         let rows = statement.query_map(
             params![
                 query.filename_contains,
@@ -490,6 +536,83 @@ impl Ledger {
             })
         })
         .collect()
+    }
+
+    /// Returns the latest `action_records.id` (0 when empty) for lightweight change detection.
+    // 修改点(Step 5): 供桌面主机检测新写入的历史/观测记录并广播历史页实时刷新。
+    pub fn latest_record_id(&self) -> Result<i64> {
+        Ok(self.connection.query_row(
+            "SELECT COALESCE(MAX(id), 0) FROM action_records",
+            [],
+            |r| r.get(0),
+        )?)
+    }
+
+    /// Returns whether an identical observation (`rule_id`, `path`, `size`, `mtime_nanos`)
+    /// has already been persisted, preventing duplicate `.dropitignore` rows across restarts.
+    // 修改点(Step 5): 跨重启/切换模式去重：同一内容未变更的 .dropitignore 忽略文件不重复写入历史。
+    pub fn has_observation(&self, rule_id: &str, source: &SourceSnapshot) -> Result<bool> {
+        let filename = source.path.rsplit(['/', '\\']).next().unwrap_or_default();
+        let mut stmt = self.connection.prepare(
+            "SELECT payload FROM action_records WHERE rule_id=?1 AND filename=?2 ORDER BY id DESC LIMIT 8",
+        )?;
+        let rows = stmt.query_map(params![rule_id, filename], |r| r.get::<_, String>(0))?;
+        for row in rows {
+            if let Ok(record) = decode::<ActionRecordDraft>(&row?) {
+                if record.phase == RecordPhase::Observation
+                    && record.source.path == source.path
+                    && record.source.size == source.size
+                    && record.source.mtime_nanos == source.mtime_nanos
+                {
+                    return Ok(true);
+                }
+            }
+        }
+        Ok(false)
+    }
+
+    /// Records non-mutating observation entries (unmatched files, `.dropitignore`-ignored files,
+    /// or rejected preview items) in an isolated completed run without writing `engine_events`
+    /// or `watch_receipts`, keeping Undo, crash recovery, and ReviewAuthority completely untouched.
+    // 修改点(Step 5): 独立记录未匹配/被忽略/取消预览的观测条目（零 Schema 升级，不干扰撤销与待审）。
+    pub fn record_observations(
+        &mut self,
+        profile_id: &str,
+        now_ms: i64,
+        items: &[(SourceSnapshot, &str, LocalizedMessage)],
+    ) -> Result<Option<i64>> {
+        if items.is_empty() {
+            return Ok(None);
+        }
+        let run_id = self.start_run(profile_id, now_ms)?;
+        for (idx, (source, rule_id, message)) in items.iter().enumerate() {
+            let draft = ActionRecordDraft {
+                run_id,
+                chain_index: idx as u32,
+                step_index: 0,
+                rule_id: (*rule_id).to_owned(),
+                action: ActionSpec::Ignore {
+                    on_error: crate::model::OnError::Skip,
+                },
+                source: source.clone(),
+                target: None,
+                verification: None,
+                status: ActionStatus::Skipped,
+                phase: RecordPhase::Observation,
+                committed: false,
+                message: message.clone(),
+                recorded_at_ms: now_ms,
+                related_record_id: None,
+            };
+            self.record_action(&draft, None)?;
+        }
+        self.finish_run(
+            run_id,
+            now_ms,
+            RunStatus::Completed,
+            LocalizedMessage::new("history.observation_recorded"),
+        )?;
+        Ok(Some(run_id))
     }
     pub fn is_suppressed(&self, path: &str, rule_id: &str, now_ms: i64) -> Result<bool> {
         Ok(self.connection.query_row("SELECT EXISTS(SELECT 1 FROM anti_retrigger WHERE path=?1 AND rule_id=?2 AND created_at_ms<=?3 AND expires_at_ms>?3)", params![path, rule_id, now_ms], |r| r.get(0))?)

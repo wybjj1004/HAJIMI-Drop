@@ -12,7 +12,7 @@ use crate::{
     ActionSpec, Condition, ContinueWith, FileAttribute, FilterMode, LocalizedMessage, MonitorMode,
     Profile, Rule, TargetKind,
 };
-use std::collections::{BTreeSet, HashMap};
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::path::{Path, PathBuf};
 use std::time::Instant;
 
@@ -258,6 +258,43 @@ impl WatchScheduler {
         let ready = engine
             .poll_with_platform(now, Some(&*context.ledger), context.platform)
             .map_err(|e| error(SchedulerErrorKind::Watch, e.message))?;
+        // 修改点(Step 5 历史记录补全): 将本轮命中 .dropitignore 的去重文件按配置集批量写入观测历史。
+        let ignored = engine.take_ignored();
+        if !ignored.is_empty() {
+            let mut batch_seen = std::collections::HashSet::new();
+            let mut by_profile: BTreeMap<String, Vec<(SourceSnapshot, &str, LocalizedMessage)>> =
+                BTreeMap::new();
+            for item in ignored {
+                if let Some(path_str) = item.path.to_str() {
+                    if !batch_seen.insert((path_str.to_owned(), item.size, item.mtime_nanos)) {
+                        continue;
+                    }
+                    let snapshot = SourceSnapshot {
+                        path: path_str.to_owned(),
+                        size: item.size,
+                        mtime_nanos: item.mtime_nanos,
+                        is_dir: false,
+                    };
+                    if context
+                        .ledger
+                        .has_observation("_ignored", &snapshot)
+                        .unwrap_or(false)
+                    {
+                        continue;
+                    }
+                    by_profile.entry(item.profile_id).or_default().push((
+                        snapshot,
+                        "_ignored",
+                        LocalizedMessage::new("history.ignored_by_rule"),
+                    ));
+                }
+            }
+            for (profile_id, entries) in by_profile {
+                let _ = context
+                    .ledger
+                    .record_observations(&profile_id, now_ms, &entries);
+            }
+        }
         self.schedule_inner(now_ms, &ready, context, Some((engine, now)))
     }
 
@@ -418,7 +455,25 @@ impl WatchScheduler {
         });
         let plan = match planned {
             Ok(Some(plan)) => plan,
-            Ok(None) => return Ok(()),
+            Ok(None) => {
+                // 修改点(Step 5 历史记录补全): 目录监控自动模式无匹配规则时写入观测历史（跨重启去重，不新增 SchedulerEvent）。
+                if !context
+                    .ledger
+                    .has_observation("_unmatched", &item.snapshot)
+                    .unwrap_or(false)
+                {
+                    let _ = context.ledger.record_observations(
+                        item.profile_id,
+                        now_ms,
+                        &[(
+                            item.snapshot.clone(),
+                            "_unmatched",
+                            LocalizedMessage::new("history.unmatched"),
+                        )],
+                    );
+                }
+                return Ok(());
+            }
             Err(reason) if reason.key == "watch.reserved_path" => return Err(reserved()),
             Err(reason) => return queue_review(context, events, item, now_ms, None, reason),
         };

@@ -2946,6 +2946,15 @@ button.danger:hover:enabled {
   padding-top: 4px;
 }
 
+/* 修改点(Step 5): 历史页 4 档状态筛选分组横向自适应布局 */
+.history-status-filter {
+  display: inline-flex;
+  flex-wrap: wrap;
+  width: fit-content;
+  max-width: 100%;
+  margin-top: 8px;
+}
+
 /* 修改点(Step 4 规则添加与编辑重构): 独立居中定高规则编辑弹窗、预设库弹窗、固定高度分类选择器、行内胶囊预设条与分标签占位符抽屉 */
 dialog.rule-editor-dialog,
 dialog.preset-library-dialog {

@@ -33,6 +33,13 @@ struct IgnoreRule {
     dir_only: bool,
 }
 
+// 修改点(Step 5): 区分系统临时内置忽略（不写历史防刷屏）与用户 .dropitignore 忽略（写入观测历史）。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum IgnoreReason {
+    Builtin,
+    DropitIgnore,
+}
+
 /// Filters out OS metadata, browser incomplete downloads, Office lock files,
 /// and user-defined `.dropitignore` glob patterns.
 #[derive(Debug, Clone, Default)]
@@ -171,11 +178,16 @@ impl IgnoreFilter {
 
     /// Returns `true` if `path` (relative to watch root or absolute) should be ignored.
     pub fn is_ignored(&self, path: &Path) -> bool {
+        self.ignore_reason(path).is_some()
+    }
+
+    /// Returns the specific ignore reason (`Builtin` temp/system file vs `.dropitignore` user rule).
+    pub fn ignore_reason(&self, path: &Path) -> Option<IgnoreReason> {
         if is_builtin_ignored(path) {
-            return true;
+            return Some(IgnoreReason::Builtin);
         }
         if self.rules.is_empty() {
-            return false;
+            return None;
         }
 
         let normalized_raw = path.to_string_lossy().replace('\\', "/");
@@ -196,28 +208,28 @@ impl IgnoreFilter {
                     segments.iter().any(|seg| rule.pattern.is_match(seg))
                 };
                 if matched {
-                    return true;
+                    return Some(IgnoreReason::DropitIgnore);
                 }
                 continue;
             }
 
             if rule.match_full_path {
                 if rule.pattern.is_match(&normalized_path) {
-                    return true;
+                    return Some(IgnoreReason::DropitIgnore);
                 }
             } else if let Some(file_name) = path.file_name().and_then(|n| n.to_str()) {
                 let folded_name = fold_ignore(file_name);
                 if rule.pattern.is_match(&folded_name) {
-                    return true;
+                    return Some(IgnoreReason::DropitIgnore);
                 }
                 // Also match any ancestor segment (e.g. `node_modules` ignoring `node_modules/a.js`).
                 if segments.iter().any(|seg| rule.pattern.is_match(seg)) {
-                    return true;
+                    return Some(IgnoreReason::DropitIgnore);
                 }
             }
         }
 
-        false
+        None
     }
 }
 

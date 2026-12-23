@@ -265,7 +265,7 @@ pub(super) fn record_receipts(
         {
             Some(e.source.path.as_str())
         }
-        RecordPhase::Undo => None,
+        RecordPhase::Undo | RecordPhase::Observation => None,
         RecordPhase::Execution => e.target.as_deref(),
     };
     // Only persist source receipts after commit or succeeded execution, never on Started,

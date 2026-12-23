@@ -1,6 +1,6 @@
 import { listen } from "@tauri-apps/api/event";
 import { isWatchesDirty, loadWatches, renderWatches } from "./views/WatchesView";
-import { loadHistory, renderHistory } from "./views/HistoryView";
+import { loadHistory, refreshHistoryIfLoaded, renderHistory } from "./views/HistoryView";
 import builtin from "../../../locales/zh-CN.json";
 import { listLocales, loadLocale, type Locale, type LocaleMeta, translator } from "./i18n";
 import { backupApi, integrationApi, startupApi, updaterApi } from "./api/dialogs";
@@ -516,6 +516,9 @@ async function subscribeHostStateSync() {
       } else if (kind === "reviews") {
         void refreshReviewBadge();
         if (activePage === "review") void loadWatches("review");
+      } else if (kind === "history") {
+        // 修改点(Step 5): 后台执行/未匹配/忽略记录写入后，若停留在历史页则自动刷新。
+        if (activePage === "history") void refreshHistoryIfLoaded();
       } else if (kind === "floating") {
         // 修改点(Step 1): 悬浮框现场 Ctrl+滚轮缩放落盘后同步刷新设置页尺寸滑块。
         void loadFloatingTarget();

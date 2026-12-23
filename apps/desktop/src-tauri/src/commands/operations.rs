@@ -76,6 +76,9 @@ pub struct Filter {
     pub to: Option<i64>,
     pub run: Option<i64>,
     pub offset: u64,
+    // 修改点(Step 5): 支持历史页按状态分组过滤（all / executed / unmatched_ignored / failed）。
+    #[serde(default)]
+    pub status_group: hajimi_core::ledger::HistoryStatusGroup,
 }
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "snake_case")]
@@ -536,15 +539,18 @@ impl Host {
     pub fn history(&self, filter: Filter) -> Result<Vec<Row>> {
         let records = self
             .ledger
-            .history(&HistoryQuery {
-                filename_contains: filter.filename,
-                rule_id: filter.rule,
-                from_ms: filter.from,
-                to_ms: filter.to,
-                run_id: filter.run,
-                offset: filter.offset,
-                limit: 51,
-            })
+            .history_filtered(
+                &HistoryQuery {
+                    filename_contains: filter.filename,
+                    rule_id: filter.rule,
+                    from_ms: filter.from,
+                    to_ms: filter.to,
+                    run_id: filter.run,
+                    offset: filter.offset,
+                    limit: 51,
+                },
+                filter.status_group,
+            )
             .map_err(storage)?;
         let mut runs = HashMap::new();
         records

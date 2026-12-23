@@ -285,6 +285,14 @@
     "run": "运行 #{run}",
     "execution": "执行",
     "undo": "撤销",
+    "observation": "未执行记录",
+    "filter_all": "全部",
+    "filter_executed": "已执行",
+    "filter_unmatched_ignored": "未匹配与忽略",
+    "filter_failed": "失败",
+    "rule_unmatched": "未匹配规则",
+    "rule_ignored": "已忽略（.dropitignore）",
+    "rule_rejected": "预览已取消",
     "one": "撤销此项",
     "batch": "撤销整批",
     "confirm": "验证并撤销",
@@ -300,6 +308,13 @@
     "undo_capsule_unsupported": "不可撤销",
     "undo_capsule_ineligible": "无撤销项",
     "undo_capsule_undo_entry": "撤销记录"
+  },
+  "history": {
+    "unmatched": "文件未匹配任何已启用的规则，已保持原状。",
+    "ignored_by_rule": "文件命中监控目录的 .dropitignore 忽略规则，已跳过处理。",
+    "preview_unselected": "用户在预览确认中未勾选此文件，已跳过处理。",
+    "preview_rejected": "用户取消了本次预览批次，文件保持原状。",
+    "observation_recorded": "已记录未匹配或被忽略的文件。"
   },
   "backup": {
     "invalid_file": "备份文件无效或已损坏，未更改任何现有配置。",

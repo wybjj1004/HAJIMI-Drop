@@ -13,6 +13,9 @@ test("history uses local half-open times and literal filename, exact rule and ru
   const start = "2026-12-14T01:02";
   const q = historyFilter("a%_", "r", start, "", 12, 50);
   assert.deepEqual(q, { filename: "a%_", rule: "r", from: new Date(start).getTime(), to: null, run: 12, offset: 50 });
+  // 修改点(Step 5): 验证状态分组筛选（未匹配与忽略 / 失败）仅在非 all 时附带 status_group。
+  const obs = historyFilter("", "", "", "", null, 0, "unmatched_ignored");
+  assert.deepEqual(obs, { filename: null, rule: null, from: null, to: null, run: null, offset: 0, status_group: "unmatched_ignored" });
   assert.throws(() => historyFilter("", "", start, start, null, 0));
 });
 test("only reversible verified results allow undo and trash has separate guidance", () => {

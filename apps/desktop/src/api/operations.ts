@@ -16,15 +16,35 @@ export type UndoState =
   | "not_supported";
 export type Row = {id: number; run_id: number; profile_id: string; rule: string; source: string; target: string | null; time: number; action: string; phase: string; status: string; committed: boolean; message: LocalizedMessage; uncertain: boolean; claimed: boolean; undo_state: UndoState};
 export type UndoOutcome = {results: {execution_record_id: number; status: string; message: LocalizedMessage}[]; uncertain: boolean; cleanup_failures: number};
+export type HistoryStatusGroup = "all" | "executed" | "unmatched_ignored" | "failed";
 export function newFolder(profile: string): Folder {
   // 修改点(Step 2): 新建监控目录默认采用「自动整理」(auto)，高危动作与目标冲突仍由核心引擎自动转入待审队列。
   return {id: crypto.randomUUID(), path: "", profile_id: profile, mode: "auto", recursive: false};
 }
-export function historyFilter(filename: string, rule: string, start: string, end: string, run: number | null, offset: number) {
+export function historyFilter(
+  filename: string,
+  rule: string,
+  start: string,
+  end: string,
+  run: number | null,
+  offset: number,
+  statusGroup: HistoryStatusGroup = "all",
+) {
   const from = start ? new Date(start).getTime() : null;
   const to = end ? new Date(end).getTime() : null;
   if (Number.isNaN(from) || Number.isNaN(to) || (from !== null && to !== null && to <= from)) throw {key: "journal.interval"};
-  return {filename: filename || null, rule: rule || null, from, to, run, offset};
+  const base: {
+    filename: string | null;
+    rule: string | null;
+    from: number | null;
+    to: number | null;
+    run: number | null;
+    offset: number;
+    status_group?: HistoryStatusGroup;
+  } = {filename: filename || null, rule: rule || null, from, to, run, offset};
+  // 修改点(Step 5): 仅当选择非默认状态分组时附加 status_group，100% 兼容原有调用与后端默认反序列化。
+  if (statusGroup !== "all") base.status_group = statusGroup;
+  return base;
 }
 export function undoHint(row: Pick<Row, "undo_state">): string | null {
   switch (row.undo_state) {

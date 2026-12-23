@@ -285,6 +285,14 @@
     "run": "Run #{run}",
     "execution": "Execution",
     "undo": "Undo",
+    "observation": "Observed",
+    "filter_all": "All",
+    "filter_executed": "Executed",
+    "filter_unmatched_ignored": "Unmatched & Ignored",
+    "filter_failed": "Failed",
+    "rule_unmatched": "No matching rule",
+    "rule_ignored": "Ignored (.dropitignore)",
+    "rule_rejected": "Preview cancelled",
     "one": "Undo item",
     "batch": "Undo run",
     "confirm": "Verify and undo",
@@ -300,6 +308,13 @@
     "undo_capsule_unsupported": "Not reversible",
     "undo_capsule_ineligible": "Not applicable",
     "undo_capsule_undo_entry": "Undo record"
+  },
+  "history": {
+    "unmatched": "File did not match any enabled rule and was left untouched.",
+    "ignored_by_rule": "File matched a .dropitignore pattern in the watched folder and was skipped.",
+    "preview_unselected": "File was unchecked during drop preview and was skipped.",
+    "preview_rejected": "Drop preview batch was cancelled; file was left untouched.",
+    "observation_recorded": "Recorded unmatched or ignored file observations."
   },
   "backup": {
     "invalid_file": "Backup file is invalid or corrupted. No existing settings were changed.",

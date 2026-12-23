@@ -1,6 +1,7 @@
 use crate::fs_ops::{FsPlatform, NodeKind};
 use crate::ledger::{ContentFingerprint, Ledger, LedgerError};
 use crate::model::MonitorMode;
+use crate::watcher::ignore::IgnoreReason;
 use crate::watcher::{normalize_components, IgnoreFilter, WatchFolder, WatchRouter};
 use notify::{EventKind, RecommendedWatcher, RecursiveMode, Watcher};
 use sha2::{Digest, Sha256};
@@ -117,6 +118,16 @@ struct PendingEntry {
 }
 
 /// Directory watch engine with `notify` ingestion, per-path debouncing, stability probing,
+// 修改点(Step 5 历史记录补全): 记录命中用户 .dropitignore 的文件信息（经去重），供调度器写入观测历史。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct IgnoredFile {
+    pub folder_id: String,
+    pub profile_id: String,
+    pub path: PathBuf,
+    pub size: u64,
+    pub mtime_nanos: i128,
+}
+
 /// periodic full rescan, self-move loop suppression, and ledger undo anti-retrigger checks.
 pub struct WatchEngine {
     router: WatchRouter,
@@ -130,6 +141,8 @@ pub struct WatchEngine {
     debounce_queue: HashMap<Vec<String>, PendingEntry>,
     self_move_suppressions: HashMap<Vec<String>, SelfMoveGuard>,
     seen_emitted: HashMap<Vec<String>, SeenEntry>,
+    observed_ignored: HashMap<Vec<String>, (PathBuf, FileSignature)>,
+    pending_ignored: Vec<IgnoredFile>,
     last_polled_sha256: HashMap<Vec<String>, (FileSignature, String)>,
     max_tracked_paths: usize,
     last_rescan: Instant,
@@ -141,6 +154,7 @@ impl WatchEngine {
     pub fn inherit_suppressions(&mut self, previous: &mut Self) {
         self.self_move_suppressions = std::mem::take(&mut previous.self_move_suppressions);
         self.seen_emitted = std::mem::take(&mut previous.seen_emitted);
+        self.observed_ignored = std::mem::take(&mut previous.observed_ignored);
         let now = Instant::now();
         self.purge_expired_suppressions(now);
         self.enforce_tracking_bounds(now);
@@ -189,6 +203,8 @@ impl WatchEngine {
             debounce_queue: HashMap::new(),
             self_move_suppressions: HashMap::new(),
             seen_emitted: HashMap::new(),
+            observed_ignored: HashMap::new(),
+            pending_ignored: Vec::new(),
             last_polled_sha256: HashMap::new(),
             max_tracked_paths: DEFAULT_MAX_TRACKED_PATHS,
             last_rescan: Instant::now(),
@@ -316,7 +332,7 @@ impl WatchEngine {
         if folder.mode == MonitorMode::Paused {
             return;
         }
-        if self.is_ignored(&folder, &path) {
+        if self.check_ignored_file(&folder, &path, None) {
             return;
         }
         let key = normalize_components(&path);
@@ -349,6 +365,20 @@ impl WatchEngine {
                 .route(&entry.path)
                 .is_none_or(|owner| !folder_ids.contains(&owner.id))
         });
+        // 修改点(Step 5): 同步清理指定目录的 .dropitignore 去重记录与待发缓冲（避免同批重复推入）。
+        self.observed_ignored.retain(|_, (path, _)| {
+            router
+                .route(path)
+                .is_none_or(|owner| !folder_ids.contains(&owner.id))
+        });
+        self.pending_ignored
+            .retain(|item| !folder_ids.contains(&item.folder_id));
+    }
+
+    /// Drains newly observed `.dropitignore`-ignored files since the last call.
+    // 修改点(Step 5): 取出本轮命中 .dropitignore 的去重文件列表，供调度器写入观测历史。
+    pub fn take_ignored(&mut self) -> Vec<IgnoredFile> {
+        std::mem::take(&mut self.pending_ignored)
     }
 
     /// Performs a full scan of all non-paused watch folders to catch any missed filesystem events,
@@ -758,11 +788,54 @@ impl WatchEngine {
         false
     }
 
-    fn is_ignored(&self, folder: &WatchFolder, path: &Path) -> bool {
+    fn ignore_reason(&self, folder: &WatchFolder, path: &Path) -> Option<IgnoreReason> {
         let rel = relative_to_root(&folder.path, path);
         self.ignore_filters
             .get(&folder.id)
-            .is_some_and(|filter| filter.is_ignored(&rel))
+            .and_then(|filter| filter.ignore_reason(&rel))
+    }
+
+    fn is_ignored(&self, folder: &WatchFolder, path: &Path) -> bool {
+        self.ignore_reason(folder, path).is_some()
+    }
+
+    // 修改点(Step 5): 检查文件是否被忽略；若命中用户 .dropitignore（排除系统临时 Builtin 噪音），
+    // 按 (normalized_path, size, mtime) 有界去重后记录到 pending_ignored。
+    fn check_ignored_file(
+        &mut self,
+        folder: &WatchFolder,
+        path: &Path,
+        pre_sig: Option<FileSignature>,
+    ) -> bool {
+        let Some(reason) = self.ignore_reason(folder, path) else {
+            return false;
+        };
+        if reason == IgnoreReason::DropitIgnore {
+            let sig = pre_sig.or_else(|| read_file_signature(path));
+            if let Some(sig) = sig {
+                let key = normalize_components(path);
+                let already_recorded = self
+                    .observed_ignored
+                    .get(&key)
+                    .is_some_and(|(_, prev)| *prev == sig);
+                if !already_recorded {
+                    if self.observed_ignored.len() >= self.max_tracked_paths {
+                        self.observed_ignored.clear();
+                    }
+                    self.observed_ignored.insert(key, (path.to_path_buf(), sig));
+                    if self.pending_ignored.len() < self.max_tracked_paths {
+                        self.pending_ignored.push(IgnoredFile {
+                            folder_id: folder.id.clone(),
+                            profile_id: folder.profile_id.clone(),
+                            path: path.to_path_buf(),
+                            size: sig.size,
+                            mtime_nanos: sig.mtime_nanos,
+                        });
+                    }
+                }
+            }
+        }
+        true
     }
 
     fn scan_dir(
@@ -804,7 +877,8 @@ impl WatchEngine {
             if self.router.route(&path).map(|f| f.id.as_str()) != Some(folder.id.as_str()) {
                 continue;
             }
-            if self.is_ignored(folder, &path) {
+            let sig = metadata_to_signature(&meta);
+            if self.check_ignored_file(folder, &path, Some(sig)) {
                 continue;
             }
 
@@ -816,7 +890,6 @@ impl WatchEngine {
                 continue;
             }
 
-            let sig = metadata_to_signature(&meta);
             if self
                 .seen_emitted
                 .get(&key)

@@ -1073,7 +1073,21 @@ fn panels_bind_pause_filter_restart_review_and_restore() -> Result {
     w.mode = Auto;
     h.save_watches(vec![old], vec![w.clone()])?;
     scan(&mut h)?;
-    assert_eq!(h.history(Default::default())?.len(), 2);
+    // 修改点(Step 5): 执行历史仍恰好 2 条（无重复执行），同时 a.bak 命中 .dropitignore 被记录到未匹配/忽略分组。
+    assert_eq!(
+        h.history(operations::Filter {
+            status_group: hajimi_core::ledger::HistoryStatusGroup::Executed,
+            ..Default::default()
+        })?
+        .len(),
+        2
+    );
+    let ignored_rows = h.history(operations::Filter {
+        status_group: hajimi_core::ledger::HistoryStatusGroup::UnmatchedIgnored,
+        ..Default::default()
+    })?;
+    assert_eq!(ignored_rows.len(), 1);
+    assert_eq!(serde_json::to_value(&ignored_rows[0])?["rule"], "_ignored");
     assert_eq!(
         h.undo_history(run, None)?.results[0].status,
         ActionStatus::Succeeded
@@ -1155,6 +1169,7 @@ fn panels_history_filter_reverse_and_occupied_or_edited_refusal() -> Result {
             to: Some(now_ms() + 1),
             run: Some(run),
             offset: 0,
+            ..Default::default()
         };
         let records = h.history(filter.clone())?;
         assert_eq!(records.len(), 4);
@@ -1982,5 +1997,110 @@ fn watch_mode_switch_rule_update_and_rescan_recover_suppressed_and_degraded_fold
     fs::create_dir(&offline)?;
     let recovered_json = serde_json::to_value(reopened.rescan_watches()?)?;
     assert_eq!(recovered_json["degraded_ids"], json!([]));
+    Ok(())
+}
+
+// 修改点(Step 5 历史记录补全): 验证拖放未匹配、预览取消、监控自动未匹配与 .dropitignore 忽略均写入观测历史、
+// 重扫不重复刷屏、状态分组筛选精确且混合批次撤销 100% 不受影响。
+#[test]
+fn history_records_unmatched_ignored_and_rejected_without_affecting_undo() -> Result {
+    use hajimi_core::ledger::{ActionStatus, HistoryStatusGroup};
+    use hajimi_core::MonitorMode::Auto;
+
+    let f = Fixture::new()?;
+    let inbox = f.0.join("inbox");
+    let sorted = f.0.join("sorted");
+    fs::create_dir(&sorted)?;
+    let dst = sorted
+        .join("{name}.{ext}")
+        .to_string_lossy()
+        .replace('\\', "/");
+    fs::write(
+        &f.1.profile,
+        json!({
+            "schema_version": 1,
+            "id": "docs",
+            "name": "Docs",
+            "rules": [
+                {"id":"r1","name":"Txt","enabled":true,"conditions":[{"type":"extension","values":["txt"]}],"actions":[{"type":"move","destination":dst}]}
+            ]
+        })
+        .to_string(),
+    )?;
+
+    let mut host = Host::open(f.1.clone())?;
+
+    // 1. 拖放混合批次：1 个匹配 (.txt) + 1 个未匹配 (.bin)
+    let matched_drop = f.0.join("match.txt");
+    let unmatched_drop = f.0.join("unknown.bin");
+    fs::write(&matched_drop, "matched")?;
+    fs::write(&unmatched_drop, "unmatched")?;
+    let mut notes = Notices::default();
+    assert!(host
+        .drop_paths(
+            vec![matched_drop.clone(), unmatched_drop.clone()],
+            false,
+            &mut notes
+        )
+        .is_none());
+    assert!(notes.history_changed);
+    assert!(sorted.join("match.txt").exists());
+    assert!(unmatched_drop.exists());
+
+    // 撤销刚才执行 run 不受观测记录影响
+    let executed_rows = host.history(operations::Filter {
+        status_group: HistoryStatusGroup::Executed,
+        ..Default::default()
+    })?;
+    let exec_run_id = serde_json::to_value(&executed_rows[0])?["run_id"]
+        .as_i64()
+        .ok_or("run_id")?;
+    let undo_out = host.undo_history(exec_run_id, None)?;
+    assert_eq!(undo_out.results[0].status, ActionStatus::Succeeded);
+    assert_eq!(fs::read(&matched_drop)?, b"matched");
+
+    // 2. 强制预览后点击取消：写入 _rejected 观测记录
+    let cancel_file = f.0.join("cancel.txt");
+    fs::write(&cancel_file, "stay")?;
+    let preview = host
+        .drop_paths(vec![cancel_file.clone()], true, &mut Notices::default())
+        .ok_or("preview")?;
+    host.reject_pending_drop(&preview.id)?;
+    assert!(cancel_file.exists());
+
+    // 3. 目录监控自动模式：.bin 未匹配 + .bak 命中 .dropitignore + .tmp 系统临时文件不入历史
+    let folder = WatchFolder {
+        id: "w1".into(),
+        profile_id: "docs".into(),
+        path: inbox.clone(),
+        mode: Auto,
+        recursive: false,
+    };
+    host.save_watches(vec![], vec![folder.clone()])?;
+    host.save_ignore(&folder, None, "*.bak")?;
+    fs::write(inbox.join("watch_unmatched.bin"), "u")?;
+    fs::write(inbox.join("watch_ignored.bak"), "i")?;
+    fs::write(inbox.join("temp.tmp"), "t")?;
+    scan(&mut host)?;
+    // 再次扫描确认不重复刷屏
+    scan(&mut host)?;
+
+    let obs_rows = host.history(operations::Filter {
+        status_group: HistoryStatusGroup::UnmatchedIgnored,
+        ..Default::default()
+    })?;
+    let obs_json = serde_json::to_value(&obs_rows)?;
+    let arr = obs_json.as_array().ok_or("obs array")?;
+    // 共 4 条：拖放 unknown.bin(_unmatched)、预览取消 cancel.txt(_rejected)、监控 watch_unmatched.bin(_unmatched)、监控 watch_ignored.bak(_ignored)
+    assert_eq!(arr.len(), 4, "obs rows: {obs_json}");
+    let rules: Vec<&str> = arr.iter().filter_map(|row| row["rule"].as_str()).collect();
+    assert_eq!(rules.iter().filter(|&&r| r == "_unmatched").count(), 2);
+    assert_eq!(rules.iter().filter(|&&r| r == "_ignored").count(), 1);
+    assert_eq!(rules.iter().filter(|&&r| r == "_rejected").count(), 1);
+    for row in arr {
+        assert_eq!(row["phase"], "observation");
+        assert_eq!(row["undo_state"], "not_applied");
+        assert!(!row["source"].as_str().unwrap_or("").ends_with("temp.tmp"));
+    }
     Ok(())
 }

@@ -187,6 +187,8 @@ impl Config {
 pub struct Notices {
     // 修改点(Step 2): 统计目录监控自动整理成功次数，触发托盘反馈与历史页实时刷新。
     pub applied: usize,
+    // 修改点(Step 5): 标记有新历史/观测记录写入（无托盘弹窗，仅触发历史页实时刷新）。
+    pub history_changed: bool,
     pub reviews: usize,
     pub failures: usize,
     pub detail: Option<&'static str>,
@@ -575,12 +577,68 @@ impl Host {
                 Instant::now(),
             );
         }
-        let result = execution_result(id, &pending, selected, execution, notes);
+        let result = execution_result(id, &pending, selected.clone(), execution, notes);
+        // 修改点(Step 5 历史记录补全): 记录预览中未匹配规则及被用户取消勾选的文件到观测历史（独立 run，不影响撤销）。
+        let skipped_obs: Vec<_> = pending
+            .plan
+            .chains
+            .iter()
+            .enumerate()
+            .filter(|(idx, _)| !selected.contains(idx))
+            .map(|(_, chain)| {
+                if chain.steps.is_empty() {
+                    (
+                        chain.source.clone(),
+                        "_unmatched",
+                        LocalizedMessage::new("history.unmatched"),
+                    )
+                } else {
+                    (
+                        chain.source.clone(),
+                        "_rejected",
+                        LocalizedMessage::new("history.preview_unselected"),
+                    )
+                }
+            })
+            .collect();
+        if !skipped_obs.is_empty() {
+            let _ = self
+                .ledger
+                .record_observations(&pending.profile.id, now_ms(), &skipped_obs);
+        }
+        notes.history_changed = true;
         self.cache_drop_result(result.clone());
         Ok(result)
     }
     pub fn reject_pending_drop(&mut self, id: &str) -> Result<(), &'static str> {
-        self.take_pending(id).map(drop)
+        let pending = self.take_pending(id)?;
+        // 修改点(Step 5 历史记录补全): 取消整批预览时，将未匹配与已取消的条目写入观测历史。
+        let rejected_obs: Vec<_> = pending
+            .plan
+            .chains
+            .iter()
+            .map(|chain| {
+                if chain.steps.is_empty() {
+                    (
+                        chain.source.clone(),
+                        "_unmatched",
+                        LocalizedMessage::new("history.unmatched"),
+                    )
+                } else {
+                    (
+                        chain.source.clone(),
+                        "_rejected",
+                        LocalizedMessage::new("history.preview_rejected"),
+                    )
+                }
+            })
+            .collect();
+        if !rejected_obs.is_empty() {
+            let _ = self
+                .ledger
+                .record_observations(&pending.profile.id, now_ms(), &rejected_obs);
+        }
+        Ok(())
     }
 
     pub fn drop_execution_result(&self, id: &str) -> Option<DropExecutionResult> {
@@ -785,6 +843,8 @@ impl Host {
         let mut outcomes = vec![Outcome::Failed; inputs.len()];
         let mut selected = Vec::new();
         let mut reviews = Vec::new();
+        // 修改点(Step 5 历史记录补全): 收集拖放/发送/IPC 批次中未命中任何规则的文件。
+        let mut unmatched = Vec::new();
         for (ci, chain) in plan.chains.iter().enumerate() {
             let Some(&index) = indices.get(&chain.source.path) else {
                 notes.failures += 1;
@@ -800,10 +860,17 @@ impl Host {
                 reviews.push((index, chain.source.clone(), reason, None));
             } else if !chain.steps.is_empty() {
                 selected.push(ci);
+            } else {
+                unmatched.push((
+                    chain.source.clone(),
+                    "_unmatched",
+                    LocalizedMessage::new("history.unmatched"),
+                ));
             }
         }
         let c = &mut self.config;
         if !selected.is_empty() {
+            notes.history_changed = true;
             let execution = Executor::execute_auto_with_services(
                 &fs,
                 Some(self.services.as_ref()),
@@ -892,6 +959,15 @@ impl Host {
                 outcomes[index] = outcome;
             }
         }
+        // 修改点(Step 5 历史记录补全): 在独立观测 run 中记录未匹配规则的文件，确保不影响已执行 run 的撤销语义。
+        if !unmatched.is_empty()
+            && self
+                .ledger
+                .record_observations(id, now_ms(), &unmatched)
+                .is_ok_and(|run| run.is_some())
+        {
+            notes.history_changed = true;
+        }
         outcomes
     }
     pub fn paused(&self) -> bool {
@@ -914,6 +990,7 @@ impl Host {
         if paused || !c.watching {
             return;
         }
+        let before_id = self.ledger.latest_record_id().unwrap_or(0);
         notes.consume(c.scheduler.poll_and_schedule(
             &mut c.engine,
             Instant::now(),
@@ -926,6 +1003,10 @@ impl Host {
                 services: Some(self.services.as_ref()),
             },
         ));
+        let after_id = self.ledger.latest_record_id().unwrap_or(before_id);
+        if after_id > before_id {
+            notes.history_changed = true;
+        }
     }
 }
 

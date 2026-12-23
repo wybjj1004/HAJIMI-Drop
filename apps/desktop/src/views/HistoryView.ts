@@ -1,13 +1,23 @@
 import { translator, type Locale } from "../i18n";
-import { historyFilter, operations as api, type Row, undoHint, type UndoOutcome } from "../api/operations";
+import {
+  historyFilter,
+  type HistoryStatusGroup,
+  operations as api,
+  type Row,
+  undoHint,
+  type UndoOutcome,
+} from "../api/operations";
 import { badge, banner, button, field, group, icon, message, node, pathFlow } from "./panel";
 import { formatLocalizedMessage, statusTone, undoStatusCapsule } from "./viewFormat";
 
 const root = document.querySelector<HTMLElement>("#history")!;
+const STATUS_GROUPS: readonly HistoryStatusGroup[] = ["all", "executed", "unmatched_ignored", "failed"];
 let locale: Locale;
 let rows: Row[] = [];
 let run: number | null = null;
 const fields = ["", "", "", ""];
+// 修改点(Step 5 历史记录补全): 新增状态分组筛选，支持一键切换「全部 / 已执行 / 未匹配与忽略 / 失败」。
+let statusGroup: HistoryStatusGroup = "all";
 let dateRangeOpen = false;
 let offset = 0;
 let confirmed: { run: number; id: number | null; anchor: number } | undefined;
@@ -15,6 +25,19 @@ let report: UndoOutcome | undefined;
 let busy = false;
 let failure: unknown;
 let loaded = false;
+
+function formatRuleLabel(t: ReturnType<typeof translator>, row: Row): string {
+  switch (row.rule) {
+    case "_unmatched":
+      return t("journal.rule_unmatched");
+    case "_ignored":
+      return t("journal.rule_ignored");
+    case "_rejected":
+      return t("journal.rule_rejected");
+    default:
+      return `${row.profile_id} / ${row.rule}`;
+  }
+}
 
 async function query(next = 0, undo = false) {
   if (busy) return;
@@ -26,7 +49,7 @@ async function query(next = 0, undo = false) {
   rows = [];
   draw();
   try {
-    const filter = historyFilter(fields[0], fields[1], fields[2], fields[3], run, next);
+    const filter = historyFilter(fields[0], fields[1], fields[2], fields[3], run, next, statusGroup);
     if (undo && request) report = await api.undo(request.run, request.id);
     rows = await api.history(filter);
     offset = next;
@@ -78,6 +101,7 @@ function draw() {
   const clearBtn = button(t("journal.clear"), () => {
     fields.fill("");
     run = null;
+    statusGroup = "all";
     dateRangeOpen = false;
     void query();
   });
@@ -93,6 +117,23 @@ function draw() {
     filterBar.append(badge(t("journal.run", { run }), "accent", "mono-badge"));
   }
   filterCard.append(filterBar);
+
+  // 修改点(Step 5): 4 档紧凑状态分组筛选（全部 / 已执行 / 未匹配与忽略 / 失败）。
+  const statusBar = node("div", "", "segmented-radio-group history-status-filter");
+  statusBar.setAttribute("role", "radiogroup");
+  for (const grp of STATUS_GROUPS) {
+    const btn = node("button", t(`journal.filter_${grp}`), "segmented-radio-btn");
+    btn.type = "button";
+    btn.setAttribute("role", "radio");
+    btn.setAttribute("aria-checked", String(statusGroup === grp));
+    btn.onclick = () => {
+      if (statusGroup === grp) return;
+      statusGroup = grp;
+      void query(0);
+    };
+    statusBar.append(btn);
+  }
+  filterCard.append(statusBar);
 
   if (showDates) {
     const dateRow = node("div", "", "history-date-row");
@@ -167,8 +208,9 @@ function draw() {
     );
     const capsule = undoStatusCapsule(row);
     const headRight = node("div", "", "history-head-badges");
+    const phaseTone = row.phase === "undo" ? "accent" : row.phase === "observation" ? "caution" : "neutral";
     headRight.append(
-      badge(t(`journal.${row.phase}`), row.phase === "undo" ? "accent" : "neutral"),
+      badge(t(`journal.${row.phase}`), phaseTone),
       badge(t(`status.${row.status}`), statusTone(row.status)),
       badge(t(capsule.key), capsule.tone, "undo-capsule"),
     );
@@ -177,8 +219,8 @@ function draw() {
     const body = node("div", "", "history-card-body");
     const actionLine = node("div", "", "history-action-line");
     actionLine.append(
-      node("strong", t(row.action)),
-      badge(`${row.profile_id} / ${row.rule}`, "neutral", "mono-badge"),
+      node("strong", row.phase === "observation" ? formatRuleLabel(t, row) : t(row.action)),
+      badge(formatRuleLabel(t, row), row.phase === "observation" ? "caution" : "neutral", "mono-badge"),
     );
     if (row.committed) actionLine.append(badge(t("settings.preview_committed"), "ok"));
     body.append(actionLine, pathFlow(row.source, row.target ?? undefined));
@@ -241,6 +283,15 @@ export function loadHistory(id?: number): Promise<void> {
   if (busy) return Promise.resolve();
   loaded = true;
   run = id ?? null;
-  if (id !== undefined) fields.fill("");
+  if (id !== undefined) {
+    fields.fill("");
+    statusGroup = "all";
+  }
   return query();
+}
+
+// 修改点(Step 5): 供 host-state-changed("history") 在当前页自动刷新最新历史与观测记录。
+export function refreshHistoryIfLoaded(): Promise<void> {
+  if (!loaded || busy || confirmed) return Promise.resolve();
+  return query(offset);
 }

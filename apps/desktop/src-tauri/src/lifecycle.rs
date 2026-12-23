@@ -419,7 +419,8 @@ pub async fn dismiss_drop_execution_result(
 }
 
 #[tauri::command(async)]
-pub async fn approve_drop_preview(
+pub async fn approve_drop_preview<R: tauri::Runtime>(
+    app: tauri::AppHandle<R>,
     host: tauri::State<'_, DesktopHost>,
     id: String,
     selected_ids: Vec<usize>,
@@ -429,18 +430,22 @@ pub async fn approve_drop_preview(
         .0
         .upgrade()
         .ok_or_else(|| "drop.preview_unavailable".to_owned())?;
-    tauri::async_runtime::spawn_blocking(move || {
+    let result = tauri::async_runtime::spawn_blocking(move || {
         let mut host = shared.try_lock().map_err(|_| "ipc.busy".to_owned())?;
         let mut notes = Notices::default();
         host.approve_pending_drop(&id, selected_ids, approved_high_risk_ids, &mut notes)
             .map_err(str::to_owned)
     })
     .await
-    .map_err(|_| "drop.preview_unavailable".to_owned())?
+    .map_err(|_| "drop.preview_unavailable".to_owned())??;
+    // 修改点(Step 5): 预览确认执行后通知历史页实时刷新。
+    emit_host_state_changed(&app, "history");
+    Ok(result)
 }
 
 #[tauri::command(async)]
-pub async fn reject_drop_preview(
+pub async fn reject_drop_preview<R: tauri::Runtime>(
+    app: tauri::AppHandle<R>,
     host: tauri::State<'_, DesktopHost>,
     id: String,
 ) -> Result<(), String> {
@@ -453,7 +458,10 @@ pub async fn reject_drop_preview(
         host.reject_pending_drop(&id).map_err(str::to_owned)
     })
     .await
-    .map_err(|_| "drop.preview_unavailable".to_owned())?
+    .map_err(|_| "drop.preview_unavailable".to_owned())??;
+    // 修改点(Step 5): 预览取消写入观测记录后通知历史页实时刷新。
+    emit_host_state_changed(&app, "history");
+    Ok(())
 }
 
 impl DesktopHost {
@@ -636,8 +644,8 @@ fn notify(app: &AppHandle, notes: Notices) {
     if notes.reviews > 0 {
         emit_host_state_changed(app, "reviews");
     }
-    // 修改点(Step 2): 自动整理成功后广播历史页实时刷新，并触发托盘完成通知。
-    if notes.applied > 0 {
+    // 修改点(Step 2 & Step 5): 有新历史/观测记录或自动整理完成时通知历史页实时刷新。
+    if notes.applied > 0 || notes.history_changed {
         emit_host_state_changed(app, "history");
     }
     if notes.applied == 0 && notes.reviews == 0 && notes.failures == 0 && notes.detail.is_none() {
