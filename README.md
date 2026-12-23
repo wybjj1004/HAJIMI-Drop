@@ -86,6 +86,16 @@ cargo run -p hajimi-cli -- run --config <profile.json> --apply <paths...>
 pwsh -File apps/desktop/scripts/package-windows-release.ps1
 ```
 
+## GitHub Actions 自动构建与发布
+
+仓库内置 [`.github/workflows/release.yml`](.github/workflows/release.yml)，支持两种触发方式：
+
+- **手动触发（Actions → Build and Release Windows → Run workflow）**：
+  - 可在页面下拉框选择分支，或在 `ref` 中手动填写任意分支名、40 位完整提交 SHA 或短 SHA。
+  - 在 `release_tag` 中自定义发布编号（如 `v1.0`、`v1.0.1`、`beta`、`v1.0.1-beta.1`），含 `alpha`/`beta`/`rc`/`dev`/`preview`/`nightly` 时默认自动标记为 **Pre-release**，同名标签重复触发时自动更新标签指向并覆盖资产。
+  - 可选是否先运行完整 CI 检查、是否保存为草稿及附加自定义更新说明。
+- **标签触发**：推送 `v*` 格式标签自动执行完整 Windows CI 校验、打包 NSIS 安装包 + 便携 ZIP + `SHA256SUMS.txt` 并创建 GitHub Release。
+
 ## 常用文档
 
 - [设计文档](docs/specs/2026-12-12-hajimi-drop-design.md)

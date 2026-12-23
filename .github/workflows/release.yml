@@ -1,0 +1,298 @@
+# 修改点(GitHub Actions 自动构建与发布 Release):
+# 支持手动触发(workflow_dispatch)指定分支/提交 SHA、自定义版本编号(如 v1.0、v1.0.1、beta、v1.0.1-beta.1)、
+# 自动/手动标记 Pre-release 与草稿，并兼容推送 v* 标签自动构建发布 Windows 安装包、便携 ZIP 与 SHA256 校验和。
+name: Build and Release Windows
+
+on:
+  workflow_dispatch:
+    inputs:
+      ref:
+        description: "要构建的分支名或提交 SHA（留空则使用上方选择的分支）"
+        required: false
+        default: ""
+        type: string
+      release_tag:
+        description: "发布编号 / Tag（例如 v1.0、v1.0.1、beta、v1.0.1-beta.1）"
+        required: true
+        default: "v1.0.1"
+        type: string
+      prerelease:
+        description: "预发布标记（auto：编号含 alpha/beta/rc/dev/preview/nightly 自动标记）"
+        required: false
+        default: "auto"
+        type: choice
+        options:
+          - auto
+          - "true"
+          - "false"
+      draft:
+        description: "先创建为草稿 Release（检查后再手动公开）"
+        required: false
+        default: false
+        type: boolean
+      run_tests:
+        description: "发布前运行完整 Windows CI 检查（单测、格式、Clippy、全量测试）"
+        required: false
+        default: true
+        type: boolean
+      release_notes:
+        description: "自定义发布说明（可选，留空自动生成变更日志）"
+        required: false
+        default: ""
+        type: string
+  push:
+    tags:
+      - "v*"
+
+permissions:
+  contents: write
+
+concurrency:
+  group: release-${{ github.event_name == 'workflow_dispatch' && inputs.release_tag || github.ref_name }}
+  cancel-in-progress: false
+
+jobs:
+  build-and-release:
+    name: Windows x64 Build & Release
+    runs-on: windows-latest
+    defaults:
+      run:
+        shell: pwsh
+    steps:
+      # 安全校验：所有手动输入一律经环境变量传入并做严格白名单检查，防止命令/路径注入
+      - name: Validate release parameters
+        id: meta
+        env:
+          EVENT_NAME: ${{ github.event_name }}
+          INPUT_REF: ${{ inputs.ref }}
+          INPUT_TAG: ${{ inputs.release_tag }}
+          INPUT_PRERELEASE: ${{ inputs.prerelease }}
+          INPUT_DRAFT: ${{ inputs.draft }}
+          INPUT_RUN_TESTS: ${{ inputs.run_tests }}
+          GITHUB_REF_NAME: ${{ github.ref_name }}
+          GITHUB_REF: ${{ github.ref }}
+        run: |
+          $ErrorActionPreference = 'Stop'
+          Set-StrictMode -Version Latest
+
+          if ($env:EVENT_NAME -eq 'workflow_dispatch') {
+            $tag = $env:INPUT_TAG.Trim()
+            $targetRef = $env:INPUT_REF.Trim()
+            if ([string]::IsNullOrWhiteSpace($targetRef)) {
+              $targetRef = $env:GITHUB_REF_NAME
+            }
+            $preMode = if ([string]::IsNullOrWhiteSpace($env:INPUT_PRERELEASE)) { 'auto' } else { $env:INPUT_PRERELEASE.Trim() }
+            $isDraft = ($env:INPUT_DRAFT -eq 'true')
+            $runTests = ($env:INPUT_RUN_TESTS -ne 'false')
+          } else {
+            $tag = $env:GITHUB_REF_NAME.Trim()
+            $targetRef = $env:GITHUB_REF
+            $preMode = 'auto'
+            $isDraft = $false
+            $runTests = $true
+          }
+
+          if ($tag -notmatch '^[A-Za-z0-9][A-Za-z0-9._+-]{0,63}$' -or $tag.Contains('..') -or $tag.EndsWith('.lock')) {
+            throw "Invalid release_tag '$tag': only [A-Za-z0-9._+-] allowed, no '..' or trailing '.lock'."
+          }
+
+          if ($targetRef -notmatch '^[A-Za-z0-9._/@~^-]{1,128}$' -or $targetRef.Contains('..') -or $targetRef.Contains('@{') -or $targetRef.StartsWith('-')) {
+            throw "Invalid target ref '$targetRef'."
+          }
+
+          $isPrerelease = switch ($preMode) {
+            'true'  { $true }
+            'false' { $false }
+            default { $tag -match '(?i)(^|[-._+])(alpha|beta|rc|dev|preview|nightly)($|[-._+0-9])' }
+          }
+
+          $isShortSha = ($targetRef -match '^[0-9a-fA-F]{7,39}$')
+          $checkoutRef = if ($isShortSha) { '' } else { $targetRef }
+
+          "release_tag=$tag" | Out-File -FilePath $env:GITHUB_OUTPUT -Append -Encoding utf8
+          "target_ref=$targetRef" | Out-File -FilePath $env:GITHUB_OUTPUT -Append -Encoding utf8
+          "checkout_ref=$checkoutRef" | Out-File -FilePath $env:GITHUB_OUTPUT -Append -Encoding utf8
+          "is_short_sha=$($isShortSha.ToString().ToLowerInvariant())" | Out-File -FilePath $env:GITHUB_OUTPUT -Append -Encoding utf8
+          "is_prerelease=$($isPrerelease.ToString().ToLowerInvariant())" | Out-File -FilePath $env:GITHUB_OUTPUT -Append -Encoding utf8
+          "is_draft=$($isDraft.ToString().ToLowerInvariant())" | Out-File -FilePath $env:GITHUB_OUTPUT -Append -Encoding utf8
+          "run_tests=$($runTests.ToString().ToLowerInvariant())" | Out-File -FilePath $env:GITHUB_OUTPUT -Append -Encoding utf8
+
+          Write-Host "Release Tag : $tag"
+          Write-Host "Target Ref  : $targetRef"
+          Write-Host "Short SHA   : $isShortSha"
+          Write-Host "Pre-release : $isPrerelease"
+          Write-Host "Draft       : $isDraft"
+          Write-Host "Run Tests   : $runTests"
+
+      - name: Checkout target branch or commit SHA
+        uses: actions/checkout@v4
+        with:
+          ref: ${{ steps.meta.outputs.checkout_ref }}
+          fetch-depth: 0
+
+      - name: Resolve checked-out commit SHA
+        id: git
+        env:
+          TARGET_REF: ${{ steps.meta.outputs.target_ref }}
+          IS_SHORT_SHA: ${{ steps.meta.outputs.is_short_sha }}
+        run: |
+          $ErrorActionPreference = 'Stop'
+          if ($env:IS_SHORT_SHA -eq 'true') {
+            git fetch --all --tags
+            git checkout --detach $env:TARGET_REF
+            if ($LASTEXITCODE -ne 0) { throw "Failed to checkout short SHA '$env:TARGET_REF'" }
+          }
+          $fullSha = (git rev-parse HEAD).Trim()
+          $shortSha = (git rev-parse --short HEAD).Trim()
+          "full_sha=$fullSha" | Out-File -FilePath $env:GITHUB_OUTPUT -Append -Encoding utf8
+          "short_sha=$shortSha" | Out-File -FilePath $env:GITHUB_OUTPUT -Append -Encoding utf8
+          Write-Host "Checked out commit: $fullSha ($shortSha)"
+
+      - name: Setup pnpm
+        uses: pnpm/action-setup@v4
+        with:
+          version: 10.26.2
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: "24"
+          cache: pnpm
+          cache-dependency-path: apps/desktop/pnpm-lock.yaml
+
+      - name: Setup Rust stable toolchain
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          components: rustfmt, clippy
+
+      - name: Cache Cargo dependencies and build artifacts
+        uses: Swatinem/rust-cache@v2
+
+      - name: Install frontend dependencies (locked)
+        run: pnpm --dir apps/desktop install --frozen-lockfile
+
+      # 先在线预拉取 Cargo.lock 锁定依赖，后续 CI 与打包脚本即可原样复用 --offline --locked 约束
+      - name: Fetch locked Cargo dependencies
+        run: cargo fetch --locked
+
+      - name: Run full Windows CI gate
+        if: steps.meta.outputs.run_tests == 'true'
+        run: pwsh -File apps/desktop/scripts/windows-ci.ps1
+
+      - name: Build and package Windows Release artifacts
+        env:
+          RELEASE_TAG: ${{ steps.meta.outputs.release_tag }}
+        run: |
+          $ErrorActionPreference = 'Stop'
+          Set-StrictMode -Version Latest
+
+          $outDir = Join-Path $PWD "dist/release-$env:RELEASE_TAG"
+          pwsh -File apps/desktop/scripts/package-windows-release.ps1 -Version $env:RELEASE_TAG -OutDir $outDir
+
+          # 统一 NSIS 安装包命名带上本次发布编号（与便携 ZIP 保持一致），并重新生成与复核 SHA256SUMS.txt
+          $installer = @(Get-ChildItem -Path $outDir -Filter '*.exe' | Sort-Object LastWriteTime -Descending)
+          if ($installer.Count -eq 0) {
+            throw "Expected NSIS installer .exe in $outDir"
+          }
+          $desiredSetupName = "HAJIMI-Drop-$env:RELEASE_TAG-windows-x64-setup.exe"
+          $desiredSetupPath = Join-Path $outDir $desiredSetupName
+          if ($installer[0].Name -ne $desiredSetupName) {
+            Move-Item -Path $installer[0].FullName -Destination $desiredSetupPath -Force
+          }
+
+          $releaseFiles = @(Get-ChildItem -Path $outDir -File | Where-Object { $_.Name -ne 'SHA256SUMS.txt' } | Sort-Object Name)
+          $sumLines = [System.Collections.Generic.List[string]]::new()
+          foreach ($f in $releaseFiles) {
+            $hash = (Get-FileHash -Algorithm SHA256 -Path $f.FullName).Hash.ToLowerInvariant()
+            $sumLines.Add("$hash  $($f.Name)")
+          }
+          $sumsPath = Join-Path $outDir 'SHA256SUMS.txt'
+          $sumLines | Set-Content -Path $sumsPath -Encoding utf8NoBOM
+
+          Write-Host "==> Final Release Assets:"
+          Get-ChildItem -Path $outDir | Format-Table Name, Length -AutoSize
+          Write-Host "==> SHA256SUMS.txt:"
+          Get-Content -Path $sumsPath
+
+      - name: Upload workflow artifact backup
+        uses: actions/upload-artifact@v4
+        with:
+          name: HAJIMI-Drop-${{ steps.meta.outputs.release_tag }}-windows-x64
+          path: dist/release-${{ steps.meta.outputs.release_tag }}/*
+          retention-days: 14
+          if-no-files-found: error
+
+      - name: Publish GitHub Release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RELEASE_TAG: ${{ steps.meta.outputs.release_tag }}
+          TARGET_REF: ${{ steps.meta.outputs.target_ref }}
+          FULL_SHA: ${{ steps.git.outputs.full_sha }}
+          SHORT_SHA: ${{ steps.git.outputs.short_sha }}
+          IS_PRERELEASE: ${{ steps.meta.outputs.is_prerelease }}
+          IS_DRAFT: ${{ steps.meta.outputs.is_draft }}
+          CUSTOM_NOTES: ${{ inputs.release_notes }}
+        run: |
+          $ErrorActionPreference = 'Stop'
+          Set-StrictMode -Version Latest
+
+          $outDir = Join-Path $PWD "dist/release-$env:RELEASE_TAG"
+          $assets = @(Get-ChildItem -Path $outDir -File | Sort-Object Name | ForEach-Object { $_.FullName })
+          if ($assets.Count -eq 0) {
+            throw "No release assets found under $outDir"
+          }
+
+          $sumsContent = (Get-Content -Path (Join-Path $outDir 'SHA256SUMS.txt') -Raw).Trim()
+          $notesLines = [System.Collections.Generic.List[string]]::new()
+          if (-not [string]::IsNullOrWhiteSpace($env:CUSTOM_NOTES)) {
+            $notesLines.Add($env:CUSTOM_NOTES.Trim())
+            $notesLines.Add("")
+          }
+          $notesLines.Add("### 构建信息")
+          $notesLines.Add("- **版本编号**：``$env:RELEASE_TAG``")
+          $notesLines.Add("- **来源引用**：``$env:TARGET_REF``")
+          $notesLines.Add("- **提交 SHA**：``$env:FULL_SHA``")
+          $notesLines.Add("")
+          $notesLines.Add("### SHA-256 校验和")
+          $notesLines.Add('```text')
+          $notesLines.Add($sumsContent)
+          $notesLines.Add('```')
+
+          $notesFile = Join-Path $env:RUNNER_TEMP "release-notes-$env:RELEASE_TAG.md"
+          $notesLines | Set-Content -Path $notesFile -Encoding utf8NoBOM
+
+          # 检查同名 Tag 的 Release 是否已存在（例如反复更新 beta 预发布包）
+          $ErrorActionPreference = 'Continue'
+          gh release view $env:RELEASE_TAG *> $null
+          $releaseExists = ($LASTEXITCODE -eq 0)
+          $ErrorActionPreference = 'Stop'
+
+          if ($releaseExists) {
+            Write-Host "Release '$env:RELEASE_TAG' already exists; updating tag to $env:FULL_SHA and replacing assets..."
+            git tag -f $env:RELEASE_TAG $env:FULL_SHA
+            git push origin "refs/tags/$env:RELEASE_TAG" --force
+            gh release upload $env:RELEASE_TAG @assets --clobber
+
+            $editArgs = @(
+              'release', 'edit', $env:RELEASE_TAG,
+              '--title', "HAJIMI-Drop $env:RELEASE_TAG",
+              '--notes-file', $notesFile
+            )
+            if ($env:IS_PRERELEASE -eq 'true') { $editArgs += '--prerelease' } else { $editArgs += '--prerelease=false' }
+            if ($env:IS_DRAFT -eq 'true') { $editArgs += '--draft' } else { $editArgs += '--draft=false' }
+            & gh @editArgs
+            if ($LASTEXITCODE -ne 0) { throw "gh release edit failed ($LASTEXITCODE)" }
+          } else {
+            Write-Host "Creating new Release '$env:RELEASE_TAG' targeting $env:FULL_SHA..."
+            $createArgs = @(
+              'release', 'create', $env:RELEASE_TAG,
+              '--target', $env:FULL_SHA,
+              '--title', "HAJIMI-Drop $env:RELEASE_TAG",
+              '--notes-file', $notesFile,
+              '--generate-notes'
+            )
+            if ($env:IS_PRERELEASE -eq 'true') { $createArgs += '--prerelease' }
+            if ($env:IS_DRAFT -eq 'true') { $createArgs += '--draft' }
+            & gh @createArgs @assets
+            if ($LASTEXITCODE -ne 0) { throw "gh release create failed ($LASTEXITCODE)" }
+          }
