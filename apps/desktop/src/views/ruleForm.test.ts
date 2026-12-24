@@ -258,6 +258,10 @@ test("placeholder insertion and native folder pick helpers preserve cursor and p
   assert.deepEqual(PLACEHOLDER_GROUPS.map((g) => g.id), ["file", "date", "exif", "id3", "meta"]);
   const allTokens = PLACEHOLDER_GROUPS.flatMap((g) => g.items.map((item) => item.token));
   for (const required of [
+    "{name:lower}",
+    "{name:upper}",
+    "{ext:lower}",
+    "{counter:04}",
     "{exif:make}",
     "{exif:model}",
     "{exif:date}",
@@ -270,10 +274,17 @@ test("placeholder insertion and native folder pick helpers preserve cursor and p
   ]) {
     assert.ok(allTokens.includes(required), `missing placeholder token ${required}`);
   }
+  // 修改点(Phase B4 测试): 验证全部占位符 labelKey 在内置中英文 locale 中均有定义
+  const zhRules = JSON.parse(readFileSync(new URL("../../../../locales/zh-CN.json", import.meta.url), "utf8")).rules;
+  const enRules = JSON.parse(readFileSync(new URL("../../../../locales/en-US.json", import.meta.url), "utf8")).rules;
+  const lookup = (obj: Record<string, unknown>, key: string) =>
+    key.replace(/^rules\./, "").split(".").reduce<unknown>((cur, seg) => (cur && typeof cur === "object" ? (cur as Record<string, unknown>)[seg] : undefined), obj);
   for (const group of PLACEHOLDER_GROUPS) {
     assert.ok(group.items.length > 0);
     for (const item of group.items) {
       assert.match(item.token, /^\{[a-z0-9]+(?::[a-zA-Z0-9\-_. ]+)?\}$/);
+      assert.equal(typeof lookup(zhRules, item.labelKey), "string", `missing zh-CN key ${item.labelKey}`);
+      assert.equal(typeof lookup(enRules, item.labelKey), "string", `missing en-US key ${item.labelKey}`);
     }
   }
 

@@ -22,7 +22,11 @@ export const PLACEHOLDER_GROUPS: readonly PlaceholderGroup[] = [
     items: [
       { token: "{filename}", labelKey: "rules.filename", example: "report.pdf" },
       { token: "{name}", labelKey: "rules.name", example: "report" },
+      // 修改点(Phase B4): 暴露常用大小写修饰符供一键插入
+      { token: "{name:lower}", labelKey: "rules.placeholder_name_lower", example: "report" },
+      { token: "{name:upper}", labelKey: "rules.placeholder_name_upper", example: "REPORT" },
       { token: "{ext}", labelKey: "rules.ext", example: "pdf" },
+      { token: "{ext:lower}", labelKey: "rules.placeholder_ext_lower", example: "pdf" },
       { token: "{parent}", labelKey: "rules.parent", example: "Downloads" },
     ],
   },
@@ -65,6 +69,8 @@ export const PLACEHOLDER_GROUPS: readonly PlaceholderGroup[] = [
     labelKey: "rules.placeholder_group_meta",
     items: [
       { token: "{counter}", labelKey: "rules.counter", example: "1" },
+      // 修改点(Phase B4): 暴露 4 位零填充序号占位符
+      { token: "{counter:04}", labelKey: "rules.placeholder_counter_pad4", example: "0001" },
       { token: "{hash}", labelKey: "rules.hash", example: "a1b2c3d4" },
     ],
   },

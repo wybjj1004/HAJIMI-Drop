@@ -54,10 +54,18 @@ impl ExifTemplateField {
     }
 }
 
+// 修改点(Phase B4): 模板字段常用大小写修饰符（lower / upper）
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum TextTransform {
+    Lower,
+    Upper,
+}
+
 #[derive(Debug, Clone)]
 enum Part {
     Literal(String),
-    Field(String),
+    Field(String, Option<TextTransform>),
+    Counter(Option<usize>),
     Date { field: String, format: String },
     Id3(AudioTagField),
     Exif(ExifTemplateField),
@@ -75,7 +83,7 @@ impl Template {
     pub fn uses_hash(&self) -> bool {
         self.parts
             .iter()
-            .any(|part| matches!(part, Part::Field(field) if field == "hash"))
+            .any(|part| matches!(part, Part::Field(field, _) if field == "hash"))
     }
 
     /// Returns `true` if the parsed template AST contains any `{id3:*}` placeholder
@@ -167,11 +175,39 @@ impl Template {
                         }
                     };
                     parts.push(Part::Exif(exif_field));
-                } else if matches!(
-                    field,
-                    "name" | "ext" | "filename" | "parent" | "counter" | "hash"
-                ) {
-                    parts.push(Part::Field(field.into()));
+                } else if field == "counter" {
+                    parts.push(Part::Counter(None));
+                } else if kind == "counter" && !format.is_empty() {
+                    // 修改点(Phase B4 + A-P1-6): 支持 {counter:0N} 零填充宽度（1..=12，例如 {counter:04} -> 0001），拒绝多余前导零如 {counter:004}
+                    let width = format
+                        .strip_prefix('0')
+                        .filter(|s| {
+                            !s.is_empty()
+                                && !s.starts_with('0')
+                                && s.bytes().all(|b| b.is_ascii_digit())
+                        })
+                        .and_then(|s| s.parse::<usize>().ok())
+                        .filter(|w| (1..=12).contains(w));
+                    if let Some(width) = width {
+                        parts.push(Part::Counter(Some(width)));
+                    } else {
+                        let mut error =
+                            message("template.placeholder_unknown", "position", json!(position));
+                        error.params.insert("placeholder".into(), json!(field));
+                        return Err(error.into());
+                    }
+                } else if matches!(field, "name" | "ext" | "filename" | "parent" | "hash") {
+                    parts.push(Part::Field(field.into(), None));
+                } else if matches!(kind, "name" | "ext" | "filename" | "parent")
+                    && matches!(format, "lower" | "upper")
+                {
+                    // 修改点(Phase B4): 支持 {name:lower} / {name:upper} / {ext:lower} 等大小写修饰符
+                    let transform = if format == "lower" {
+                        TextTransform::Lower
+                    } else {
+                        TextTransform::Upper
+                    };
+                    parts.push(Part::Field(kind.into(), Some(transform)));
                 } else {
                     let mut error =
                         message("template.placeholder_unknown", "position", json!(position));
@@ -223,7 +259,24 @@ impl Template {
                     }
                     continue;
                 }
-                Part::Field(field) => (field.as_str(), field_value(context, field)?),
+                Part::Field(field, transform) => {
+                    let mut value = field_value(context, field)?;
+                    if let Some(t) = transform {
+                        value = match t {
+                            TextTransform::Lower => value.to_lowercase(),
+                            TextTransform::Upper => value.to_uppercase(),
+                        };
+                    }
+                    (field.as_str(), value)
+                }
+                Part::Counter(pad_width) => {
+                    let counter = context.counter.ok_or_else(|| missing("counter"))?;
+                    let formatted = match pad_width {
+                        Some(width) => format!("{counter:0width$}"),
+                        None => counter.to_string(),
+                    };
+                    ("counter", formatted)
+                }
                 Part::Date { field, format } => {
                     let date = match field.as_str() {
                         "date" => context.date,

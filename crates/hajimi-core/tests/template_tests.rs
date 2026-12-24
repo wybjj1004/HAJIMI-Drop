@@ -375,6 +375,58 @@ fn empty_extension_cannot_erase_a_destination_component_or_change_its_root() -> 
     Ok(())
 }
 
+// 修改点(Phase B4 测试): 验证 {counter:0N} 补零与 {name:lower|upper} / {ext:lower|upper} 修饰符及非法宽度拒绝
+#[test]
+fn counter_padding_and_case_modifiers_work_and_reject_invalid_specs() -> TestResult {
+    let ctx = TemplateContext {
+        filename: "Report_FINAL.PDF",
+        parent: Some("MyDocs"),
+        counter: Some(7),
+        ..context()
+    };
+    assert_eq!(
+        expand(
+            "{counter:04}-{name:lower}.{ext:lower}",
+            TemplateMode::Rename,
+            &ctx
+        )?,
+        "0007-report_final.pdf"
+    );
+    assert_eq!(
+        expand(
+            "{parent:upper}/{counter:02}_{filename:upper}",
+            TemplateMode::Destination,
+            &ctx
+        )?,
+        "MYDOCS/07_REPORT_FINAL.PDF"
+    );
+    assert_eq!(
+        expand(
+            "{counter:02}",
+            TemplateMode::Rename,
+            &TemplateContext {
+                counter: Some(123),
+                ..ctx
+            }
+        )?,
+        "123"
+    );
+    for invalid in [
+        "{counter:0}",
+        "{counter:00}",
+        "{counter:004}",
+        "{counter:013}",
+        "{counter:4}",
+        "{name:trim}",
+    ] {
+        let err = Template::parse(invalid)
+            .err()
+            .ok_or("expected unknown placeholder error")?;
+        assert_eq!(err.message.key, "template.placeholder_unknown", "{invalid}");
+    }
+    Ok(())
+}
+
 #[test]
 fn all_template_messages_have_bilingual_keys_and_exact_structured_params() -> TestResult {
     let en: Value = serde_json::from_str(include_str!("../../../locales/en-US.json"))?;
