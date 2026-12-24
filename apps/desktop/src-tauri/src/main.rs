@@ -50,6 +50,13 @@ fn register<R: tauri::Runtime>(builder: tauri::Builder<R>, paths: DataPaths) -> 
             // 修改点(S7-01): 注册精确去重扫描与安全移入回收站 IPC 命令
             lifecycle::scan_duplicates,
             lifecycle::trash_duplicates,
+            // 修改点(S7-02): 注册轻量暂存篮 IPC 命令
+            lifecycle::get_basket,
+            lifecycle::set_basket_collecting,
+            lifecycle::add_basket_paths,
+            lifecycle::remove_basket_path,
+            lifecycle::clear_basket,
+            lifecycle::flush_basket_to_preview,
             lifecycle::get_profiles,
             lifecycle::save_profile,
             lifecycle::select_profile,

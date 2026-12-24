@@ -1,6 +1,8 @@
 //! Cross-platform core models, planning, and verified filesystem operation contracts.
 
 pub mod archive;
+// 修改点(S7-02): 新增轻量内存暂存篮模块
+pub mod basket;
 pub mod crypto;
 // 修改点(S7-01): 新增精确去重扫描与安全回收站清理计划模块
 pub mod dedup;

@@ -225,6 +225,8 @@
     "watches": "目录监控",
     "review": "待审队列",
     "review_pending": "{count} 项待审",
+    "basket": "暂存篮",
+    "basket_count": "已暂存 {count} 项",
     "dedup": "重复清理",
     "history": "历史与撤销",
     "settings": "通用设置"
@@ -1098,6 +1100,23 @@
     "io_error": "保存或读取更新临时文件时发生磁盘错误。",
     "no_staged_installer": "当前会话中没有已校验的暂存安装程序，请先下载并校验更新。",
     "launch_failed": "无法启动已校验的安装程序，请检查文件状态或稍后重试。"
+  },
+  "basket": {
+    "empty": "暂存篮为空，请先拖入或添加文件后再生成预览。",
+    "subtitle": "开启收集模式后，拖放到悬浮框的跨目录文件会先收集在此处，攒齐后统一生成单一预览并按当前配置整理。",
+    "collecting_toggle": "悬浮框拖放自动收集到暂存篮",
+    "collecting_on": "收集模式已开启：拖到悬浮框的文件会暂存在此，不会立即执行。",
+    "collecting_off": "收集模式已关闭：拖到悬浮框的文件将按原方式立即整理或预览。",
+    "add_folder": "添加文件夹",
+    "clear": "清空暂存篮",
+    "flush_preview": "生成统一预览",
+    "flushing": "正在生成统一预览…",
+    "flushed": "已将暂存批次提交至预览面板，请在页面顶部审阅并确认执行。",
+    "count_badge": "已收集 {count} / {max} 项",
+    "dir_badge": "文件夹",
+    "remove": "移除",
+    "empty_state": "暂存篮当前为空。可开启上方收集模式后从多个目录拖放到悬浮框，或点击「添加文件夹」手动加入。",
+    "load_failed": "无法读取暂存篮状态。"
   },
   "dedup": {
     "roots_required": "请至少选择一个本地文件夹进行去重扫描。",

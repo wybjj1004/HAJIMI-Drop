@@ -190,6 +190,13 @@ impl DesktopHost {
             return Err(Rejection::Busy);
         };
         let mut notes = Notices::default();
+        // 修改点(S7-02): 若开启暂存篮收集模式，拖放到悬浮框的路径暂存到内存批次，不立即执行也不拉起 WebView2
+        if host.is_basket_collecting() {
+            let _ = host.add_basket_paths(paths);
+            drop(host);
+            emit_host_state_changed(app, "basket");
+            return Ok(false);
+        }
         let settings =
             crate::drop_window::load_settings(&app.state::<DataPaths>().root.join("floating.json"));
         let preview = match settings {
@@ -1271,4 +1278,84 @@ pub async fn trash_duplicates<R: tauri::Runtime>(
         .await?;
     emit_host_state_changed(&app, "history");
     Ok(summary)
+}
+
+// 修改点(S7-02): 暴露轻量暂存篮查询、收集开关、增删清空与统一提交预览 IPC 命令
+#[tauri::command]
+pub async fn get_basket(
+    host: tauri::State<'_, DesktopHost>,
+) -> Result<hajimi_core::basket::BasketSnapshot, LocalizedMessage> {
+    host.with_host_async(|h| Ok(h.basket_snapshot())).await
+}
+
+#[tauri::command]
+pub async fn set_basket_collecting<R: tauri::Runtime>(
+    app: tauri::AppHandle<R>,
+    host: tauri::State<'_, DesktopHost>,
+    collecting: bool,
+) -> Result<hajimi_core::basket::BasketSnapshot, LocalizedMessage> {
+    let snap = host
+        .with_host_async(move |h| Ok(h.set_basket_collecting(collecting)))
+        .await?;
+    emit_host_state_changed(&app, "basket");
+    Ok(snap)
+}
+
+#[tauri::command]
+pub async fn add_basket_paths<R: tauri::Runtime>(
+    app: tauri::AppHandle<R>,
+    host: tauri::State<'_, DesktopHost>,
+    paths: Vec<String>,
+) -> Result<hajimi_core::basket::BasketSnapshot, LocalizedMessage> {
+    let normalized: Vec<PathBuf> = paths
+        .into_iter()
+        .map(|s| s.trim().to_owned())
+        .filter(|s| !s.is_empty())
+        .map(PathBuf::from)
+        .collect();
+    let snap = host
+        .with_host_async(move |h| Ok(h.add_basket_paths(normalized)))
+        .await?;
+    emit_host_state_changed(&app, "basket");
+    Ok(snap)
+}
+
+#[tauri::command]
+pub async fn remove_basket_path<R: tauri::Runtime>(
+    app: tauri::AppHandle<R>,
+    host: tauri::State<'_, DesktopHost>,
+    path: String,
+) -> Result<hajimi_core::basket::BasketSnapshot, LocalizedMessage> {
+    let snap = host
+        .with_host_async(move |h| Ok(h.remove_basket_path(&path)))
+        .await?;
+    emit_host_state_changed(&app, "basket");
+    Ok(snap)
+}
+
+#[tauri::command]
+pub async fn clear_basket<R: tauri::Runtime>(
+    app: tauri::AppHandle<R>,
+    host: tauri::State<'_, DesktopHost>,
+) -> Result<hajimi_core::basket::BasketSnapshot, LocalizedMessage> {
+    let snap = host.with_host_async(|h| Ok(h.clear_basket())).await?;
+    emit_host_state_changed(&app, "basket");
+    Ok(snap)
+}
+
+#[tauri::command]
+pub async fn flush_basket_to_preview<R: tauri::Runtime>(
+    app: tauri::AppHandle<R>,
+    host: tauri::State<'_, DesktopHost>,
+) -> Result<DropPreview, LocalizedMessage> {
+    let preview = host
+        .with_host_async(|h| {
+            let mut notes = Notices::default();
+            h.flush_basket_to_preview(&mut notes)
+                .map_err(hajimi_core::CoreError::from)
+        })
+        .await?;
+    emit_host_state_changed(&app, "basket");
+    let _ = app.emit("drop-preview", preview.clone());
+    Ok(preview)
 }

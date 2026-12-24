@@ -1,6 +1,7 @@
 //! The pipe only selects an already trusted profile. All authority stays on the host.
 use crate::paths::{entry, DataPaths};
 use hajimi_core::{
+    basket::{BasketSnapshot, StagingBasket},
     dedup::{build_dedup_trash_plan, scan_duplicates, DedupReport, DedupScanOptions},
     executor::{Executor, M2Services, Selection},
     fs_ops::{FsPlatform, NoCancellation, NodeKind},
@@ -291,6 +292,8 @@ pub struct Host {
     pending_order: VecDeque<String>,
     completed_drop: HashMap<String, DropExecutionResult>,
     completed_order: VecDeque<String>,
+    // 修改点(S7-02): 轻量内存暂存篮，跨目录攒批后统一生成单一 ExecutionPlan 预览
+    basket: StagingBasket,
 }
 struct PendingDrop {
     invalidated: bool,
@@ -387,6 +390,7 @@ impl Host {
             pending_order: VecDeque::new(),
             completed_drop: HashMap::new(),
             completed_order: VecDeque::new(),
+            basket: StagingBasket::default(),
         })
     }
     pub fn request(&mut self, request: Request, notes: &mut Notices) -> Response {
@@ -760,6 +764,60 @@ impl Host {
             skipped,
             reclaimed_bytes,
         })
+    }
+
+    // 修改点(S7-02): 轻量暂存篮 CRUD 与统一提交预览（仅预览成功才清空篮内清单，失败零丢失）
+    pub fn is_basket_collecting(&self) -> bool {
+        self.basket.is_collecting()
+    }
+
+    pub fn basket_snapshot(&self) -> BasketSnapshot {
+        self.basket.snapshot()
+    }
+
+    pub fn set_basket_collecting(&mut self, collecting: bool) -> BasketSnapshot {
+        self.basket.set_collecting(collecting);
+        self.basket.snapshot()
+    }
+
+    pub fn add_basket_paths(&mut self, paths: Vec<PathBuf>) -> BasketSnapshot {
+        let safe: Vec<PathBuf> = paths
+            .into_iter()
+            .filter(|p| {
+                !is_unsafe_external_path(p) && !path_overlaps_protected(p, &self.paths.root)
+            })
+            .collect();
+        let _ = self.basket.add_paths(&WindowsFs::new(), &safe);
+        self.basket.snapshot()
+    }
+
+    pub fn remove_basket_path(&mut self, path: &str) -> BasketSnapshot {
+        self.basket.remove_path(path);
+        self.basket.snapshot()
+    }
+
+    pub fn clear_basket(&mut self) -> BasketSnapshot {
+        self.basket.clear();
+        self.basket.snapshot()
+    }
+
+    pub fn flush_basket_to_preview(
+        &mut self,
+        notes: &mut Notices,
+    ) -> Result<DropPreview, LocalizedMessage> {
+        let paths = self.basket.paths();
+        if paths.is_empty() {
+            return Err(LocalizedMessage::new("basket.empty"));
+        }
+        match self.drop_paths(paths, true, notes) {
+            Some(preview) => {
+                self.basket.clear();
+                Ok(preview)
+            }
+            None => Err(LocalizedMessage::new(
+                notes.detail.unwrap_or("drop.planning_failed"),
+            )),
+        }
     }
 
     fn cache_drop_result(&mut self, result: DropExecutionResult) {

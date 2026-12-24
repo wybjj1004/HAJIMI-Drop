@@ -225,6 +225,8 @@
     "watches": "Watched Folders",
     "review": "Review Queue",
     "review_pending": "{count} pending",
+    "basket": "Staging Basket",
+    "basket_count": "{count} staged",
     "dedup": "Duplicate Cleaner",
     "history": "History & Undo",
     "settings": "Settings"
@@ -1098,6 +1100,23 @@
     "io_error": "A disk I/O error occurred while saving or reading the temporary update file.",
     "no_staged_installer": "No verified installer is staged in this session. Download and verify an update first.",
     "launch_failed": "Could not launch the verified installer. Check the staged file or try again."
+  },
+  "basket": {
+    "empty": "Staging basket is empty. Add or drop items before creating a preview.",
+    "subtitle": "When collecting is enabled, files dropped on the floating target from multiple folders are staged here until you trigger a single unified preview.",
+    "collecting_toggle": "Collect floating-target drops into staging basket",
+    "collecting_on": "Collecting enabled: drops on the floating target are staged here instead of running immediately.",
+    "collecting_off": "Collecting disabled: drops on the floating target organize or preview immediately as usual.",
+    "add_folder": "Add folder",
+    "clear": "Clear basket",
+    "flush_preview": "Build unified preview",
+    "flushing": "Building unified preview…",
+    "flushed": "Staged batch sent to the preview panel. Review and approve it at the top of the window.",
+    "count_badge": "{count} / {max} staged",
+    "dir_badge": "Folder",
+    "remove": "Remove",
+    "empty_state": "The staging basket is empty. Enable collecting and drop files from multiple folders onto the floating target, or click \"Add folder\".",
+    "load_failed": "Could not load staging basket state."
   },
   "dedup": {
     "roots_required": "Select at least one local folder to scan for duplicates.",

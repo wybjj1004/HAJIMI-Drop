@@ -1,8 +1,9 @@
 import { listen } from "@tauri-apps/api/event";
 import { isWatchesDirty, loadWatches, renderWatches } from "./views/WatchesView";
 import { loadHistory, refreshHistoryIfLoaded, renderHistory } from "./views/HistoryView";
-// 修改点(S7-01): 引入精确去重清理器视图
+// 修改点(S7-01 + S7-02): 引入精确去重清理器与轻量暂存篮视图
 import { renderDedup } from "./views/DedupView";
+import { loadBasket, renderBasket } from "./views/BasketView";
 import builtin from "../../../locales/zh-CN.json";
 import { listLocales, loadLocale, type Locale, type LocaleMeta, translator } from "./i18n";
 import { backupApi, integrationApi, startupApi, updaterApi } from "./api/dialogs";
@@ -68,12 +69,14 @@ const nav = document.querySelector<HTMLElement>("#main-nav")!;
 const tabs = [...document.querySelectorAll<HTMLButtonElement>(".sections button")];
 const pageTitle = document.querySelector<HTMLElement>("#page-title")!;
 const reviewBadge = document.querySelector<HTMLElement>("#review-badge")!;
+const basketBadge = document.querySelector<HTMLElement>("#basket-badge")!;
 const status = document.querySelector("#status")!;
 
 let current: Locale | undefined;
 let renderedLocale: Locale | undefined;
 let activePage = "rules";
 let reviewCount = 0;
+let basketCount = 0;
 let portableMode = false;
 let updaterState: UpdaterUiState = createUpdaterUiState();
 let updaterInfoRequest = 0;
@@ -281,6 +284,21 @@ async function refreshReviewBadge() {
   }
 }
 
+function renderBasketBadge(locale?: Locale) {
+  if (basketCount <= 0) {
+    basketBadge.hidden = true;
+    basketBadge.textContent = "";
+    basketBadge.removeAttribute("aria-label");
+    return;
+  }
+  const label = basketCount > 99 ? "99+" : String(basketCount);
+  basketBadge.textContent = label;
+  basketBadge.hidden = false;
+  if (locale) {
+    basketBadge.setAttribute("aria-label", translator(locale)("nav.basket_count", { count: label }));
+  }
+}
+
 function show(page: string, run?: number) {
   activePage = page;
   for (const tab of tabs) {
@@ -290,6 +308,7 @@ function show(page: string, run?: number) {
   }
   updatePageTitle(renderedLocale);
   if ((page === "watches" && !isWatchesDirty()) || page === "review") loadWatches(page);
+  if (page === "basket") void loadBasket();
   if (page === "history") loadHistory(run);
   if (page === "preferences") {
     void refreshFloatingProfiles();
@@ -518,6 +537,9 @@ async function subscribeHostStateSync() {
       } else if (kind === "reviews") {
         void refreshReviewBadge();
         if (activePage === "review") void loadWatches("review");
+      } else if (kind === "basket") {
+        // 修改点(S7-02): 悬浮框拖入或暂存篮变更时实时刷新计数徽章与列表
+        void loadBasket();
       } else if (kind === "history") {
         // 修改点(Step 5): 后台执行/未匹配/忽略记录写入后，若停留在历史页则自动刷新。
         if (activePage === "history") void refreshHistoryIfLoaded();
@@ -560,6 +582,7 @@ function render(locale: Locale, choices: LocaleMeta[]) {
   }
   updatePageTitle(locale);
   renderReviewBadge(locale);
+  renderBasketBadge(locale);
 
   const infoLabel = t("settings.info_tip");
   document.querySelector("#general-heading")!.textContent = t("settings.general_title");
@@ -608,6 +631,16 @@ function render(locale: Locale, choices: LocaleMeta[]) {
   );
   renderHistory(locale);
   renderDedup(locale, (run) => show("history", run));
+  renderBasket(
+    locale,
+    (count) => {
+      basketCount = count;
+      renderBasketBadge(renderedLocale);
+    },
+    () => {
+      void loadPendingDropPreviews();
+    },
+  );
   document.querySelector("label[for=language]")!.textContent = t("settings.language");
   setTooltip("hint", infoLabel, t("settings.hint"));
   refresh.textContent = t("settings.refresh");
@@ -670,5 +703,6 @@ void loadFloatingTarget();
 void loadPendingDropPreviews();
 void loadRules();
 void refreshReviewBadge();
+void loadBasket();
 void loadUpdaterInfo();
 void subscribeHostStateSync();
