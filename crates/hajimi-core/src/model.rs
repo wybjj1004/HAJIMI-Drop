@@ -422,7 +422,10 @@ pub fn validate_email_address(addr: &str) -> Result<(), CoreError> {
     Ok(())
 }
 
-/// 修改点(S6-01): 规范化并校验远程 POSIX 上传路径（强制 `/` 前缀，禁止 `..` 段、NUL 与控制字符）。
+/// 修改点(Phase B1): 规范化并校验远程 POSIX 上传路径：
+/// - 支持绝对路径 `/dir/file`（不带前缀时保持兼容自动补 `/`）
+/// - 支持相对用户主目录路径 `~/dir/file`（解决非 chroot SFTP/FTPS 根目录无写权限问题）
+/// - 禁止 `..` / `.` 段、`\`、NUL 与控制字符
 pub fn normalize_remote_path(raw: &str) -> Result<String, CoreError> {
     if raw.is_empty()
         || raw.len() > 1024
@@ -431,12 +434,19 @@ pub fn normalize_remote_path(raw: &str) -> Result<String, CoreError> {
     {
         return Err(LocalizedMessage::new("network.remote_path_invalid").into());
     }
+    let (is_home_relative, rest) = if let Some(stripped) = raw.strip_prefix("~/") {
+        (true, stripped)
+    } else if raw == "~" {
+        return Err(LocalizedMessage::new("network.remote_path_invalid").into());
+    } else {
+        (false, raw)
+    };
     let mut parts = Vec::new();
-    for seg in raw.split('/') {
+    for seg in rest.split('/') {
         if seg.is_empty() {
             continue;
         }
-        if matches!(seg, "." | "..") {
+        if matches!(seg, "." | ".." | "~") {
             return Err(LocalizedMessage::new("network.remote_path_invalid").into());
         }
         parts.push(seg);
@@ -444,7 +454,11 @@ pub fn normalize_remote_path(raw: &str) -> Result<String, CoreError> {
     if parts.is_empty() {
         return Err(LocalizedMessage::new("network.remote_path_invalid").into());
     }
-    Ok(format!("/{}", parts.join("/")))
+    if is_home_relative {
+        Ok(format!("~/{}", parts.join("/")))
+    } else {
+        Ok(format!("/{}", parts.join("/")))
+    }
 }
 
 pub const MAX_SECRET_REF_LEN: usize = 128;
@@ -763,7 +777,8 @@ pub enum ActionSpec {
         conflict_policy: ConflictPolicy,
         on_error: OnError,
     },
-    // 修改点(S6-01): 新增强制加密远程上传动作（仅 SFTP / FTPS，凭据通过 secret_ref 引用）
+    // 修改点(S6-01 + Phase B1): 新增强制加密远程上传动作（仅 SFTP / FTPS，凭据通过 secret_ref 引用；
+    // FTPS 可选 tls_cert_sha256 支持局域网 NAS 自签证书指纹固定）
     Upload {
         protocol: UploadProtocol,
         host: String,
@@ -772,6 +787,7 @@ pub enum ActionSpec {
         remote_path: String,
         secret_ref: String,
         host_key_sha256: Option<String>,
+        tls_cert_sha256: Option<String>,
         overwrite: bool,
         on_error: OnError,
     },
@@ -953,7 +969,7 @@ enum KnownAction {
         #[serde(default)]
         on_error: OnError,
     },
-    // 修改点(S6-01): KnownAction 同步新增 Upload 与 SendMail 序列化镜像
+    // 修改点(S6-01 + Phase B1): KnownAction 同步新增 Upload（含可选 FTPS 证书指纹固定）与 SendMail 序列化镜像
     Upload {
         #[serde(default)]
         protocol: UploadProtocol,
@@ -964,6 +980,8 @@ enum KnownAction {
         secret_ref: String,
         #[serde(default)]
         host_key_sha256: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        tls_cert_sha256: Option<String>,
         #[serde(default)]
         overwrite: bool,
         #[serde(default)]

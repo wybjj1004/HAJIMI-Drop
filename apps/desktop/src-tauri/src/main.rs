@@ -76,6 +76,8 @@ fn register<R: tauri::Runtime>(builder: tauri::Builder<R>, paths: DataPaths) -> 
             updater_cmd::has_secret_ref,
             updater_cmd::set_secret_ref,
             updater_cmd::delete_secret_ref,
+            // 修改点(Phase B1): 注册手动 SFTP/FTPS 端点指纹探测 IPC 命令
+            updater_cmd::probe_upload_fingerprint,
             updater_cmd::get_updater_info,
             updater_cmd::check_for_updates,
             updater_cmd::download_verified_installer,

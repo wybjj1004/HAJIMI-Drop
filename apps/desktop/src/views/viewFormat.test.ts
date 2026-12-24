@@ -175,6 +175,29 @@ test("summarizeActions extracts action chain, target destination, and permanent-
     actions: [{ type: "print" }],
   };
   assert.equal(summarizeActions(printRule, actionName).highRisk, true);
+  // 修改点(A-P1-5 测试): 验证 upload 动作 ~/... 主目录相对路径在摘要中正确拼接分隔斜杠
+  assert.deepEqual(
+    summarizeActions(
+      {
+        ...moveRule,
+        actions: [
+          {
+            type: "upload",
+            protocol: "ftps_explicit",
+            host: "nas.local",
+            remote_path: "~/backup/{filename}",
+          },
+        ],
+      },
+      actionName,
+    ),
+    {
+      label: "UPLOAD",
+      destination: "ftps_explicit://nas.local/~/backup/{filename}",
+      permanentDelete: false,
+      highRisk: true,
+    },
+  );
   assert.equal(
     summarizeActions({ ...moveRule, actions: [{ type: "encrypt", destination: "D:\\Out\\{filename}.hajimi", delete_source: false }] }, actionName).highRisk,
     false,

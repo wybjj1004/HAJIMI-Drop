@@ -43,7 +43,7 @@ pub struct RecordedOpenWith {
     pub target: PathBuf,
 }
 
-/// 修改点(S6-02): 记录脱敏后的模拟加密上传调用（严禁记录任何凭据载荷）
+/// 修改点(S6-02 + A-P2-2): 记录脱敏后的模拟加密上传调用（含可选 FTPS 证书指纹，严禁记录任何凭据载荷）
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct RecordedUpload {
     pub protocol: UploadProtocol,
@@ -52,6 +52,7 @@ pub struct RecordedUpload {
     pub username: String,
     pub remote_path: String,
     pub host_key_sha256: Option<[u8; 32]>,
+    pub tls_cert_sha256: Option<[u8; 32]>,
     pub overwrite: bool,
     pub payload: Vec<u8>,
 }
@@ -548,6 +549,7 @@ impl NetworkUploadProvider for MockPlatform {
                 username: request.username.to_owned(),
                 remote_path: request.remote_path.to_owned(),
                 host_key_sha256: request.host_key_sha256,
+                tls_cert_sha256: request.tls_cert_sha256,
                 overwrite: request.overwrite,
                 payload,
             });

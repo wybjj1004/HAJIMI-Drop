@@ -24,6 +24,8 @@ pub struct UploadFileRequest<'a> {
     pub username: &'a str,
     pub remote_path: &'a str,
     pub host_key_sha256: Option<[u8; 32]>,
+    // 修改点(Phase B1): FTPS 可选叶证书 SHA-256 指纹固定（支持局域网 NAS 自签证书）
+    pub tls_cert_sha256: Option<[u8; 32]>,
     pub overwrite: bool,
     pub secret: &'a zeroize::Zeroizing<Vec<u8>>,
     pub content_len: u64,
@@ -1630,7 +1632,7 @@ fn execute_action(
             svc.open_with(Path::new(executable), arguments, from)
                 .map_err(|e| fs_from_localized(e, false))
         }
-        // 修改点(S6-03): 执行加密远程上传（强制经 FsPlatform::open_read 绑定源快照与体积上限，零明文凭据日志）
+        // 修改点(S6-03 + Phase B1): 执行加密远程上传（强制经 FsPlatform::open_read 绑定源快照与体积上限，透传可选 FTPS 证书指纹，零明文凭据日志）
         ActionSpec::Upload {
             protocol,
             host,
@@ -1639,6 +1641,7 @@ fn execute_action(
             remote_path,
             secret_ref,
             host_key_sha256,
+            tls_cert_sha256,
             overwrite,
             ..
         } => {
@@ -1651,6 +1654,19 @@ fn execute_action(
                 Some(raw) => Some(
                     crate::parse_host_key_sha256(raw)
                         .map_err(|e| fs_from_localized(e.message, false))?,
+                ),
+                None => None,
+            };
+            let parsed_tls_pin = match tls_cert_sha256
+                .as_deref()
+                .map(str::trim)
+                .filter(|v| !v.is_empty())
+            {
+                Some(raw) => Some(
+                    // 修改点(A-P1-4): 非法 FTPS 证书指纹统一映射为 network.tls_cert_invalid
+                    crate::parse_host_key_sha256(raw).map_err(|_| {
+                        fs_from_localized(LocalizedMessage::new("network.tls_cert_invalid"), false)
+                    })?,
                 ),
                 None => None,
             };
@@ -1677,6 +1693,7 @@ fn execute_action(
                 username,
                 remote_path,
                 host_key_sha256: parsed_pin,
+                tls_cert_sha256: parsed_tls_pin,
                 overwrite: *overwrite,
                 secret: &secret,
                 content_len: expected_entry.metadata.size,

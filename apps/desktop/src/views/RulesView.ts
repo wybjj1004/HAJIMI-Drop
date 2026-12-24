@@ -1,5 +1,11 @@
 import { choices, fieldChoices, profileText } from "../api/profileText";
-import { pickExecutableFile, pickFolder, secretRefApi } from "../api/dialogs";
+import {
+  pickExecutableFile,
+  pickFolder,
+  probeUploadFingerprint,
+  secretRefApi,
+  type UploadProtocol,
+} from "../api/dialogs";
 import { bindRuleDrag } from "./ruleDrag";
 import { type Locale, translator } from "../i18n/index";
 import type { LocalizedMessage } from "../api";
@@ -1153,6 +1159,79 @@ function templateField(item: Item, key: string, isPrimaryAction: boolean, hooks:
   return box;
 }
 
+// 修改点(Phase B1): SFTP 主机公钥 / FTPS 证书 SHA-256 指纹输入框 + 显式手动「获取指纹 / 测试连接」按钮（零自动联网、零凭据发送）
+function uploadFingerprintField(
+  item: Item,
+  key: "host_key_sha256" | "tls_cert_sha256",
+  value: unknown,
+  label: string,
+  update: (v: unknown) => void,
+) {
+  const box = el("div", "", "template-field");
+  const ctrl = input(String(value ?? ""), (v) => update(v.trim()));
+  ctrl.classList.add("mono-input");
+  ctrl.placeholder = "SHA256:...";
+
+  const statusLine = el("p", "", "field-hint");
+  statusLine.hidden = true;
+  let probeSeq = 0;
+
+  const probeBtn = button(r("probe_fingerprint"), () => {
+    const protocol = String(item.protocol ?? "sftp") as UploadProtocol;
+    const host = String(item.host ?? "").trim();
+    const portText = String(item.port ?? "").trim();
+    const port = Number(portText);
+    if (!host || !/^\d+$/.test(portText) || !Number.isInteger(port) || port < 1 || port > 65535) {
+      statusLine.textContent = r("probe_fingerprint_need_host_port");
+      statusLine.hidden = false;
+      return;
+    }
+    const seq = ++probeSeq;
+    probeBtn.disabled = true;
+    statusLine.textContent = r("probe_fingerprint_loading");
+    statusLine.hidden = false;
+    void probeUploadFingerprint(protocol, host, port)
+      .then((res) => {
+        if (seq !== probeSeq) return;
+        const stillMatches = String(item.protocol ?? "sftp") === protocol
+          && String(item.host ?? "").trim() === host
+          && Number(String(item.port ?? "").trim()) === port;
+        if (!stillMatches) return;
+        if (key === "host_key_sha256") {
+          ctrl.value = res.fingerprint_sha256;
+          update(res.fingerprint_sha256);
+          statusLine.textContent = r("probe_fingerprint_sftp_ok");
+        } else if (res.system_ca_trusted === true) {
+          statusLine.textContent = r("probe_fingerprint_ftps_ca_trusted");
+        } else {
+          ctrl.value = res.fingerprint_sha256;
+          update(res.fingerprint_sha256);
+          statusLine.textContent = r("probe_fingerprint_ftps_self_signed");
+        }
+        statusLine.hidden = false;
+      })
+      .catch((error) => {
+        if (seq !== probeSeq) return;
+        const localized = error && typeof error === "object" && "key" in error
+          ? (error as LocalizedMessage)
+          : { key: "network.connect_failed", params: {} };
+        statusLine.textContent = translate(localized);
+        statusLine.hidden = false;
+      })
+      .finally(() => {
+        if (seq === probeSeq) probeBtn.disabled = false;
+      });
+  });
+
+  const bar = el("div", "", "target-input-bar");
+  bar.append(ctrl, probeBtn);
+  const wrapper = el("div", "", "rule-field");
+  wrapper.append(el("span", label, "field-label-text"), bar);
+  const hintKey = key === "host_key_sha256" ? "host_key_sha256_hint" : "tls_cert_sha256_hint";
+  box.append(wrapper, statusLine, el("p", r(hintKey), "field-hint"));
+  return box;
+}
+
 function triStateSelect(value: unknown, update: (next: boolean | null) => void) {
   const encoded = value === true ? "true" : value === false ? "false" : "unchanged";
   return select(
@@ -1179,10 +1258,24 @@ function editFields(item: Item, isPrimaryCondition: boolean, isPrimaryAction: bo
     // 修改点(S6-04): 加密邮件动作展示强制高危提示
     fields.append(banner("warning", t("risk.network_mail"), "error"));
   }
-  for (const [key, value] of Object.entries(item)) {
+  // 修改点(Phase B1): 构造只读渲染条目列表，确保旧版 JSON 省略的可选指纹字段仍能按协议展示且不修改原 item 触发误脏标记
+  const entries: [string, unknown][] = Object.entries(item);
+  if (item.type === "upload") {
+    const activePinKey = item.protocol === "sftp" ? "host_key_sha256" : "tls_cert_sha256";
+    if (!entries.some(([k]) => k === activePinKey)) {
+      const insertAfter = entries.findIndex(([k]) => k === "secret_ref");
+      const entry: [string, unknown] = [activePinKey, ""];
+      if (insertAfter >= 0) entries.splice(insertAfter + 1, 0, entry);
+      else entries.push(entry);
+    }
+  }
+  for (const [key, value] of entries) {
     if (key === "type") continue;
-    // 修改点(S6-04): FTPS 走 TLS PKI，无需显示 SFTP 主机公钥指纹字段
+    // 修改点(S6-04 + Phase B1): SFTP 仅显示主机公钥指纹，FTPS 仅显示可选 TLS 证书指纹
     if (item.type === "upload" && key === "host_key_sha256" && item.protocol !== "sftp") {
+      continue;
+    }
+    if (item.type === "upload" && key === "tls_cert_sha256" && item.protocol === "sftp") {
       continue;
     }
     const label = r(`action_fields.${key}`);
@@ -1265,21 +1358,25 @@ function editFields(item: Item, isPrimaryCondition: boolean, isPrimaryAction: bo
       ctrl.classList.add("mono-input");
       box.append(field(label, ctrl), el("p", r("chunk_bytes_hint"), "field-hint"));
       fields.append(box);
-    } else if (key === "host_key_sha256" && item.type === "upload") {
-      // 修改点(S6-04): SFTP 主机公钥 SHA-256 指纹输入框与格式提示
-      const box = el("div", "", "template-field");
-      const ctrl = input(String(value ?? ""), (v) => update(v.trim()));
-      ctrl.classList.add("mono-input");
-      ctrl.placeholder = "SHA256:...";
-      box.append(field(label, ctrl), el("p", r("host_key_sha256_hint"), "field-hint"));
-      fields.append(box);
+    } else if ((key === "host_key_sha256" || key === "tls_cert_sha256") && item.type === "upload") {
+      // 修改点(Phase B1): 统一渲染 SFTP 主机公钥 / FTPS 可选 TLS 证书指纹输入框与一键探测按钮
+      fields.append(uploadFingerprintField(item, key, value, label, update));
     } else if (key === "remote_path" && item.type === "upload") {
-      // 修改点(S6-04): 远程上传路径模板输入框
+      // 修改点(S6-04 + Phase B1): 远程上传路径模板输入框接入右侧模板变量选择器
       const box = el("div", "", "template-field");
       const ctrl = input(String(value ?? "/uploads/{filename}"), (v) => update(v));
       ctrl.classList.add("mono-input");
       ctrl.placeholder = "/uploads/{filename}";
-      box.append(field(label, ctrl), el("p", r("remote_path_hint"), "field-hint"));
+      const applyRemote = (next: string) => {
+        ctrl.value = next;
+        update(next);
+      };
+      const controls = el("div", "", "target-input-bar");
+      const ph = createPlaceholderControl(ctrl, applyRemote);
+      controls.append(ctrl, ph.trigger);
+      const wrapper = el("div", "", "rule-field");
+      wrapper.append(el("span", label, "field-label-text"), controls, ph.drawer);
+      box.append(wrapper, el("p", r("remote_path_hint"), "field-hint"));
       fields.append(box);
     } else if (key === "to" && item.type === "send_mail") {
       // 修改点(S6-04): 邮件收件人列表（支持换行或逗号分隔）
@@ -1322,8 +1419,13 @@ function editFields(item: Item, isPrimaryCondition: boolean, isPrimaryAction: bo
             if (!Number.isFinite(curPort) || [22, 21, 990].includes(curPort)) {
               item.port = v === "sftp" ? 22 : v === "ftps_implicit" ? 990 : 21;
             }
-            if (v !== "sftp") item.host_key_sha256 = null;
-            else if (item.host_key_sha256 === null || item.host_key_sha256 === undefined) item.host_key_sha256 = "";
+            if (v !== "sftp") {
+              item.host_key_sha256 = null;
+              if (item.tls_cert_sha256 === null || item.tls_cert_sha256 === undefined) item.tls_cert_sha256 = "";
+            } else {
+              item.tls_cert_sha256 = null;
+              if (item.host_key_sha256 === null || item.host_key_sha256 === undefined) item.host_key_sha256 = "";
+            }
             redraw();
           } else if (item.type === "send_mail" && key === "security") {
             const curPort = Number(item.port);

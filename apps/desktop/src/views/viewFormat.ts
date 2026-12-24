@@ -172,11 +172,15 @@ export function summarizeActions(
   for (let i = rule.actions.length - 1; i >= 0; i--) {
     const a = rule.actions[i];
     const target = a.type === "upload"
-      ? (typeof a.host === "string" && a.host.trim()
-        ? `${String(a.protocol ?? "sftp")}://${a.host.trim()}${typeof a.remote_path === "string" ? a.remote_path.trim() : ""}`
-        : typeof a.remote_path === "string"
-        ? a.remote_path.trim()
-        : "")
+      ? (() => {
+        const remote = typeof a.remote_path === "string" ? a.remote_path.trim() : "";
+        if (typeof a.host === "string" && a.host.trim()) {
+          // 修改点(A-P1-5): 兼容 ~/... 主目录相对路径摘要展示，确保 host 与路径间始终有 '/' 分隔
+          const suffix = !remote ? "" : remote.startsWith("/") ? remote : `/${remote}`;
+          return `${String(a.protocol ?? "sftp")}://${a.host.trim()}${suffix}`;
+        }
+        return remote;
+      })()
       : a.type === "send_mail"
       ? (Array.isArray(a.to) && a.to.length > 0
         ? `${String(a.to[0])}${a.to.length > 1 ? ` (+${a.to.length - 1})` : ""}`

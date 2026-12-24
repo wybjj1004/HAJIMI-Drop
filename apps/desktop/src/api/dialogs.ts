@@ -50,6 +50,22 @@ export const secretRefApi = {
   delete: (secretRef: string) => invoke<void>("delete_secret_ref", { secretRef }),
 };
 
+// 修改点(Phase B1): 手动探测 SFTP/FTPS 端点指纹 IPC 封装（零凭据发送，仅由用户显式点击触发）
+export type UploadProtocol = "sftp" | "ftps_explicit" | "ftps_implicit";
+
+export type UploadProbeResponse = {
+  fingerprint_sha256: string;
+  system_ca_trusted: boolean | null;
+};
+
+export function probeUploadFingerprint(
+  protocol: UploadProtocol,
+  host: string,
+  port: number,
+): Promise<UploadProbeResponse> {
+  return invoke<UploadProbeResponse>("probe_upload_fingerprint", { protocol, host, port });
+}
+
 export type UpdateMode = "installed" | "portable";
 
 export type UpdateManifest = {

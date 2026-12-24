@@ -224,7 +224,7 @@ impl Planner {
                     } => {
                         validate_shortcut_params(arguments, description)?;
                     }
-                    // 修改点(S6-01): 静态预检 Upload / SendMail 全部强制加密与安全字段
+                    // 修改点(S6-01 + Phase B1): 静态预检 Upload / SendMail 全部强制加密与安全字段（含可选 FTPS 证书指纹）
                     ActionSpec::Upload {
                         protocol,
                         host,
@@ -232,6 +232,7 @@ impl Planner {
                         username,
                         remote_path,
                         host_key_sha256,
+                        tls_cert_sha256,
                         ..
                     } => {
                         let sample = TemplateContext {
@@ -252,6 +253,7 @@ impl Planner {
                             username,
                             remote_path,
                             host_key_sha256.as_deref(),
+                            tls_cert_sha256.as_deref(),
                             &sample,
                         )?;
                     }
@@ -1157,7 +1159,7 @@ fn plan_action(
     };
     let from_key = identity(current);
 
-    // 修改点(S6-01): 规划强制加密网络动作（Upload / SendMail），输出仅写入 PlanOutput::RemoteTarget 且 step.to = None
+    // 修改点(S6-01 + Phase B1): 规划强制加密网络动作（Upload / SendMail），输出仅写入 PlanOutput::RemoteTarget 且 step.to = None
     if let ActionSpec::Upload {
         protocol,
         host,
@@ -1166,6 +1168,7 @@ fn plan_action(
         remote_path,
         secret_ref,
         host_key_sha256,
+        tls_cert_sha256,
         overwrite,
         on_error,
     } = action
@@ -1180,6 +1183,7 @@ fn plan_action(
             username,
             remote_path,
             host_key_sha256.as_deref(),
+            tls_cert_sha256.as_deref(),
             &context,
         )
         .map_err(|e| e.message)?;
@@ -1192,9 +1196,14 @@ fn plan_action(
         } else {
             host.clone()
         };
+        let remote_display = if expanded_remote.starts_with('/') {
+            expanded_remote.clone()
+        } else {
+            format!("/{expanded_remote}")
+        };
         step.to = None;
         step.output =
-            PlanOutput::RemoteTarget(format!("{scheme}://{host_display}:{port}{expanded_remote}"));
+            PlanOutput::RemoteTarget(format!("{scheme}://{host_display}:{port}{remote_display}"));
         step.action = ActionSpec::Upload {
             protocol: *protocol,
             host: host.clone(),
@@ -1203,6 +1212,7 @@ fn plan_action(
             remote_path: expanded_remote,
             secret_ref: secret_ref.clone(),
             host_key_sha256: host_key_sha256.clone(),
+            tls_cert_sha256: tls_cert_sha256.clone(),
             overwrite: *overwrite,
             on_error: *on_error,
         };
@@ -2069,6 +2079,8 @@ fn is_blocked_print_target(path: &str) -> bool {
 }
 
 // 修改点(S6-01): Upload 动作静态与规划期统一校验，返回展开并规范化后的 POSIX 远程路径
+// 修改点(Phase B1): 支持 FTPS 可选 tls_cert_sha256 证书指纹固定（SFTP 仍禁止传入 tls_cert_sha256）
+#[allow(clippy::too_many_arguments)]
 fn validate_upload_spec(
     protocol: crate::UploadProtocol,
     host: &str,
@@ -2076,6 +2088,7 @@ fn validate_upload_spec(
     username: &str,
     remote_path: &str,
     host_key_sha256: Option<&str>,
+    tls_cert_sha256: Option<&str>,
     context: &crate::TemplateContext<'_>,
 ) -> Result<String, CoreError> {
     crate::validate_network_host(host)?;
@@ -2095,10 +2108,19 @@ fn validate_upload_spec(
                 return Err(LocalizedMessage::new("network.host_key_required").into());
             };
             crate::parse_host_key_sha256(pin)?;
+            if tls_cert_sha256.is_some_and(|v| !v.trim().is_empty()) {
+                return Err(LocalizedMessage::new("network.tls_cert_unexpected").into());
+            }
         }
         crate::UploadProtocol::FtpsExplicit | crate::UploadProtocol::FtpsImplicit => {
             if host_key_sha256.is_some_and(|v| !v.trim().is_empty()) {
                 return Err(LocalizedMessage::new("network.host_key_unexpected").into());
+            }
+            if let Some(pin) = tls_cert_sha256.map(str::trim).filter(|v| !v.is_empty()) {
+                // 修改点(A-P1-4): 非法 FTPS 证书指纹返回专属错误键 network.tls_cert_invalid，避免报 SSH 文案
+                crate::parse_host_key_sha256(pin).map_err(|_| {
+                    CoreError::from(LocalizedMessage::new("network.tls_cert_invalid"))
+                })?;
             }
         }
     }

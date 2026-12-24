@@ -449,6 +449,7 @@ fn sftp_upload_full_pipeline_requires_approval_records_remote_target_and_rejects
         remote_path: "/archive/{date:YYYY-MM}/{filename}".into(),
         secret_ref: "sftp-vault-1".into(),
         host_key_sha256: Some(fp),
+        tls_cert_sha256: None,
         overwrite: false,
         on_error: OnError::Stop,
     };
@@ -607,6 +608,7 @@ fn planner_rejects_invalid_network_specs_and_chains_compress_into_upload() -> Te
         remote_path: "/out/{filename}".into(),
         secret_ref: "k1".into(),
         host_key_sha256: None,
+        tls_cert_sha256: None,
         overwrite: false,
         on_error: OnError::Stop,
     }]);
@@ -627,6 +629,7 @@ fn planner_rejects_invalid_network_specs_and_chains_compress_into_upload() -> Te
         remote_path: "/out/{filename}".into(),
         secret_ref: "k1".into(),
         host_key_sha256: Some("b".repeat(64)),
+        tls_cert_sha256: None,
         overwrite: false,
         on_error: OnError::Stop,
     }]);
@@ -638,6 +641,60 @@ fn planner_rejects_invalid_network_specs_and_chains_compress_into_upload() -> Te
         "network.host_key_unexpected"
     );
 
+    // 修改点(Phase B1 测试): SFTP 填写 tls_cert_sha256 被拒绝；FTPS 填写合法 tls_cert_sha256 与 ~/ 相对路径均允许
+    let sftp_with_tls = make_profile(vec![ActionSpec::Upload {
+        protocol: UploadProtocol::Sftp,
+        host: "nas.example.com".into(),
+        port: 22,
+        username: "u".into(),
+        remote_path: "~/out/{filename}".into(),
+        secret_ref: "k1".into(),
+        host_key_sha256: Some("a".repeat(64)),
+        tls_cert_sha256: Some("b".repeat(64)),
+        overwrite: false,
+        on_error: OnError::Stop,
+    }]);
+    assert_eq!(
+        Planner::validate_profile(&sftp_with_tls)
+            .expect_err("sftp tls cert")
+            .message
+            .key,
+        "network.tls_cert_unexpected"
+    );
+    let ftps_pinned_home = make_profile(vec![ActionSpec::Upload {
+        protocol: UploadProtocol::FtpsExplicit,
+        host: "nas.example.com".into(),
+        port: 21,
+        username: "u".into(),
+        remote_path: "~/out/{filename}".into(),
+        secret_ref: "k1".into(),
+        host_key_sha256: None,
+        tls_cert_sha256: Some("c".repeat(64)),
+        overwrite: false,
+        on_error: OnError::Stop,
+    }]);
+    Planner::validate_profile(&ftps_pinned_home).expect("ftps pinned tls + home-relative path");
+    // 修改点(A-P1-4 测试): 验证 FTPS 非法证书指纹返回专属键 network.tls_cert_invalid
+    let ftps_bad_tls = make_profile(vec![ActionSpec::Upload {
+        protocol: UploadProtocol::FtpsExplicit,
+        host: "nas.example.com".into(),
+        port: 21,
+        username: "u".into(),
+        remote_path: "/out/{filename}".into(),
+        secret_ref: "k1".into(),
+        host_key_sha256: None,
+        tls_cert_sha256: Some("not-a-valid-fingerprint".into()),
+        overwrite: false,
+        on_error: OnError::Stop,
+    }]);
+    assert_eq!(
+        Planner::validate_profile(&ftps_bad_tls)
+            .expect_err("invalid ftps tls cert pin")
+            .message
+            .key,
+        "network.tls_cert_invalid"
+    );
+
     // 3. 禁连地址（127.0.0.1 / 169.254.169.254）在校验期直接拦截
     let blocked_host = make_profile(vec![ActionSpec::Upload {
         protocol: UploadProtocol::FtpsImplicit,
@@ -647,6 +704,7 @@ fn planner_rejects_invalid_network_specs_and_chains_compress_into_upload() -> Te
         remote_path: "/out/{filename}".into(),
         secret_ref: "k1".into(),
         host_key_sha256: None,
+        tls_cert_sha256: None,
         overwrite: false,
         on_error: OnError::Stop,
     }]);
@@ -673,6 +731,7 @@ fn planner_rejects_invalid_network_specs_and_chains_compress_into_upload() -> Te
             remote_path: "/zips/{filename}".into(),
             secret_ref: "ftp-key".into(),
             host_key_sha256: None,
+            tls_cert_sha256: None,
             overwrite: true,
             on_error: OnError::Stop,
         },

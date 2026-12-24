@@ -1215,10 +1215,16 @@ pub async fn get_history(
     host.with_host_async(move |h| h.history(filter)).await
 }
 #[tauri::command]
-pub async fn undo_history(
+pub async fn undo_history<R: tauri::Runtime>(
+    app: tauri::AppHandle<R>,
     host: tauri::State<'_, DesktopHost>,
     run: i64,
     id: Option<i64>,
 ) -> Result<UndoOutcome, LocalizedMessage> {
-    host.with_host_async(move |h| h.undo_history(run, id)).await
+    // 修改点(A-P2-1): 撤销修改账本后统一广播 host-state-changed("history")，与其他变更命令保持一致
+    let outcome = host
+        .with_host_async(move |h| h.undo_history(run, id))
+        .await?;
+    emit_host_state_changed(&app, "history");
+    Ok(outcome)
 }

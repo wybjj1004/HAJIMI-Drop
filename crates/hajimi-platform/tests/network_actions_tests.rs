@@ -8,9 +8,10 @@ use hajimi_core::{
 };
 use hajimi_platform::mock::MockPlatform;
 use hajimi_platform::network_actions::{
-    build_mime_message, lock_passive_addr, parse_password_credential, parse_sftp_credential,
-    resolve_allowed_addrs, sanitize_attachment_filename, verify_host_key_sha256,
-    DefaultNetworkActions, SftpCredential,
+    build_mime_message, format_sha256_fingerprint, lock_passive_addr, parse_password_credential,
+    parse_sftp_credential, probe_upload_fingerprint, resolve_allowed_addrs,
+    sanitize_attachment_filename, split_remote_path, verify_host_key_sha256, DefaultNetworkActions,
+    SftpCredential,
 };
 use hajimi_platform::{
     MailSendProvider, NetworkUploadProvider, PlatformErrorKind, PlatformOperation,
@@ -242,6 +243,7 @@ fn default_network_actions_fail_closed_before_dialing() {
         username: "user",
         remote_path: "/backup/a.txt",
         host_key_sha256: None,
+        tls_cert_sha256: None,
         overwrite: false,
         secret: &secret,
         content_len: 5,
@@ -262,6 +264,7 @@ fn default_network_actions_fail_closed_before_dialing() {
         username: "user",
         remote_path: "/backup/a.txt",
         host_key_sha256: None,
+        tls_cert_sha256: None,
         overwrite: true,
         secret: &secret,
         content_len: 5,
@@ -339,6 +342,7 @@ fn mock_platform_records_uploads_and_mails_with_fault_injection() {
         username: "backup",
         remote_path: "/archive/report.pdf",
         host_key_sha256: Some([0x11u8; 32]),
+        tls_cert_sha256: Some([0x22u8; 32]),
         overwrite: false,
         secret: &secret,
         content_len: 7,
@@ -348,6 +352,10 @@ fn mock_platform_records_uploads_and_mails_with_fault_injection() {
         .expect("mock upload");
     assert_eq!(mock.recorded_uploads().len(), 1);
     assert_eq!(mock.recorded_uploads()[0].payload, b"PDFDATA");
+    assert_eq!(
+        mock.recorded_uploads()[0].tls_cert_sha256,
+        Some([0x22u8; 32])
+    );
 
     mock.set_failure(
         PlatformOperation::NetworkUpload,
@@ -382,4 +390,65 @@ fn mock_platform_records_uploads_and_mails_with_fault_injection() {
         mock.recorded_mails()[0].attachment_bytes.as_deref(),
         Some(b"PDFDATA".as_slice())
     );
+}
+
+// 修改点(A-P0-1 + Phase B1 离线单测): 覆盖指纹格式化往返、绝对/主目录相对路径拆分与探测 SSRF/端口前置拦截
+#[test]
+fn fingerprint_formatting_remote_path_split_and_probe_ssrf_guards_work_offline() {
+    let digest = [0x5Au8; 32];
+    let formatted = format_sha256_fingerprint(&digest);
+    assert!(formatted.starts_with("SHA256:"));
+    assert!(!formatted.contains('='));
+    let parsed = hajimi_core::parse_host_key_sha256(&formatted).expect("round-trip fingerprint");
+    assert_eq!(parsed, digest);
+
+    assert_eq!(
+        split_remote_path("/archive/2026/report.pdf").expect("absolute remote path"),
+        (
+            false,
+            vec!["archive".to_owned(), "2026".to_owned()],
+            "report.pdf".to_owned()
+        )
+    );
+    assert_eq!(
+        split_remote_path("~/uploads/report.pdf").expect("home-relative nested path"),
+        (true, vec!["uploads".to_owned()], "report.pdf".to_owned())
+    );
+    assert_eq!(
+        split_remote_path("~/report.pdf").expect("home-relative root file"),
+        (true, vec![], "report.pdf".to_owned())
+    );
+    for invalid in ["", "/", "~/", "///"] {
+        assert_eq!(
+            split_remote_path(invalid).expect_err(invalid).key,
+            "network.invalid_remote_path"
+        );
+    }
+
+    for protocol in [
+        UploadProtocol::Sftp,
+        UploadProtocol::FtpsExplicit,
+        UploadProtocol::FtpsImplicit,
+    ] {
+        for blocked in ["127.0.0.1", "169.254.169.254", "localhost"] {
+            assert_eq!(
+                probe_upload_fingerprint(protocol, blocked, 22)
+                    .expect_err(blocked)
+                    .key,
+                "network.host_blocked"
+            );
+        }
+        assert_eq!(
+            probe_upload_fingerprint(protocol, "nas.example.com", 0)
+                .expect_err("port 0")
+                .key,
+            "network.host_invalid"
+        );
+        assert_eq!(
+            probe_upload_fingerprint(protocol, "", 22)
+                .expect_err("empty host")
+                .key,
+            "network.host_invalid"
+        );
+    }
 }

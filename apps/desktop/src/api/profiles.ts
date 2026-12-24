@@ -67,10 +67,19 @@ function normalizeRuleIntegers(rule: Rule) {
         a.port = parsed;
       }
       if (a.type === "upload") {
+        // 修改点(Phase B1): 对称规范化 SFTP host_key_sha256 与 FTPS tls_cert_sha256（切协议自动清零另一方，空白转 null）
         if (a.protocol !== "sftp") {
           a.host_key_sha256 = null;
-        } else if (typeof a.host_key_sha256 === "string" && a.host_key_sha256.trim().length === 0) {
-          a.host_key_sha256 = null;
+          if (typeof a.tls_cert_sha256 === "string") {
+            const trimmed = a.tls_cert_sha256.trim();
+            a.tls_cert_sha256 = trimmed.length === 0 ? null : trimmed;
+          }
+        } else {
+          a.tls_cert_sha256 = null;
+          if (typeof a.host_key_sha256 === "string") {
+            const trimmed = a.host_key_sha256.trim();
+            a.host_key_sha256 = trimmed.length === 0 ? null : trimmed;
+          }
         }
       }
     }
@@ -178,7 +187,7 @@ export function action(type: string): Item {
     case "create_gallery":
       return { ...base, destination: "", title: "", conflict_policy: "rename_new" };
     case "upload":
-      // 修改点(S6-04): 默认强制加密上传为 SFTP，禁止明文 FTP
+      // 修改点(S6-04 + Phase B1): 默认强制加密上传为 SFTP，禁止明文 FTP，并预留可选 FTPS tls_cert_sha256 字段
       return {
         ...base,
         protocol: "sftp",
@@ -188,6 +197,7 @@ export function action(type: string): Item {
         remote_path: "/uploads/{filename}",
         secret_ref: "",
         host_key_sha256: "",
+        tls_cert_sha256: null,
         overwrite: false,
       };
     case "send_mail":

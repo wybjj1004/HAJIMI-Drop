@@ -512,6 +512,7 @@ test("M3 network action factories default to encrypted protocols and validate po
   const up = action("upload");
   assert.equal(up.protocol, "sftp");
   assert.equal(up.port, 22);
+  assert.equal(up.tls_cert_sha256, null);
   assert.equal(up.overwrite, false);
   const mail = action("send_mail");
   assert.equal(mail.security, "smtps");
@@ -527,9 +528,21 @@ test("M3 network action factories default to encrypted protocols and validate po
       host: "nas.example.com",
       port: "21",
       username: "u",
-      remote_path: "/out/{filename}",
+      remote_path: "~/out/{filename}",
       secret_ref: "k1",
       host_key_sha256: "   ",
+      tls_cert_sha256: "  SHA256:abc123  ",
+    },
+    {
+      ...up,
+      protocol: "sftp",
+      host: "nas.example.com",
+      port: "22",
+      username: "u",
+      remote_path: "/out/{filename}",
+      secret_ref: "k1",
+      host_key_sha256: "  SHA256:sshkey  ",
+      tls_cert_sha256: "SHA256:should-clear",
     },
     {
       ...mail,
@@ -549,7 +562,14 @@ test("M3 network action factories default to encrypted protocols and validate po
   const reparsed = parse(encoded);
   assert.equal(reparsed.rules[0].actions[0].port, 21);
   assert.equal(reparsed.rules[0].actions[0].host_key_sha256, null);
-  assert.equal(reparsed.rules[0].actions[1].port, 587);
+  assert.equal(reparsed.rules[0].actions[0].tls_cert_sha256, "SHA256:abc123");
+  assert.equal(reparsed.rules[0].actions[1].host_key_sha256, "SHA256:sshkey");
+  assert.equal(reparsed.rules[0].actions[1].tls_cert_sha256, null);
+  assert.equal(reparsed.rules[0].actions[2].port, 587);
+
+  // FTPS 空白 tls_cert_sha256 应规范化为 null
+  rule.actions = [{ ...up, protocol: "ftps_implicit", port: "990", tls_cert_sha256: "   " }];
+  assert.equal(parse(encode(profile)).rules[0].actions[0].tls_cert_sha256, null);
 
   rule.actions = [{ ...up, port: "70000" }];
   assert.throws(() => encode(profile), /rules\.integer/);

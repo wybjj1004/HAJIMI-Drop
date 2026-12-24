@@ -8,11 +8,11 @@ use hajimi_core::{
         UpdateCheckResult, UpdateMode, VerifiedInstaller, VerifiedUpdateManifest,
         DEFAULT_RELEASE_PUBLIC_KEY_B64, DEFAULT_UPDATE_MANIFEST_URL,
     },
-    validate_secret_ref, LocalizedMessage, Zeroizing,
+    validate_network_host, validate_secret_ref, LocalizedMessage, UploadProtocol, Zeroizing,
 };
 use hajimi_platform::{
-    platform_error_to_localized, windows::WindowsPlatform, windows_http::WindowsHttpsClient,
-    SecretStore,
+    network_actions, platform_error_to_localized, windows::WindowsPlatform,
+    windows_http::WindowsHttpsClient, SecretStore,
 };
 use serde::Serialize;
 use std::{
@@ -250,6 +250,45 @@ pub async fn delete_secret_ref(secret_ref: String) -> Result<(), LocalizedMessag
     })
     .await
     .map_err(|_| LocalizedMessage::new("crypto.store_unavailable"))?
+}
+
+// 修改点(Phase B1): 手动探测 SFTP/FTPS 端点指纹返回体（供前端一键填入主机公钥或自签证书指纹）
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct UploadProbeResponse {
+    pub fingerprint_sha256: String,
+    pub system_ca_trusted: Option<bool>,
+}
+
+pub(crate) fn probe_upload_fingerprint_sync(
+    protocol: UploadProtocol,
+    host: &str,
+    port: u16,
+) -> Result<UploadProbeResponse, LocalizedMessage> {
+    let trimmed = host.trim();
+    if port == 0 {
+        return Err(LocalizedMessage::new("network.host_invalid"));
+    }
+    validate_network_host(trimmed).map_err(|e| e.message)?;
+    let res = network_actions::probe_upload_fingerprint(protocol, trimmed, port)?;
+    Ok(UploadProbeResponse {
+        fingerprint_sha256: res.fingerprint_sha256,
+        system_ca_trusted: res.system_ca_trusted,
+    })
+}
+
+/// Strictly user-triggered probe of an encrypted SFTP/FTPS target fingerprint.
+/// Sends ZERO credentials, enforces SSRF host blocking, and runs off the UI thread.
+#[tauri::command]
+pub async fn probe_upload_fingerprint(
+    protocol: UploadProtocol,
+    host: String,
+    port: u16,
+) -> Result<UploadProbeResponse, LocalizedMessage> {
+    tauri::async_runtime::spawn_blocking(move || {
+        probe_upload_fingerprint_sync(protocol, &host, port)
+    })
+    .await
+    .map_err(|_| LocalizedMessage::new("network.connect_failed"))?
 }
 
 /// Returns local updater metadata (current version, mode, default URL, and staged summary).
@@ -720,5 +759,40 @@ mod tests {
         assert_eq!(has_secret_ref_with(&store, "vault-key-1"), Ok(false));
         // Idempotent delete.
         assert_eq!(delete_secret_ref_with(&mut store, "vault-key-1"), Ok(()));
+    }
+
+    // 修改点(Phase B1 离线单测): 验证 probe_upload_fingerprint_sync 的 SSRF/端口前置拦截与响应 DTO 序列化
+    #[test]
+    fn probe_upload_fingerprint_rejects_ssrf_and_invalid_inputs_offline() {
+        assert_eq!(
+            probe_upload_fingerprint_sync(UploadProtocol::Sftp, "127.0.0.1", 22)
+                .err()
+                .map(|e| e.key),
+            Some("network.host_blocked".to_owned())
+        );
+        assert_eq!(
+            probe_upload_fingerprint_sync(UploadProtocol::FtpsExplicit, "  ", 21)
+                .err()
+                .map(|e| e.key),
+            Some("network.host_invalid".to_owned())
+        );
+        assert_eq!(
+            probe_upload_fingerprint_sync(UploadProtocol::FtpsImplicit, "nas.example.com", 0)
+                .err()
+                .map(|e| e.key),
+            Some("network.host_invalid".to_owned())
+        );
+        let serialized = serde_json::to_value(UploadProbeResponse {
+            fingerprint_sha256: "SHA256:abc".to_owned(),
+            system_ca_trusted: Some(false),
+        })
+        .ok();
+        assert_eq!(
+            serialized,
+            Some(serde_json::json!({
+                "fingerprint_sha256": "SHA256:abc",
+                "system_ca_trusted": false
+            }))
+        );
     }
 }
