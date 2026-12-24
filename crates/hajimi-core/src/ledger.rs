@@ -238,7 +238,9 @@ impl Ledger {
             return Err(failure(LedgerErrorKind::Storage));
         }
         connection.execute_batch("PRAGMA foreign_keys=ON; PRAGMA synchronous=FULL;")?;
-        if version < LEDGER_SCHEMA_VERSION {
+        // 修改点(修复 CI 并发建库 SQLITE_BUSY): 经过 enable_wal 后先只读复查 user_version，
+        // 若另一并发打开者已完成迁移则直接跳过 IMMEDIATE 写锁，避免与高频写入争抢写锁超时。
+        if version < LEDGER_SCHEMA_VERSION && schema_version(&connection)? < LEDGER_SCHEMA_VERSION {
             let transaction =
                 connection.transaction_with_behavior(TransactionBehavior::Immediate)?;
             // Another opener may have migrated while this connection waited for the writer.
@@ -254,6 +256,9 @@ impl Ledger {
                 transaction.execute_batch(SCHEMA_V2)?;
                 transaction.pragma_update(None, "user_version", LEDGER_SCHEMA_VERSION)?;
             }
+            // 修改点(修复 CI 并发建库 SQLITE_BUSY): 在同一次 IMMEDIATE 迁移事务中一次性创建 review 扩展表与索引，
+            // 避免多并发打开者各自触发 4 轮独立写锁提交导致慢盘下超过 BUSY_TIMEOUT。
+            review::ensure_in_tx(&transaction)?;
             transaction.commit()?;
         }
         // Fail closed on incomplete schema; do not silently CREATE IF NOT EXISTS.
@@ -910,12 +915,28 @@ fn anti_retrigger_entry_matches(
 }
 // Journal-mode conversion can return BUSY without invoking SQLite's busy handler.
 // Bound only this initialization retry; normal writes use busy_timeout directly.
+// 修改点(修复 CI 并发建库 SQLITE_BUSY): 先只读查询当前 journal_mode，若已为 wal 直接返回，避免对已就绪 WAL 库重复抢写锁。
 fn enable_wal(connection: &Connection) -> Result<String> {
+    if let Ok(current) =
+        connection.query_row::<String, _, _>("PRAGMA journal_mode", [], |r| r.get(0))
+    {
+        if current.eq_ignore_ascii_case("wal") {
+            return Ok(current.to_ascii_lowercase());
+        }
+    }
     let deadline = std::time::Instant::now() + BUSY_TIMEOUT;
     loop {
-        match connection.query_row("PRAGMA journal_mode=WAL", [], |row| row.get(0)) {
-            Ok(mode) => return Ok(mode),
+        match connection.query_row::<String, _, _>("PRAGMA journal_mode=WAL", [], |row| row.get(0))
+        {
+            Ok(mode) => return Ok(mode.to_ascii_lowercase()),
             Err(error) => {
+                if let Ok(current) =
+                    connection.query_row::<String, _, _>("PRAGMA journal_mode", [], |r| r.get(0))
+                {
+                    if current.eq_ignore_ascii_case("wal") {
+                        return Ok(current.to_ascii_lowercase());
+                    }
+                }
                 let error = LedgerError::from(error);
                 if error.kind != LedgerErrorKind::Busy || std::time::Instant::now() >= deadline {
                     return Err(error);

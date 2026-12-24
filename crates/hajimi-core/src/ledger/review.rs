@@ -7,79 +7,64 @@ use crate::{
     Profile,
 };
 
-pub(super) fn initialize(db: &mut Connection) -> Result<()> {
+// 修改点(修复 CI 并发建库 SQLITE_BUSY): 将 review 扩展表、anti_retrigger.path_key 与 watch_extra_intents
+// 合并为单次 IMMEDIATE 事务执行，避免并发打开空库时拆成多轮写锁导致超过 BUSY_TIMEOUT。
+fn needs_review_schema(db: &Connection) -> Result<bool> {
     if !installed(db)? {
-        let tx = db.transaction_with_behavior(TransactionBehavior::Immediate)?;
-        if !installed(&tx)? {
-            tx.execute_batch("CREATE TABLE watch_receipts(path TEXT PRIMARY KEY, fingerprint TEXT NOT NULL);
-              CREATE TABLE watch_intents(record_id INTEGER PRIMARY KEY REFERENCES action_records(id),path TEXT NOT NULL);
-              CREATE INDEX watch_pending_path ON watch_intents(path);
-              CREATE TABLE review_evidence(
-                review_id INTEGER PRIMARY KEY REFERENCES review_queue(id),
-                proof TEXT NOT NULL, result_run INTEGER UNIQUE REFERENCES runs(id));")?;
-            // Upgrade only suppression data from durable v2 evidence. Never infer
-            // authority to approve a legacy row, or replay an incomplete intent.
-            let mut events=tx.prepare("SELECT a.id,a.payload,e.source_manifest FROM action_records a JOIN engine_events e ON a.id=e.record_id ORDER BY a.id")?;
-            let mut rows = events.query([])?;
-            while let Some(row) = rows.next()? {
-                let source = row
-                    .get::<_, Option<String>>(2)?
-                    .as_deref()
-                    .map(decode)
-                    .transpose()?;
-                record_receipts(
-                    &tx,
-                    row.get(0)?,
-                    &decode(&row.get::<_, String>(1)?)?,
-                    source.as_ref(),
-                    None,
-                    &[],
-                )?;
-            }
-            let mut queue =
-                tx.prepare("SELECT payload FROM review_queue WHERE decision IS NULL ORDER BY id")?;
-            let mut rows = queue.query([])?;
-            while let Some(row) = rows.next()? {
-                let draft: ReviewDraft = decode(&row.get::<_, String>(0)?)?;
-                guard_review(&tx, &draft.source, None)?;
-            }
-        }
-        tx.commit()?;
+        return Ok(true);
     }
-    ensure_anti_retrigger_path_key(db)?;
-    ensure_watch_extra_intents(db)?;
-    cleanup_stale_watch_intents_conn(db)?;
-    db.prepare("SELECT path,fingerprint FROM watch_receipts LIMIT 0")?;
-    db.prepare("SELECT record_id,path FROM watch_intents LIMIT 0")?;
-    db.prepare("SELECT record_id,path FROM watch_extra_intents LIMIT 0")?;
-    db.prepare("SELECT review_id,proof,result_run FROM review_evidence LIMIT 0")?;
-    db.prepare("SELECT path_key FROM anti_retrigger LIMIT 0")?;
-    Ok(())
-}
-fn ensure_watch_extra_intents(db: &mut Connection) -> Result<()> {
-    let has_table: bool = db.query_row(
+    if !has_column(db, "anti_retrigger", "path_key")? || !has_index(db, "anti_retrigger_path_key")?
+    {
+        return Ok(true);
+    }
+    let has_extra_table: bool = db.query_row(
         "SELECT EXISTS(SELECT 1 FROM sqlite_schema WHERE type='table' AND name='watch_extra_intents')",
         [],
         |row| row.get(0),
     )?;
-    if !has_table || !has_index(db, "watch_extra_pending_path")? {
-        let tx = db.transaction_with_behavior(TransactionBehavior::Immediate)?;
-        tx.execute_batch(
-            "CREATE TABLE IF NOT EXISTS watch_extra_intents(\
-               record_id INTEGER NOT NULL REFERENCES action_records(id),\
-               path TEXT NOT NULL,\
-               PRIMARY KEY(record_id, path));\
-             CREATE INDEX IF NOT EXISTS watch_extra_pending_path ON watch_extra_intents(path);",
-        )?;
-        tx.commit()?;
-    }
-    Ok(())
+    Ok(!has_extra_table || !has_index(db, "watch_extra_pending_path")?)
 }
-fn ensure_anti_retrigger_path_key(db: &mut Connection) -> Result<()> {
-    if !has_column(db, "anti_retrigger", "path_key")? || !has_index(db, "anti_retrigger_path_key")?
+
+pub(super) fn ensure_in_tx(tx: &Connection) -> Result<()> {
+    if !installed(tx)? {
+        tx.execute_batch(
+            "CREATE TABLE watch_receipts(path TEXT PRIMARY KEY, fingerprint TEXT NOT NULL);
+              CREATE TABLE watch_intents(record_id INTEGER PRIMARY KEY REFERENCES action_records(id),path TEXT NOT NULL);
+              CREATE INDEX watch_pending_path ON watch_intents(path);
+              CREATE TABLE review_evidence(
+                review_id INTEGER PRIMARY KEY REFERENCES review_queue(id),
+                proof TEXT NOT NULL, result_run INTEGER UNIQUE REFERENCES runs(id));",
+        )?;
+        // Upgrade only suppression data from durable v2 evidence. Never infer
+        // authority to approve a legacy row, or replay an incomplete intent.
+        let mut events = tx.prepare("SELECT a.id,a.payload,e.source_manifest FROM action_records a JOIN engine_events e ON a.id=e.record_id ORDER BY a.id")?;
+        let mut rows = events.query([])?;
+        while let Some(row) = rows.next()? {
+            let source = row
+                .get::<_, Option<String>>(2)?
+                .as_deref()
+                .map(decode)
+                .transpose()?;
+            record_receipts(
+                tx,
+                row.get(0)?,
+                &decode(&row.get::<_, String>(1)?)?,
+                source.as_ref(),
+                None,
+                &[],
+            )?;
+        }
+        let mut queue =
+            tx.prepare("SELECT payload FROM review_queue WHERE decision IS NULL ORDER BY id")?;
+        let mut rows = queue.query([])?;
+        while let Some(row) = rows.next()? {
+            let draft: ReviewDraft = decode(&row.get::<_, String>(0)?)?;
+            guard_review(tx, &draft.source, None)?;
+        }
+    }
+    if !has_column(tx, "anti_retrigger", "path_key")? || !has_index(tx, "anti_retrigger_path_key")?
     {
-        let tx = db.transaction_with_behavior(TransactionBehavior::Immediate)?;
-        if !has_column(&tx, "anti_retrigger", "path_key")? {
+        if !has_column(tx, "anti_retrigger", "path_key")? {
             tx.execute_batch("ALTER TABLE anti_retrigger ADD COLUMN path_key TEXT;")?;
         }
         let mut missing =
@@ -100,8 +85,29 @@ fn ensure_anti_retrigger_path_key(db: &mut Connection) -> Result<()> {
         tx.execute_batch(
             "CREATE INDEX IF NOT EXISTS anti_retrigger_path_key ON anti_retrigger(path_key, record_id DESC);",
         )?;
+    }
+    tx.execute_batch(
+        "CREATE TABLE IF NOT EXISTS watch_extra_intents(\
+           record_id INTEGER NOT NULL REFERENCES action_records(id),\
+           path TEXT NOT NULL,\
+           PRIMARY KEY(record_id, path));\
+         CREATE INDEX IF NOT EXISTS watch_extra_pending_path ON watch_extra_intents(path);",
+    )?;
+    Ok(())
+}
+
+pub(super) fn initialize(db: &mut Connection) -> Result<()> {
+    if needs_review_schema(db)? {
+        let tx = db.transaction_with_behavior(TransactionBehavior::Immediate)?;
+        ensure_in_tx(&tx)?;
         tx.commit()?;
     }
+    cleanup_stale_watch_intents_conn(db)?;
+    db.prepare("SELECT path,fingerprint FROM watch_receipts LIMIT 0")?;
+    db.prepare("SELECT record_id,path FROM watch_intents LIMIT 0")?;
+    db.prepare("SELECT record_id,path FROM watch_extra_intents LIMIT 0")?;
+    db.prepare("SELECT review_id,proof,result_run FROM review_evidence LIMIT 0")?;
+    db.prepare("SELECT path_key FROM anti_retrigger LIMIT 0")?;
     Ok(())
 }
 fn has_column(db: &Connection, table: &str, column: &str) -> Result<bool> {
