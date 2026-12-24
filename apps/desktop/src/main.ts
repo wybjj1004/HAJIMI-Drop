@@ -1,6 +1,8 @@
 import { listen } from "@tauri-apps/api/event";
 import { isWatchesDirty, loadWatches, renderWatches } from "./views/WatchesView";
 import { loadHistory, refreshHistoryIfLoaded, renderHistory } from "./views/HistoryView";
+// 修改点(S7-01): 引入精确去重清理器视图
+import { renderDedup } from "./views/DedupView";
 import builtin from "../../../locales/zh-CN.json";
 import { listLocales, loadLocale, type Locale, type LocaleMeta, translator } from "./i18n";
 import { backupApi, integrationApi, startupApi, updaterApi } from "./api/dialogs";
@@ -605,6 +607,7 @@ function render(locale: Locale, choices: LocaleMeta[]) {
     },
   );
   renderHistory(locale);
+  renderDedup(locale, (run) => show("history", run));
   document.querySelector("label[for=language]")!.textContent = t("settings.language");
   setTooltip("hint", infoLabel, t("settings.hint"));
   refresh.textContent = t("settings.refresh");

@@ -2,6 +2,8 @@
 
 pub mod archive;
 pub mod crypto;
+// 修改点(S7-01): 新增精确去重扫描与安全回收站清理计划模块
+pub mod dedup;
 pub mod error;
 pub mod executor;
 pub mod fs_ops;

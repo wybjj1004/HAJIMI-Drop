@@ -1228,3 +1228,47 @@ pub async fn undo_history<R: tauri::Runtime>(
     emit_host_state_changed(&app, "history");
     Ok(outcome)
 }
+
+// 修改点(S7-01): 暴露精确去重扫描（不占 Host 互斥锁）与安全移入回收站 IPC 命令
+#[tauri::command]
+pub async fn scan_duplicates(
+    paths: tauri::State<'_, DataPaths>,
+    roots: Vec<String>,
+    recursive: bool,
+    min_bytes: u64,
+) -> Result<hajimi_core::dedup::DedupReport, LocalizedMessage> {
+    let protected = paths.root.clone();
+    let root_paths: Vec<PathBuf> = roots
+        .into_iter()
+        .map(|s| s.trim().to_owned())
+        .filter(|s| !s.is_empty())
+        .map(PathBuf::from)
+        .collect();
+    tauri::async_runtime::spawn_blocking(move || {
+        crate::commands::scan_duplicates_in_roots(&protected, root_paths, recursive, min_bytes)
+    })
+    .await
+    .map_err(|_| LocalizedMessage::new("dedup.scan_failed"))?
+}
+
+#[tauri::command]
+pub async fn trash_duplicates<R: tauri::Runtime>(
+    app: tauri::AppHandle<R>,
+    host: tauri::State<'_, DesktopHost>,
+    paths: Vec<String>,
+) -> Result<crate::commands::DedupTrashSummary, LocalizedMessage> {
+    let targets: Vec<PathBuf> = paths
+        .into_iter()
+        .map(|s| s.trim().to_owned())
+        .filter(|s| !s.is_empty())
+        .map(PathBuf::from)
+        .collect();
+    let summary = host
+        .with_host_async(move |h| {
+            h.trash_duplicates(targets)
+                .map_err(hajimi_core::CoreError::from)
+        })
+        .await?;
+    emit_host_state_changed(&app, "history");
+    Ok(summary)
+}

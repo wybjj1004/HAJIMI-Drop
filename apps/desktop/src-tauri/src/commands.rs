@@ -1,6 +1,7 @@
 //! The pipe only selects an already trusted profile. All authority stays on the host.
 use crate::paths::{entry, DataPaths};
 use hajimi_core::{
+    dedup::{build_dedup_trash_plan, scan_duplicates, DedupReport, DedupScanOptions},
     executor::{Executor, M2Services, Selection},
     fs_ops::{FsPlatform, NoCancellation, NodeKind},
     ledger::ActionStatus,
@@ -17,7 +18,9 @@ use hajimi_core::{
     ActionSpec, ConflictPolicy, LocalizedMessage, Profile,
 };
 use hajimi_ipc::{Outcome, Rejection, Request, Response};
-use hajimi_platform::{windows_fs::WindowsFs, FileLockProbe, WindowsM2Services};
+use hajimi_platform::{
+    is_unsafe_external_path, windows_fs::WindowsFs, FileLockProbe, WindowsM2Services,
+};
 use std::{
     collections::{HashMap, HashSet, VecDeque},
     env, fs, io,
@@ -28,6 +31,45 @@ use std::{
 use windows_sys::Win32::Storage::FileSystem::FILE_ATTRIBUTE_HIDDEN;
 
 static NEXT_PREVIEW: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
+
+// 修改点(S7-01): 精确去重移入回收站执行汇总
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize)]
+pub struct DedupTrashSummary {
+    pub run_id: i64,
+    pub trashed: usize,
+    pub failed: usize,
+    pub skipped: usize,
+    pub reclaimed_bytes: u64,
+}
+
+fn path_overlaps_protected(path: &Path, protected_root: &Path) -> bool {
+    let a = normalize_components(path);
+    let b = normalize_components(protected_root);
+    a.starts_with(&b) || b.starts_with(&a)
+}
+
+/// 修改点(S7-01): 离线精确去重扫描（拒绝 UNC/设备路径与程序数据根目录，调用方在 spawn_blocking 中执行，不阻塞 Host 锁）。
+pub fn scan_duplicates_in_roots(
+    protected_root: &Path,
+    roots: Vec<PathBuf>,
+    recursive: bool,
+    min_bytes: u64,
+) -> Result<DedupReport, LocalizedMessage> {
+    if roots.is_empty() {
+        return Err(LocalizedMessage::new("dedup.roots_required"));
+    }
+    for root in &roots {
+        if is_unsafe_external_path(root) || path_overlaps_protected(root, protected_root) {
+            return Err(LocalizedMessage::new("dedup.invalid_root"));
+        }
+    }
+    let options = DedupScanOptions {
+        recursive,
+        min_bytes,
+        ..DedupScanOptions::default()
+    };
+    scan_duplicates(&WindowsFs::new(), &roots, &options, &mut NoCancellation).map_err(|e| e.message)
+}
 
 #[derive(serde::Deserialize, serde::Serialize)]
 #[serde(deny_unknown_fields)]
@@ -662,6 +704,62 @@ impl Host {
     pub fn dismiss_execution_result(&mut self, id: &str) {
         self.completed_drop.remove(id);
         self.completed_order.retain(|item| item != id);
+    }
+
+    /// 修改点(S7-01): 将用户确认勾选的重复副本经确定性 ExecutionPlan 与 SQLite 账本安全移入回收站（严禁永久删除）。
+    pub fn trash_duplicates(
+        &mut self,
+        paths: Vec<PathBuf>,
+    ) -> Result<DedupTrashSummary, LocalizedMessage> {
+        if paths.is_empty() {
+            return Err(LocalizedMessage::new("dedup.selection_empty"));
+        }
+        for path in &paths {
+            if is_unsafe_external_path(path) || path_overlaps_protected(path, &self.paths.root) {
+                return Err(LocalizedMessage::new("dedup.invalid_target"));
+            }
+        }
+        let fs = WindowsFs::new();
+        let plan = build_dedup_trash_plan(&fs, &paths).map_err(|e| e.message)?;
+        let selection = Selection {
+            selected_ids: (0..plan.chains.len()).collect(),
+            approved_high_risk_ids: Vec::new(),
+        };
+        let report = Executor::execute_with_services(
+            &fs,
+            Some(self.services.as_ref()),
+            &mut self.ledger,
+            &plan,
+            &selection,
+            &mut NoCancellation,
+        )
+        .map_err(|e| e.message)?;
+        self.config.scheduler.suppress_outputs(
+            &mut self.config.engine,
+            &report.results,
+            Instant::now(),
+        );
+        let mut trashed = 0usize;
+        let mut failed = 0usize;
+        let mut skipped = 0usize;
+        let mut reclaimed_bytes = 0u64;
+        for record in &report.results {
+            match record.status {
+                ActionStatus::Succeeded => {
+                    trashed += 1;
+                    reclaimed_bytes = reclaimed_bytes.saturating_add(record.source.size);
+                }
+                ActionStatus::Skipped => skipped += 1,
+                _ => failed += 1,
+            }
+        }
+        Ok(DedupTrashSummary {
+            run_id: report.run_id,
+            trashed,
+            failed,
+            skipped,
+            reclaimed_bytes,
+        })
     }
 
     fn cache_drop_result(&mut self, result: DropExecutionResult) {
