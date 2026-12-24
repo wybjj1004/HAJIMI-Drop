@@ -60,6 +60,9 @@ jobs:
         shell: pwsh
     steps:
       # 安全校验：所有手动输入一律经环境变量传入并做严格白名单检查，防止命令/路径注入
+      # 修改点(修复 Windows pwsh 空环境变量 .Trim() 崩溃与退出码严格检查):
+      # 1. 使用独立变量名 EVENT_REF_NAME/EVENT_REF 避免覆写内置 GITHUB_REF*，并对所有可能为空的环境变量先转字符串再 Trim
+      # 2. workflow_dispatch 留空 ref 时令 checkout_ref 为空，直接交由 actions/checkout 检出本次触发所选的精确提交
       - name: Validate release parameters
         id: meta
         env:
@@ -69,24 +72,30 @@ jobs:
           INPUT_PRERELEASE: ${{ inputs.prerelease }}
           INPUT_DRAFT: ${{ inputs.draft }}
           INPUT_RUN_TESTS: ${{ inputs.run_tests }}
-          GITHUB_REF_NAME: ${{ github.ref_name }}
-          GITHUB_REF: ${{ github.ref }}
+          EVENT_REF_NAME: ${{ github.ref_name }}
+          EVENT_REF: ${{ github.ref }}
         run: |
           $ErrorActionPreference = 'Stop'
+          $PSNativeCommandUseErrorActionPreference = $true
           Set-StrictMode -Version Latest
 
+          $inputTag = ("$env:INPUT_TAG").Trim()
+          $inputRef = ("$env:INPUT_REF").Trim()
+          $inputPre = ("$env:INPUT_PRERELEASE").Trim()
+          $eventRefName = ("$env:EVENT_REF_NAME").Trim()
+          $eventRef = ("$env:EVENT_REF").Trim()
+
           if ($env:EVENT_NAME -eq 'workflow_dispatch') {
-            $tag = $env:INPUT_TAG.Trim()
-            $targetRef = $env:INPUT_REF.Trim()
-            if ([string]::IsNullOrWhiteSpace($targetRef)) {
-              $targetRef = $env:GITHUB_REF_NAME
-            }
-            $preMode = if ([string]::IsNullOrWhiteSpace($env:INPUT_PRERELEASE)) { 'auto' } else { $env:INPUT_PRERELEASE.Trim() }
+            $tag = $inputTag
+            $explicitRef = -not [string]::IsNullOrWhiteSpace($inputRef)
+            $targetRef = if ($explicitRef) { $inputRef } else { $eventRefName }
+            $preMode = if ([string]::IsNullOrWhiteSpace($inputPre)) { 'auto' } else { $inputPre }
             $isDraft = ($env:INPUT_DRAFT -eq 'true')
             $runTests = ($env:INPUT_RUN_TESTS -ne 'false')
           } else {
-            $tag = $env:GITHUB_REF_NAME.Trim()
-            $targetRef = $env:GITHUB_REF
+            $tag = $eventRefName
+            $explicitRef = $false
+            $targetRef = $eventRef
             $preMode = 'auto'
             $isDraft = $false
             $runTests = $true
@@ -106,19 +115,20 @@ jobs:
             default { $tag -match '(?i)(^|[-._+])(alpha|beta|rc|dev|preview|nightly)($|[-._+0-9])' }
           }
 
-          $isShortSha = ($targetRef -match '^[0-9a-fA-F]{7,39}$')
-          $checkoutRef = if ($isShortSha) { '' } else { $targetRef }
+          $isShortSha = ($explicitRef -and ($targetRef -match '^[0-9a-fA-F]{7,39}$'))
+          $checkoutRef = if ($explicitRef -and -not $isShortSha) { $targetRef } else { '' }
 
-          "release_tag=$tag" | Out-File -FilePath $env:GITHUB_OUTPUT -Append -Encoding utf8
-          "target_ref=$targetRef" | Out-File -FilePath $env:GITHUB_OUTPUT -Append -Encoding utf8
-          "checkout_ref=$checkoutRef" | Out-File -FilePath $env:GITHUB_OUTPUT -Append -Encoding utf8
-          "is_short_sha=$($isShortSha.ToString().ToLowerInvariant())" | Out-File -FilePath $env:GITHUB_OUTPUT -Append -Encoding utf8
-          "is_prerelease=$($isPrerelease.ToString().ToLowerInvariant())" | Out-File -FilePath $env:GITHUB_OUTPUT -Append -Encoding utf8
-          "is_draft=$($isDraft.ToString().ToLowerInvariant())" | Out-File -FilePath $env:GITHUB_OUTPUT -Append -Encoding utf8
-          "run_tests=$($runTests.ToString().ToLowerInvariant())" | Out-File -FilePath $env:GITHUB_OUTPUT -Append -Encoding utf8
+          "release_tag=$tag" | Out-File -FilePath $env:GITHUB_OUTPUT -Append -Encoding utf8NoBOM
+          "target_ref=$targetRef" | Out-File -FilePath $env:GITHUB_OUTPUT -Append -Encoding utf8NoBOM
+          "checkout_ref=$checkoutRef" | Out-File -FilePath $env:GITHUB_OUTPUT -Append -Encoding utf8NoBOM
+          "is_short_sha=$($isShortSha.ToString().ToLowerInvariant())" | Out-File -FilePath $env:GITHUB_OUTPUT -Append -Encoding utf8NoBOM
+          "is_prerelease=$($isPrerelease.ToString().ToLowerInvariant())" | Out-File -FilePath $env:GITHUB_OUTPUT -Append -Encoding utf8NoBOM
+          "is_draft=$($isDraft.ToString().ToLowerInvariant())" | Out-File -FilePath $env:GITHUB_OUTPUT -Append -Encoding utf8NoBOM
+          "run_tests=$($runTests.ToString().ToLowerInvariant())" | Out-File -FilePath $env:GITHUB_OUTPUT -Append -Encoding utf8NoBOM
 
           Write-Host "Release Tag : $tag"
           Write-Host "Target Ref  : $targetRef"
+          Write-Host "Checkout Ref: $(if ([string]::IsNullOrEmpty($checkoutRef)) { '(default trigger ref)' } else { $checkoutRef })"
           Write-Host "Short SHA   : $isShortSha"
           Write-Host "Pre-release : $isPrerelease"
           Write-Host "Draft       : $isDraft"
@@ -136,16 +146,19 @@ jobs:
           TARGET_REF: ${{ steps.meta.outputs.target_ref }}
           IS_SHORT_SHA: ${{ steps.meta.outputs.is_short_sha }}
         run: |
+          # 修改点(严格退出码检查): 开启 $PSNativeCommandUseErrorActionPreference，防止 git fetch/rev-parse 失败被静默吞掉
           $ErrorActionPreference = 'Stop'
+          $PSNativeCommandUseErrorActionPreference = $true
+          Set-StrictMode -Version Latest
+
           if ($env:IS_SHORT_SHA -eq 'true') {
             git fetch --all --tags
             git checkout --detach $env:TARGET_REF
-            if ($LASTEXITCODE -ne 0) { throw "Failed to checkout short SHA '$env:TARGET_REF'" }
           }
-          $fullSha = (git rev-parse HEAD).Trim()
-          $shortSha = (git rev-parse --short HEAD).Trim()
-          "full_sha=$fullSha" | Out-File -FilePath $env:GITHUB_OUTPUT -Append -Encoding utf8
-          "short_sha=$shortSha" | Out-File -FilePath $env:GITHUB_OUTPUT -Append -Encoding utf8
+          $fullSha = ("$(git rev-parse HEAD)").Trim()
+          $shortSha = ("$(git rev-parse --short HEAD)").Trim()
+          "full_sha=$fullSha" | Out-File -FilePath $env:GITHUB_OUTPUT -Append -Encoding utf8NoBOM
+          "short_sha=$shortSha" | Out-File -FilePath $env:GITHUB_OUTPUT -Append -Encoding utf8NoBOM
           Write-Host "Checked out commit: $fullSha ($shortSha)"
 
       - name: Setup pnpm
@@ -160,9 +173,11 @@ jobs:
           cache: pnpm
           cache-dependency-path: apps/desktop/pnpm-lock.yaml
 
-      - name: Setup Rust stable toolchain
-        uses: dtolnay/rust-toolchain@stable
+      # 修改点(Phase A CI 稳定性): 锁定经本地全量 CI 验证通过的 Rust 1.100.1（经 @master + toolchain 参数避免依赖特定版本分支）
+      - name: Setup Rust 1.100.1 toolchain
+        uses: dtolnay/rust-toolchain@master
         with:
+          toolchain: "1.100.1"
           components: rustfmt, clippy
 
       - name: Cache Cargo dependencies and build artifacts
@@ -183,11 +198,16 @@ jobs:
         env:
           RELEASE_TAG: ${{ steps.meta.outputs.release_tag }}
         run: |
+          # 修改点(严格退出码检查): 开启 $PSNativeCommandUseErrorActionPreference 并显式校验打包脚本退出码
           $ErrorActionPreference = 'Stop'
+          $PSNativeCommandUseErrorActionPreference = $true
           Set-StrictMode -Version Latest
 
           $outDir = Join-Path $PWD "dist/release-$env:RELEASE_TAG"
           pwsh -File apps/desktop/scripts/package-windows-release.ps1 -Version $env:RELEASE_TAG -OutDir $outDir
+          if ($LASTEXITCODE -ne 0) {
+            throw "package-windows-release.ps1 failed ($LASTEXITCODE)"
+          }
 
           # 统一 NSIS 安装包命名带上本次发布编号（与便携 ZIP 保持一致），并重新生成与复核 SHA256SUMS.txt
           $installer = @(Get-ChildItem -Path $outDir -Filter '*.exe' | Sort-Object LastWriteTime -Descending)
@@ -208,6 +228,20 @@ jobs:
           }
           $sumsPath = Join-Path $outDir 'SHA256SUMS.txt'
           $sumLines | Set-Content -Path $sumsPath -Encoding utf8NoBOM
+
+          # 修改点(A-P0-2 校验复核): 重命名 NSIS 安装包并重写 SHA256SUMS.txt 后立即逐行复核磁盘文件哈希
+          foreach ($line in Get-Content -Path $sumsPath) {
+            if ($line -match '^([0-9a-f]{64})  (.+)$') {
+              $expected = $matches[1]
+              $targetFile = Join-Path $outDir $matches[2]
+              $actual = (Get-FileHash -Algorithm SHA256 -Path $targetFile).Hash.ToLowerInvariant()
+              if ($actual -ne $expected) {
+                throw "SHA256 mismatch for $($matches[2]): expected $expected got $actual"
+              }
+            } else {
+              throw "Malformed SHA256SUMS line: $line"
+            }
+          }
 
           Write-Host "==> Final Release Assets:"
           Get-ChildItem -Path $outDir | Format-Table Name, Length -AutoSize
@@ -233,7 +267,9 @@ jobs:
           IS_DRAFT: ${{ steps.meta.outputs.is_draft }}
           CUSTOM_NOTES: ${{ inputs.release_notes }}
         run: |
+          # 修改点(严格退出码检查与安全空值处理): 开启原生命令错误中断，仅在 gh release view 探测时临时关闭；合并 create 参数数组
           $ErrorActionPreference = 'Stop'
+          $PSNativeCommandUseErrorActionPreference = $true
           Set-StrictMode -Version Latest
 
           $outDir = Join-Path $PWD "dist/release-$env:RELEASE_TAG"
@@ -243,9 +279,10 @@ jobs:
           }
 
           $sumsContent = (Get-Content -Path (Join-Path $outDir 'SHA256SUMS.txt') -Raw).Trim()
+          $customNotes = ("$env:CUSTOM_NOTES").Trim()
           $notesLines = [System.Collections.Generic.List[string]]::new()
-          if (-not [string]::IsNullOrWhiteSpace($env:CUSTOM_NOTES)) {
-            $notesLines.Add($env:CUSTOM_NOTES.Trim())
+          if (-not [string]::IsNullOrWhiteSpace($customNotes)) {
+            $notesLines.Add($customNotes)
             $notesLines.Add("")
           }
           $notesLines.Add("### 构建信息")
@@ -263,12 +300,18 @@ jobs:
 
           # 检查同名 Tag 的 Release 是否已存在（例如反复更新 beta 预发布包）
           $ErrorActionPreference = 'Continue'
+          $PSNativeCommandUseErrorActionPreference = $false
           gh release view $env:RELEASE_TAG *> $null
           $releaseExists = ($LASTEXITCODE -eq 0)
+          $PSNativeCommandUseErrorActionPreference = $true
           $ErrorActionPreference = 'Stop'
 
           if ($releaseExists) {
-            Write-Host "Release '$env:RELEASE_TAG' already exists; updating tag to $env:FULL_SHA and replacing assets..."
+            # 修改点(A-P0-2 正式标签保护): 仅允许预发布标签（如 beta/rc）覆盖移动 tag，禁止误改已发布的正式版本 tag 历史
+            if ($env:IS_PRERELEASE -ne 'true') {
+              throw "Release '$env:RELEASE_TAG' already exists and is not a prerelease; refusing to force-move a stable release tag."
+            }
+            Write-Host "Prerelease '$env:RELEASE_TAG' already exists; updating tag to $env:FULL_SHA and replacing assets..."
             git tag -f $env:RELEASE_TAG $env:FULL_SHA
             git push origin "refs/tags/$env:RELEASE_TAG" --force
             gh release upload $env:RELEASE_TAG @assets --clobber
@@ -293,6 +336,7 @@ jobs:
             )
             if ($env:IS_PRERELEASE -eq 'true') { $createArgs += '--prerelease' }
             if ($env:IS_DRAFT -eq 'true') { $createArgs += '--draft' }
-            & gh @createArgs @assets
+            $createArgs += $assets
+            & gh @createArgs
             if ($LASTEXITCODE -ne 0) { throw "gh release create failed ($LASTEXITCODE)" }
           }

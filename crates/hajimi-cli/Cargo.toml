@@ -5,6 +5,8 @@ edition.workspace = true
 rust-version = "1.93"
 authors.workspace = true
 description.workspace = true
+# 修改点(许可证继承): 继承工作区 CC BY-NC-SA 4.0 许可证声明
+license.workspace = true
 
 [[bin]]
 name = "hajimi-drop"
