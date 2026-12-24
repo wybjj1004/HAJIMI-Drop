@@ -20,7 +20,8 @@ if (!$failed) {throw 'missing counter must invalidate a sample'}
 foreach ($case in @(@(19999999,$false,$true),@(20000000,$false,$false),@(60000000,$true,$true),@(60000001,$true,$false))) {
     if ((Test-ProbeBudget $case[0] $case[1]) -ne $case[2]) {throw 'budget'}
 }
-if ((Get-ProbeRelease 'D:\repo' 'E:\outside') -ne 'E:\outside\release' -or (Get-ProbeRelease 'D:\repo' 'build') -ne 'D:\repo\build\release' -or (Get-ProbeRelease 'D:\repo' '') -ne 'D:\repo\target\release') {throw 'release path'}
+# 修改点(回归验证): 额外覆盖未挂载盘符 Z:\，确保无对应 PSDrive 的 CI 环境也能稳定通过
+if ((Get-ProbeRelease 'D:\repo' 'E:\outside') -ne 'E:\outside\release' -or (Get-ProbeRelease 'D:\repo' 'Z:\outside') -ne 'Z:\outside\release' -or (Get-ProbeRelease 'D:\repo' 'build') -ne 'D:\repo\build\release' -or (Get-ProbeRelease 'D:\repo' '') -ne 'D:\repo\target\release') {throw 'release path'}
 Get-ChildItem -LiteralPath $PSScriptRoot -Filter '*.ps1' | ForEach-Object {
     $errors=$null
     [void][System.Management.Automation.Language.Parser]::ParseFile($_.FullName,[ref]$null,[ref]$errors)

@@ -2,7 +2,8 @@
 # except WebView2 processes explicitly using this fixture's unique profile directory.
 function Get-ProbeRelease([string]$RepoRoot,[string]$CargoTarget) {
     if (!$CargoTarget) { $CargoTarget='target' }
-    Join-Path ([IO.Path]::GetFullPath($CargoTarget,$RepoRoot)) 'release'
+    # 修改点(修复 CI 无 E 盘报错): 改用 [IO.Path]::Combine 替代 Join-Path，避免纯路径计算时依赖不存在的 PSDrive
+    [IO.Path]::Combine([IO.Path]::GetFullPath($CargoTarget,$RepoRoot), 'release')
 }
 function Test-ProbeBudget([long]$Bytes,[bool]$Visible) {
     return $Bytes -gt 0 -and $(if ($Visible) { $Bytes -le 60000000 } else { $Bytes -lt 20000000 })
