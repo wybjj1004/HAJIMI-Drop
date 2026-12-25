@@ -145,6 +145,23 @@ fn basket_deduplicates_skips_unsafe_items_and_supports_remove_and_clear() {
 }
 
 #[test]
+fn basket_directory_aliases_share_one_slot_and_removal_key() {
+    let dir = TempDir::new("alias");
+    let mut basket = StagingBasket::default();
+    let file = dir.write("file.txt", b"plain file");
+    let report = basket.add_paths(
+        &StubFs::default(),
+        &[dir.0.clone(), dir.0.join(""), file.join("")],
+    );
+    assert_eq!((report.added, report.duplicates), (1, 1));
+    assert_eq!(report.skipped, 1);
+    assert_eq!(basket.snapshot().last_add, Some(report));
+    assert!(basket.remove_path(&format!("{}/", dir.0.display())));
+    assert!(basket.is_empty());
+    assert!(basket.snapshot().last_add.is_none());
+}
+
+#[test]
 fn basket_enforces_max_capacity() {
     let dir = TempDir::new("cap");
     let fs = StubFs::default();

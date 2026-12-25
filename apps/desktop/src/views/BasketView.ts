@@ -1,174 +1,178 @@
 // 修改点(S7-02): 轻量暂存篮视图（严格 CSP 纯 DOM 构造，跨目录攒批并一键生成统一预览）
-import type { LocalizedMessage } from "../api";
-import { basketApi, type BasketSnapshot } from "../api/basket";
+import type { DropPreview, LocalizedMessage } from "../api";
+import { basketApi, createBasketSync, type BasketSnapshot } from "../api/basket";
 import { pickFolder } from "../api/dialogs";
 import { type Locale, translator } from "../i18n";
 import { badge, banner, button, group, node, pathLabel } from "./panel";
 import { formatByteSize, formatLocalizedMessage } from "./viewFormat";
 
-let activeLocale: Locale | undefined;
+let snapshot: BasketSnapshot = { collecting: false, items: [], max_items: 500, last_add: null };
+let view: ReturnType<typeof createView> | undefined;
 let onCountChange: ((count: number) => void) | undefined;
-let onPreviewCreated: (() => void) | undefined;
-let snapshot: BasketSnapshot = { collecting: false, items: [], max_items: 500 };
-let busy = false;
-let flushing = false;
-let notice: { tone: "accent" | "caution" | "error"; text: string } | null = null;
-let loadSeq = 0;
+let onPreviewCreated: ((preview: DropPreview) => void) | undefined;
+let busy: "pick" | "flush" | "change" | undefined;
+let errorMessage: LocalizedMessage | undefined;
 
-function formatError(error: unknown, fallbackKey: string): string {
-  if (!activeLocale) return fallbackKey;
-  if (error && typeof error === "object" && "key" in error) {
-    return formatLocalizedMessage(activeLocale, error as LocalizedMessage);
+function message(error: unknown, fallback: string): LocalizedMessage {
+  // The native folder picker rejects with a locale key, not a LocalizedMessage.
+  if (typeof error === "string" && view && Object.hasOwn(view.locale.messages, error)) {
+    return { key: error, params: {} };
   }
-  return translator(activeLocale)(fallbackKey);
+  return error && typeof error === "object" && "key" in error
+    ? error as LocalizedMessage
+    : { key: fallback, params: {} };
 }
 
-function applySnapshot(next: BasketSnapshot) {
-  snapshot = next;
-  onCountChange?.(next.items.length);
-  render();
-}
+const sync = createBasketSync(
+  basketApi.get,
+  (next) => {
+    snapshot = next;
+    errorMessage = undefined;
+    onCountChange?.(next.items.length);
+    if (!busy) render();
+  },
+  (error) => {
+    errorMessage = message(error, "basket.load_failed");
+    if (!busy) render();
+  },
+);
 
-export async function loadBasket() {
-  const seq = ++loadSeq;
+export const loadBasket = sync.load;
+
+async function runMutation(
+  kind: NonNullable<typeof busy>,
+  task: () => Promise<BasketSnapshot | null>,
+) {
+  if (busy || !view) return;
+  const previous = document.activeElement;
+  busy = kind;
+  errorMessage = undefined;
+  updateControls();
   try {
-    const next = await basketApi.get();
-    if (seq !== loadSeq) return;
-    applySnapshot(next);
+    await sync.mutate(task);
   } catch (error) {
-    if (seq !== loadSeq) return;
-    notice = { tone: "error", text: formatError(error, "basket.load_failed") };
-    render();
-  }
-}
-
-async function runMutation(task: () => Promise<BasketSnapshot>) {
-  if (busy || flushing) return;
-  busy = true;
-  notice = null;
-  render();
-  try {
-    const next = await task();
-    applySnapshot(next);
-  } catch (error) {
-    notice = { tone: "error", text: formatError(error, "basket.load_failed") };
+    const fallback = kind === "flush" ? "drop.planning_failed"
+      : kind === "pick" ? "settings.dialog_unavailable" : "basket.load_failed";
+    errorMessage = message(error, fallback);
   } finally {
-    busy = false;
-    render();
+    busy = undefined;
+    render(previous);
   }
 }
 
 async function addFolder() {
-  if (busy || flushing) return;
-  try {
-    const picked = await pickFolder();
-    if (!picked) return;
-    await runMutation(() => basketApi.addPaths([picked]));
-  } catch (error) {
-    notice = { tone: "error", text: formatError(error, "settings.dialog_unavailable") };
-    render();
-  }
+  const picked = await pickFolder();
+  return picked ? basketApi.addPaths([picked]) : null;
 }
 
 async function flushToPreview() {
-  if (busy || flushing || !activeLocale) return;
-  const t = translator(activeLocale);
-  if (snapshot.items.length === 0) {
-    notice = { tone: "caution", text: t("basket.empty") };
-    render();
-    return;
-  }
-  flushing = true;
-  notice = null;
-  render();
-  try {
-    await basketApi.flushToPreview();
-    snapshot = { ...snapshot, items: [] };
-    onCountChange?.(0);
-    notice = { tone: "accent", text: t("basket.flushed") };
-    onPreviewCreated?.();
-  } catch (error) {
-    notice = { tone: "error", text: formatError(error, "drop.planning_failed") };
-  } finally {
-    flushing = false;
-    render();
+  const preview = await basketApi.flushToPreview();
+  onPreviewCreated?.(preview);
+  return { ...snapshot, items: [], last_add: null };
+}
+
+function createView(host: HTMLElement, locale: Locale) {
+  const t = translator(locale);
+  const controls = node("div", "", "fluent-card");
+  const toggleLabel = node("label", "", "check");
+  const toggle = node("input");
+  toggle.type = "checkbox";
+  toggle.onchange = () => void runMutation("change", () => basketApi.setCollecting(toggle.checked));
+  toggleLabel.append(toggle, node("span", t("basket.collecting_toggle")));
+  const counter = badge("");
+  const hint = node("p", "", "field-hint");
+  const add = button(t("basket.add_folder"), () => void runMutation("pick", addFolder));
+  const clear = button(t("basket.clear"), () => void runMutation("change", basketApi.clear));
+  const flush = button(t("basket.flush_preview"), () => void runMutation("flush", flushToPreview), true);
+  controls.append(group(toggleLabel, counter), hint, group(add, clear, flush));
+  const notice = node("div");
+  const status = node("p", "", "basket-status");
+  status.setAttribute("role", "status");
+  const list = node("div", "", "op-list");
+  host.replaceChildren(controls, notice, status, list);
+  return { host, locale, t, toggle, counter, hint, add, clear, flush, notice, status, list };
+}
+
+function updateControls() {
+  if (!view) return;
+  const { t, host, toggle, add, clear, flush, list, notice } = view;
+  host.setAttribute("aria-busy", String(!!busy));
+  toggle.disabled = add.disabled = !!busy;
+  clear.disabled = flush.disabled = !!busy || !snapshot.items.length;
+  add.textContent = t(busy === "pick" ? "basket.picking" : "basket.add_folder");
+  flush.textContent = t(busy === "flush" ? "basket.flushing" : "basket.flush_preview");
+  for (const control of list.querySelectorAll("button")) control.disabled = !!busy;
+  notice.replaceChildren();
+  if (errorMessage) {
+    const text = formatLocalizedMessage(view.locale, errorMessage);
+    const alert = banner("error", errorMessage.key === "drop.planning_failed"
+      ? t("basket.preview_retry", { reason: text }) : text, "error");
+    alert.setAttribute("role", "alert");
+    notice.append(alert);
   }
 }
 
-function render() {
-  const host = document.getElementById("basket");
-  if (!host || !activeLocale) return;
-  const t = translator(activeLocale);
-  host.replaceChildren();
+function render(previous = document.activeElement) {
+  if (!view) return;
+  const { t, host, toggle, counter, hint, add, status, list } = view;
+  const { items, collecting, max_items, last_add } = snapshot;
+  const rowIndex = previous instanceof HTMLElement && list.contains(previous)
+    ? Number(previous.dataset.index) : -1;
+  toggle.checked = collecting;
+  counter.textContent = t("basket.count_badge", { count: items.length, max: max_items });
+  counter.dataset.tone = items.length ? "accent" : "neutral";
+  hint.textContent = t(collecting ? "basket.collecting_on" : "basket.collecting_off");
 
-  host.append(node("p", t("basket.subtitle"), "field-hint"));
+  const feedback: string[] = [];
+  if (last_add) {
+    feedback.push(t("basket.last_add", last_add));
+    if (last_add.skipped) feedback.push(t("basket.skipped_hint"));
+    if (last_add.truncated) feedback.push(t("basket.full", { max: max_items }));
+  }
+  status.textContent = feedback.join(" ");
+  list.replaceChildren();
+  if (!items.length) {
+    list.append(node("p", t(collecting ? "basket.empty_collecting" : "basket.empty_state"), "muted-text"));
+  } else {
+    list.append(node("p", t("basket.subtitle"), "field-hint"));
+  }
+  const removeButtons = items.map((item, index) => {
+    const row = node("div", "", "op-row");
+    const meta = badge(item.is_dir ? t("basket.dir_badge") : formatByteSize(item.size));
+    const remove = button(t("basket.remove"), () =>
+      void runMutation("change", () => basketApi.removePath(item.path)));
+    remove.dataset.index = String(index);
+    remove.setAttribute("aria-label", t("basket.remove_path", { path: item.path }));
+    row.append(pathLabel(item.path), meta, remove);
+    list.append(row);
+    return remove;
+  });
+  updateControls();
 
-  const controls = node("div", "", "op-card");
-  const toggleLabel = node("label", "", "check-inline");
-  const toggle = document.createElement("input");
-  toggle.type = "checkbox";
-  toggle.checked = snapshot.collecting;
-  toggle.disabled = busy || flushing;
-  toggle.onchange = () => {
-    const next = toggle.checked;
-    void runMutation(() => basketApi.setCollecting(next));
+  // Restore only the interrupted basket interaction, never a different page or dialog.
+  if (rowIndex < 0 && !host.contains(previous)) return;
+  const target = rowIndex >= 0 ? removeButtons[Math.min(rowIndex, items.length - 1)]
+    : previous instanceof HTMLButtonElement && previous.disabled ? add : previous;
+  const restore = () => {
+    if (!host.hidden && document.activeElement === document.body) {
+      (target instanceof HTMLElement ? target : add).focus();
+    }
   };
-  toggleLabel.append(toggle, node("span", t("basket.collecting_toggle")));
-
-  const addBtn = button(t("basket.add_folder"), () => void addFolder(), false);
-  addBtn.disabled = busy || flushing;
-  const clearBtn = button(t("basket.clear"), () => void runMutation(() => basketApi.clear()), false);
-  clearBtn.disabled = busy || flushing || snapshot.items.length === 0;
-  const flushBtn = button(
-    t(flushing ? "basket.flushing" : "basket.flush_preview"),
-    () => void flushToPreview(),
-    true,
-  );
-  flushBtn.disabled = busy || flushing || snapshot.items.length === 0;
-
-  controls.append(
-    group(
-      toggleLabel,
-      badge(t("basket.count_badge", { count: snapshot.items.length, max: snapshot.max_items }), snapshot.items.length > 0 ? "accent" : "neutral"),
-    ),
-    node("p", t(snapshot.collecting ? "basket.collecting_on" : "basket.collecting_off"), "field-hint"),
-    group(addBtn, clearBtn, flushBtn),
-  );
-  host.append(controls);
-
-  if (notice) {
-    const glyph = notice.tone === "error" ? "error" : notice.tone === "caution" ? "warning" : "ok";
-    host.append(banner(glyph, notice.text, notice.tone));
-  }
-
-  if (snapshot.items.length === 0) {
-    host.append(node("p", t("basket.empty_state"), "empty-state"));
-    return;
-  }
-
-  const card = node("div", "", "op-card");
-  const list = node("div", "", "op-list");
-  for (const item of snapshot.items) {
-    const rowEl = node("div", "", "op-row");
-    const metaBadge = item.is_dir
-      ? badge(t("basket.dir_badge"), "neutral")
-      : badge(formatByteSize(item.size), "neutral");
-    const removeBtn = button(t("basket.remove"), () => void runMutation(() => basketApi.removePath(item.path)));
-    removeBtn.disabled = busy || flushing;
-    rowEl.append(metaBadge, pathLabel(item.path), removeBtn);
-    list.append(rowEl);
-  }
-  card.append(list);
-  host.append(card);
+  const dialog = document.querySelector<HTMLDialogElement>("#drop-preview");
+  if (dialog?.open) dialog.addEventListener("close", restore, { once: true });
+  else restore();
 }
 
 export function renderBasket(
   locale: Locale,
   countHandler?: (count: number) => void,
-  previewHandler?: () => void,
+  previewHandler?: (preview: DropPreview) => void,
 ) {
-  activeLocale = locale;
   if (countHandler) onCountChange = countHandler;
   if (previewHandler) onPreviewCreated = previewHandler;
+  const host = document.getElementById("basket");
+  if (!host) return;
+  view = createView(host, locale);
+  onCountChange?.(snapshot.items.length);
   render();
 }

@@ -20,6 +20,7 @@ pub struct BasketSnapshot {
     pub collecting: bool,
     pub items: Vec<BasketItem>,
     pub max_items: usize,
+    pub last_add: Option<BasketAddReport>,
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -30,14 +31,26 @@ pub struct BasketAddReport {
     pub truncated: bool,
 }
 
+fn without_trailing_separator(path: &str) -> &str {
+    // Keep roots intact (in particular, C:\ must never turn into C:).
+    if Path::new(path).file_name().is_some() {
+        path.trim_end_matches(['\\', '/'])
+    } else {
+        path
+    }
+}
+
 fn normalized_key(path: &str) -> String {
-    path.replace('\\', "/").to_lowercase()
+    without_trailing_separator(path)
+        .replace('\\', "/")
+        .to_lowercase()
 }
 
 #[derive(Debug, Default)]
 pub struct StagingBasket {
     collecting: bool,
     items: Vec<BasketItem>,
+    last_add: Option<BasketAddReport>,
 }
 
 impl StagingBasket {
@@ -59,16 +72,30 @@ impl StagingBasket {
 
     /// 校验并加入一批本地路径：跳过非普通文件/目录、重解析点与重复项，达到上限自动截断。
     pub fn add_paths(&mut self, platform: &dyn FsPlatform, paths: &[PathBuf]) -> BasketAddReport {
+        self.add_allowed_paths(platform, paths, |_| true)
+    }
+
+    /// Apply the host's protected-root policy before opening any entry.
+    pub fn add_allowed_paths(
+        &mut self,
+        platform: &dyn FsPlatform,
+        paths: &[PathBuf],
+        allowed: impl Fn(&Path) -> bool,
+    ) -> BasketAddReport {
         let mut report = BasketAddReport::default();
         for path in paths {
             if self.items.len() >= MAX_BASKET_ITEMS {
                 report.truncated = true;
                 break;
             }
-            let Some(path_str) = path.to_str().map(str::trim).filter(|s| !s.is_empty()) else {
+            let Some(raw) = path
+                .to_str()
+                .filter(|s| !s.trim().is_empty() && allowed(path))
+            else {
                 report.skipped += 1;
                 continue;
             };
+            let path_str = without_trailing_separator(raw);
             let key = normalized_key(path_str);
             if self
                 .items
@@ -83,9 +110,9 @@ impl StagingBasket {
                 continue;
             };
             let is_dir = match meta.kind {
-                NodeKind::File => false,
+                NodeKind::File if raw == path_str => false,
                 NodeKind::Directory => true,
-                NodeKind::Unsupported => {
+                NodeKind::File | NodeKind::Unsupported => {
                     report.skipped += 1;
                     continue;
                 }
@@ -97,18 +124,21 @@ impl StagingBasket {
             });
             report.added += 1;
         }
+        self.last_add = Some(report.clone());
         report
     }
 
     pub fn remove_path(&mut self, target: &str) -> bool {
-        let key = normalized_key(target.trim());
+        let key = normalized_key(target);
         let before = self.items.len();
         self.items.retain(|item| normalized_key(&item.path) != key);
+        self.last_add = None;
         self.items.len() != before
     }
 
     pub fn clear(&mut self) {
         self.items.clear();
+        self.last_add = None;
     }
 
     pub fn paths(&self) -> Vec<PathBuf> {
@@ -120,6 +150,7 @@ impl StagingBasket {
             collecting: self.collecting,
             items: self.items.clone(),
             max_items: MAX_BASKET_ITEMS,
+            last_add: self.last_add.clone(),
         }
     }
 }

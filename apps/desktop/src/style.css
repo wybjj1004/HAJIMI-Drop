@@ -2868,6 +2868,30 @@ button.danger:hover:enabled {
 #dedup .alert-banner { flex-wrap: wrap; align-items: center; }
 #dedup .alert-banner > span:not(.icon) { flex: 1 1 14rem; }
 
+#basket .rule-row:first-child { justify-content: space-between; margin: 0; }
+#basket .check { font-weight: 600; min-height: var(--control-h-sm); }
+#basket .field-hint { margin-block: 4px 12px; }
+#basket .basket-status:not(:empty) {
+  margin-block: 12px;
+  color: var(--text2);
+  font-size: 0.85rem;
+}
+#basket .op-list { margin-top: 16px; }
+#basket .op-row {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto auto;
+  align-items: center;
+  gap: 6px 12px;
+  padding-block: 12px;
+  border-top: 1px solid var(--line);
+}
+#basket .path-label { display: grid; gap: 3px; }
+#basket button, #basket .badge { white-space: normal; overflow-wrap: anywhere; }
+@media (max-width: 560px) {
+  #basket .op-row { grid-template-columns: 1fr auto; justify-items: start; }
+  #basket .path-label { grid-column: 1 / -1; }
+}
+
 /* Watched Folders cards */
 .watch-card,
 .watch-editor-card,

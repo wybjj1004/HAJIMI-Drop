@@ -296,6 +296,68 @@ fn floating_rejects_the_whole_batch_without_replacing_unpaired_utf16() -> Result
 }
 
 #[test]
+fn basket_cross_directory_preview_can_retry_and_cancel_without_running() -> Result {
+    let f = Fixture::new()?;
+    let mut host = Host::open(f.1.clone())?;
+    let a = f.0.join("a.txt");
+    let b = f.0.join("inbox/a.txt");
+    fs::write(&a, "one")?;
+    fs::write(&b, "two")?;
+    host.set_basket_collecting(true);
+    host.add_basket_paths(vec![a.clone(), f.1.profile.clone(), f.0.clone()]);
+    let batch = host.add_basket_paths(vec![a.clone(), b.clone()]);
+    assert_eq!(batch.items.len(), 2);
+    assert!(host.pending_previews().is_empty());
+    let mut notes = Notices::default();
+    fs::remove_file(&b)?;
+    assert!(host.flush_basket_to_preview(&mut notes).is_err());
+    assert_eq!(host.basket_snapshot(), batch);
+    assert!(host.pending_previews().is_empty());
+    fs::write(&b, "two")?;
+    let preview = host
+        .flush_basket_to_preview(&mut Notices::default())
+        .map_err(|e| e.key)?;
+    assert!(host.is_basket_collecting());
+    assert!(host.basket_snapshot().items.is_empty());
+    assert_eq!(host.pending_previews().len(), 1);
+    assert_eq!(preview.chains.len(), 2);
+    host.reject_pending_drop(&preview.id)?;
+    assert!(host.pending_previews().is_empty());
+    assert!(host.recent_drop_results().is_empty());
+    assert_eq!(fs::read(a)?, b"one");
+    assert_eq!(fs::read(b)?, b"two");
+    Ok(())
+}
+
+#[test]
+fn basket_accepts_a_directory_with_a_trailing_separator_first() -> Result {
+    let f = Fixture::new()?;
+    let mut host = Host::open(f.1.clone())?;
+    let dir = f.0.join("inbox");
+    let snap = host.add_basket_paths(vec![dir.join(""), dir.clone()]);
+    let report = snap.last_add.ok_or("missing add report")?;
+    assert_eq!((report.added, report.duplicates, report.skipped), (1, 1, 0));
+    assert!(snap.items[0].is_dir);
+    assert_eq!(snap.items[0].path, dir.to_string_lossy());
+    Ok(())
+}
+
+#[test]
+fn basket_reports_skipped_and_duplicate_drops_to_later_readers() -> Result {
+    let f = Fixture::new()?;
+    let mut host = Host::open(f.1.clone())?;
+    let a = f.0.join("a.txt");
+    fs::write(&a, "one")?;
+    host.add_basket_paths(vec![a.clone(), a, f.1.profile.clone(), f.0.join("missing")]);
+    let snap = serde_json::to_value(host.basket_snapshot())?;
+    assert_eq!(snap["last_add"]["added"], 1);
+    assert_eq!(snap["last_add"]["duplicates"], 1);
+    assert_eq!(snap["last_add"]["skipped"], 2);
+    assert!(serde_json::to_value(host.clear_basket())?["last_add"].is_null());
+    Ok(())
+}
+
+#[test]
 fn floating_always_preview_keeps_the_frozen_plan_and_does_not_mutate_sources() -> Result {
     let f = Fixture::new()?;
     let mut host = Host::open(f.1.clone())?;

@@ -1325,14 +1325,10 @@ pub async fn add_basket_paths<R: tauri::Runtime>(
     host: tauri::State<'_, DesktopHost>,
     paths: Vec<String>,
 ) -> Result<hajimi_core::basket::BasketSnapshot, LocalizedMessage> {
-    let normalized: Vec<PathBuf> = paths
-        .into_iter()
-        .map(|s| s.trim().to_owned())
-        .filter(|s| !s.is_empty())
-        .map(PathBuf::from)
-        .collect();
+    // Keep the exact inputs for the same validation and skip counts as native drops.
+    let paths = paths.into_iter().map(PathBuf::from).collect();
     let snap = host
-        .with_host_async(move |h| Ok(h.add_basket_paths(normalized)))
+        .with_host_async(move |h| Ok(h.add_basket_paths(paths)))
         .await?;
     emit_host_state_changed(&app, "basket");
     Ok(snap)

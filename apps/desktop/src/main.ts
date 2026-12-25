@@ -10,7 +10,7 @@ import { backupApi, integrationApi, startupApi, updaterApi } from "./api/dialogs
 import type { LocalizedMessage } from "./api";
 import { operations } from "./api/operations";
 import { loadFloatingTarget, refreshFloatingProfiles, renderFloatingTarget } from "./views/FloatingTarget";
-import { loadPendingDropPreviews, renderDropPreviews } from "./views/DropPreview";
+import { loadPendingDropPreviews, receiveDropPreview, renderDropPreviews } from "./views/DropPreview";
 import { clearRulesDraft, isRulesDirty, loadRules, openQuickRuleForPattern, renderRules } from "./views/RulesView";
 import {
   applyStagedInstaller,
@@ -637,9 +637,7 @@ function render(locale: Locale, choices: LocaleMeta[]) {
       basketCount = count;
       renderBasketBadge(renderedLocale);
     },
-    () => {
-      void loadPendingDropPreviews();
-    },
+    receiveDropPreview,
   );
   document.querySelector("label[for=language]")!.textContent = t("settings.language");
   setTooltip("hint", infoLabel, t("settings.hint"));

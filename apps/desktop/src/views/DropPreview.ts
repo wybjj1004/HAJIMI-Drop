@@ -20,6 +20,8 @@ import {
 } from "./viewFormat";
 
 const controller = createPreviewController(undefined, renderSnapshot);
+// The basket IPC reply and host event can deliver the same plan in either order.
+export const receiveDropPreview = controller.receive;
 let locale: Locale | undefined;
 let initialized = false;
 let onCreateRule: ((pattern: string) => void) | undefined;
@@ -38,6 +40,7 @@ function actionButton(
 }
 
 function checkbox(
+  id: string,
   label: string | HTMLElement,
   checked: boolean,
   disabled: boolean,
@@ -45,6 +48,7 @@ function checkbox(
 ) {
   const wrapper = node("label", "", "check preview-check");
   const input = node("input");
+  input.id = id;
   input.type = "checkbox";
   input.checked = checked;
   input.disabled = disabled;
@@ -154,6 +158,7 @@ function renderChain(
   const chainHead = node("div", "", "preview-chain-head");
   chainHead.append(
     checkbox(
+      `preview-select-${plan.id}-${index}`,
       sourceWrap,
       chosen,
       locked || !chain.steps.length,
@@ -254,6 +259,7 @@ function renderChain(
     if (chain.requires_high_risk_approval) {
       riskBox.append(
         checkbox(
+          `preview-risk-${plan.id}-${index}`,
           t("settings.preview_approve_risk"),
           controller.isRiskApproved(plan.id, chain),
           locked || !chosen,
@@ -408,9 +414,13 @@ function renderSnapshot(snapshot: PreviewSnapshot) {
       : snapshot.outcomes.length
         ? ""
         : t("settings.preview_empty");
+  // Selection changes synchronously rebuild the plan, including the focused checkbox.
+  const active = document.activeElement;
+  const focusedId = active instanceof HTMLInputElement && list.contains(active) ? active.id : "";
   list.replaceChildren();
   snapshot.pending.forEach((plan) => list.append(renderPlan(plan, snapshot, locale!)));
   snapshot.outcomes.forEach((outcome) => list.append(renderResult(outcome, locale!)));
+  if (focusedId) document.getElementById(focusedId)?.focus({ preventScroll: true });
   if ((snapshot.pending.length || snapshot.outcomes.length) && !dialog.open) dialog.showModal();
   if (!snapshot.pending.length && !snapshot.outcomes.length && dialog.open) dialog.close();
 }

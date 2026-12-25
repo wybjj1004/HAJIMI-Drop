@@ -64,7 +64,20 @@ pub fn start(app: &AppHandle) {
     record(app, "ready");
     thread::spawn(move || {
         let start = Instant::now();
-        let commands: &[&str] = if s404 {
+        let commands: &[&str] = if dir
+            .file_name()
+            .and_then(|s| s.to_str())
+            .is_some_and(|s| s.starts_with("s403-basket-"))
+        {
+            &[
+                "open",
+                "route_first",
+                "route_pair",
+                "route_pair",
+                "route_normal",
+                "quit",
+            ]
+        } else if s404 {
             &[
                 "floating_show",
                 "floating_move",
@@ -107,6 +120,9 @@ pub fn start(app: &AppHandle) {
                     }
                 }
                 let paths = match command {
+                    "route_first" => vec![dir.join("a/item.txt")],
+                    "route_pair" => vec![dir.join("a/item.txt"), dir.join("b/item.txt")],
+                    "route_normal" => vec![dir.join("b/normal.txt")],
                     "route_auto" => vec![dir.join("inbox/auto.txt"), dir.join("inbox/folder")],
                     "route_preview" => vec![dir.join("inbox/review.txt")],
                     "route_risk" => {
@@ -129,6 +145,10 @@ pub fn start(app: &AppHandle) {
                     record(&app, &format!("error native drop ingress {command}"));
                     app.exit(1);
                     return;
+                }
+                if !s404 {
+                    record(&app, &format!("{command} submitted paths={}", paths.len()));
+                    continue;
                 }
                 record(
                     &app,

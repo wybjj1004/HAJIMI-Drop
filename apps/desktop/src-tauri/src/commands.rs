@@ -841,13 +841,10 @@ impl Host {
     }
 
     pub fn add_basket_paths(&mut self, paths: Vec<PathBuf>) -> BasketSnapshot {
-        let safe: Vec<PathBuf> = paths
-            .into_iter()
-            .filter(|p| {
+        self.basket
+            .add_allowed_paths(&WindowsFs::new(), &paths, |p| {
                 !is_unsafe_external_path(p) && !path_overlaps_protected(p, &self.paths.root)
-            })
-            .collect();
-        let _ = self.basket.add_paths(&WindowsFs::new(), &safe);
+            });
         self.basket.snapshot()
     }
 
