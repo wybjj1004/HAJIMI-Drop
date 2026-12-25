@@ -264,6 +264,26 @@
               <p id="status" class="section-status" role="status"></p>
             </section>
 
+            <section id="vault-settings" class="settings-group" aria-labelledby="vault-heading">
+              <h3 id="vault-heading" class="group-heading"></h3>
+              <div class="settings-card">
+                <span class="card-icon icon" data-glyph="lock" aria-hidden="true"></span>
+                <div class="card-body">
+                  <div class="card-title-row" role="status">
+                    <strong id="vault-store"></strong>
+                    <span id="vault-status" class="badge" hidden></span>
+                  </div>
+                  <p id="vault-hint"></p>
+                  <p id="vault-error" role="alert" hidden></p>
+                  <details id="vault-backup" hidden>
+                    <summary></summary>
+                    <p></p>
+                  </details>
+                </div>
+                <button id="vault-action" type="button" hidden></button>
+              </div>
+            </section>
+
             <section class="settings-group floating-settings" aria-labelledby="floating-heading">
               <h3 id="floating-heading" class="group-heading"></h3>
               <form id="floating-settings" class="settings-stack">

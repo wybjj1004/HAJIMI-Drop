@@ -3672,6 +3672,38 @@ dialog.preset-library-dialog::backdrop {
 }
 
 /* S5-07: Secret-ref modal, PlanOutput multi-file details, and manual updater card */
+#vault-settings .settings-card {
+  flex-wrap: wrap;
+}
+
+#vault-settings .card-body {
+  gap: 6px;
+  font-size: 0.875rem;
+}
+
+#vault-settings, .secret-ref-field, .secret-dialog, .rule-actions-dialog p {
+  overflow-wrap: anywhere;
+}
+
+#vault-settings .badge, .secret-ref-field :is(.badge, button) {
+  white-space: normal;
+}
+
+#vault-action {
+  margin-inline-start: auto;
+}
+
+#vault-backup summary {
+  color: var(--accent);
+  cursor: pointer;
+  width: fit-content;
+  padding-block: 4px;
+}
+
+#vault-error, .secret-dialog-status[data-tone="error"] {
+  color: var(--error);
+}
+
 .secret-dialog {
   width: min(440px, calc(100vw - 32px));
   padding: 20px;
@@ -3693,6 +3725,7 @@ dialog.preset-library-dialog::backdrop {
 
 .secret-dialog-ref {
   display: flex;
+  flex-wrap: wrap;
   align-items: center;
   gap: 8px;
   margin: 10px 0;
@@ -3700,6 +3733,7 @@ dialog.preset-library-dialog::backdrop {
 }
 
 .secret-dialog-ref code {
+  min-width: 0;
   padding: 2px 6px;
   border-radius: 4px;
   background: var(--sheet);
@@ -3712,6 +3746,35 @@ dialog.preset-library-dialog::backdrop {
   margin: 8px 0;
   font-size: 0.82rem;
   color: var(--text2);
+}
+
+.secret-dialog .rule-row {
+  justify-content: flex-end;
+  margin-bottom: 0;
+}
+
+.secret-dialog .danger {
+  margin-inline-end: auto;
+}
+
+.secret-dialog input::-ms-reveal {
+  display: none;
+}
+
+.secret-dialog ::placeholder {
+  color: var(--text3);
+}
+
+.secret-dialog textarea {
+  -webkit-text-security: disc;
+}
+
+.vault-dialog :is(.alert-banner, .check, .rule-field) {
+  margin-top: 12px;
+}
+
+.vault-dialog .check {
+  align-items: flex-start;
 }
 
 .preview-output-list {

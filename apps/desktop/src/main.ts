@@ -4,6 +4,7 @@ import { loadHistory, refreshHistoryIfLoaded, renderHistory } from "./views/Hist
 // 修改点(S7-01 + S7-02): 引入精确去重清理器与轻量暂存篮视图
 import { renderDedup } from "./views/DedupView";
 import { loadBasket, renderBasket } from "./views/BasketView";
+import { renderVault, vault } from "./views/VaultView";
 import builtin from "../../../locales/zh-CN.json";
 import { listLocales, loadLocale, type Locale, type LocaleMeta, translator } from "./i18n";
 import { backupApi, integrationApi, startupApi, updaterApi } from "./api/dialogs";
@@ -311,6 +312,7 @@ function show(page: string, run?: number) {
   if (page === "basket") void loadBasket();
   if (page === "history") loadHistory(run);
   if (page === "preferences") {
+    void vault.refresh();
     void refreshFloatingProfiles();
     void loadIntegrationSettings();
     void loadUpdaterInfo();
@@ -619,6 +621,7 @@ function render(locale: Locale, choices: LocaleMeta[]) {
   setTooltip("backup-hint", infoLabel, t("settings.backup_hint"));
   backupExportBtn.textContent = t("settings.backup_export");
   backupImportBtn.textContent = t("settings.backup_import");
+  renderVault(t);
   renderUpdaterCard(locale);
 
   renderWatches(

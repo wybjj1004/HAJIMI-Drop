@@ -7,6 +7,8 @@ import {
   type UploadProtocol,
 } from "../api/dialogs";
 import { bindRuleDrag } from "./ruleDrag";
+import { checkSecret, credentialError } from "../api/vault";
+import { openVaultDialog, passwordInput, vault } from "./VaultView";
 import { type Locale, translator } from "../i18n/index";
 import type { LocalizedMessage } from "../api";
 import {
@@ -841,21 +843,24 @@ function browseExecutableButton(
   });
 }
 
-// 修改点(S6-04): 凭据对话框支持密码与 SFTP SSH 私钥切换，并前置校验 Win32 2560B 上限与销毁清空
-const MAX_WINDOWS_CREDENTIAL_BYTES = 2560;
+const MAX_CREDENTIAL_BYTES = 2560;
 
 function openSecretRefDialog(
-  secretRef: string,
-  onStatusChange: (present: boolean) => void,
+  ref: string,
+  present: boolean,
+  returnTo: HTMLElement,
+  refresh: () => void,
   allowSshKey = false,
 ) {
-  const returnTo = document.activeElement instanceof HTMLElement ? document.activeElement : null;
-  const ref = secretRef.trim();
+  const store = vault.snapshot.status?.state;
+  if (store !== "system" && store !== "unlocked") return;
   const dialog = el("dialog", "", "secret-dialog");
   dialog.setAttribute("aria-labelledby", "secret-dialog-title");
   const title = el("h3", r("secret_dialog_title"));
   title.id = "secret-dialog-title";
-  const desc = el("p", r("secret_dialog_desc"), "field-hint");
+  const desc = el("p", r("secret_dialog_desc", {
+    store: t(store === "system" ? "vault_ui.system" : "vault_ui.portable"),
+  }), "field-hint");
   const refRow = el("div", "", "secret-dialog-ref");
   refRow.append(el("span", r("action_fields.secret_ref")), el("code", ref || "—"));
 
@@ -864,16 +869,10 @@ function openSecretRefDialog(
 
   let mode: "password" | "ssh_key" = "password";
 
-  const passInput = el("input");
-  passInput.type = "password";
-  passInput.autocomplete = "new-password";
-  passInput.spellcheck = false;
+  const passInput = passwordInput();
   passInput.placeholder = r("secret_dialog_placeholder");
 
-  const confirmInput = el("input");
-  confirmInput.type = "password";
-  confirmInput.autocomplete = "new-password";
-  confirmInput.spellcheck = false;
+  const confirmInput = passwordInput();
   confirmInput.placeholder = r("secret_dialog_confirm_placeholder");
 
   const passFields = el("div", "", "rule-grid");
@@ -888,10 +887,7 @@ function openSecretRefDialog(
   pemInput.className = "mono-input";
   pemInput.placeholder = r("secret_dialog_ssh_key_placeholder");
 
-  const keyPassInput = el("input");
-  keyPassInput.type = "password";
-  keyPassInput.autocomplete = "new-password";
-  keyPassInput.spellcheck = false;
+  const keyPassInput = passwordInput();
   keyPassInput.placeholder = r("secret_dialog_ssh_passphrase_placeholder");
 
   const sshFields = el("div", "", "rule-grid");
@@ -908,90 +904,73 @@ function openSecretRefDialog(
     pemInput.value = "";
     keyPassInput.value = "";
   };
-  const closeDialog = () => {
-    clearInputs();
-    if (dialog.open) dialog.close();
-    dialog.remove();
-  };
-
-  const saveBtn = button(r("secret_dialog_save"), () => {
-    void (async () => {
-      let payload = "";
-      if (mode === "ssh_key") {
-        const pem = pemInput.value.trim();
-        const passphrase = keyPassInput.value;
-        clearInputs();
-        if (!pem) {
-          statusLine.textContent = r("secret_dialog_ssh_key_empty");
-          return;
-        }
-        const encodedObj: Record<string, string> = { kind: "ssh_key", private_key_pem: pem };
-        if (passphrase) encodedObj.passphrase = passphrase;
-        payload = JSON.stringify(encodedObj);
-      } else {
-        const value = passInput.value;
-        const confirm = confirmInput.value;
-        clearInputs();
-        if (!value) {
-          statusLine.textContent = t("crypto.empty_passphrase");
-          return;
-        }
-        if (value !== confirm) {
-          statusLine.textContent = r("secret_dialog_mismatch");
-          return;
-        }
-        payload = value;
+  let submitting = false;
+  function report(message: string) {
+    statusLine.dataset.tone = "error";
+    statusLine.textContent = message;
+    (mode === "password" ? passInput : pemInput).focus();
+  }
+  async function write(result: Promise<void>) {
+    submitting = true;
+    const controls = dialog.querySelectorAll<HTMLInputElement | HTMLButtonElement>("input, textarea, button, select");
+    controls.forEach((control) => { control.disabled = true; });
+    statusLine.dataset.tone = "neutral";
+    statusLine.textContent = t("vault_ui.busy");
+    try {
+      await result;
+      dialog.close();
+    } catch (error) {
+      const key = credentialError(error, "rules.secret_dialog_failed");
+      await vault.refresh();
+      if (vault.snapshot.status?.state !== store) dialog.close();
+      else {
+        controls.forEach((control) => { control.disabled = false; });
+        report(t(key));
       }
-      const byteLength = new TextEncoder().encode(payload).length;
-      if (byteLength > MAX_WINDOWS_CREDENTIAL_BYTES) {
-        statusLine.textContent = t("crypto.secret_too_large", { max_bytes: MAX_WINDOWS_CREDENTIAL_BYTES });
-        return;
-      }
-      saveBtn.disabled = true;
-      deleteBtn.disabled = true;
-      try {
-        await secretRefApi.set(ref, payload);
-        onStatusChange(true);
-        statusLine.textContent = r("secret_dialog_saved");
-        closeDialog();
-      } catch (err) {
-        statusLine.textContent =
-          typeof err === "object" && err && "key" in err
-            ? translate(err as LocalizedMessage)
-            : r("secret_dialog_failed");
-      } finally {
-        saveBtn.disabled = false;
-        deleteBtn.disabled = false;
-      }
-    })();
+    } finally {
+      submitting = false;
+      refresh();
+    }
+  }
+  const saveBtn = button(r(present ? "secret_dialog_replace" : "secret_dialog_save"), () => {
+    if (submitting) return;
+    let payload: string;
+    if (mode === "ssh_key") {
+      const pem = pemInput.value.trim();
+      const passphrase = keyPassInput.value || undefined;
+      clearInputs();
+      if (!pem) return report(r("secret_dialog_ssh_key_empty"));
+      payload = JSON.stringify({ kind: "ssh_key", private_key_pem: pem, passphrase });
+    } else {
+      payload = passInput.value;
+      const match = payload === confirmInput.value;
+      clearInputs();
+      if (!payload) return report(t("crypto.empty_passphrase"));
+      if (!match) return report(r("secret_dialog_mismatch"));
+    }
+    if (new TextEncoder().encode(payload).length > MAX_CREDENTIAL_BYTES) {
+      return report(t("crypto.secret_too_large", { max_bytes: MAX_CREDENTIAL_BYTES }));
+    }
+    void write(secretRefApi.set(ref, payload));
   }, "primary");
 
   const deleteBtn = button(r("secret_dialog_delete"), () => {
+    if (submitting) return;
     clearInputs();
-    void (async () => {
-      saveBtn.disabled = true;
-      deleteBtn.disabled = true;
-      try {
-        await secretRefApi.delete(ref);
-        onStatusChange(false);
-        statusLine.textContent = r("secret_dialog_deleted");
-      } catch (err) {
-        statusLine.textContent =
-          typeof err === "object" && err && "key" in err
-            ? translate(err as LocalizedMessage)
-            : r("secret_dialog_failed");
-      } finally {
-        saveBtn.disabled = false;
-        deleteBtn.disabled = false;
-      }
-    })();
+    const remove = button(r("delete"), () => void write(secretRefApi.delete(ref)), "secondary danger");
+    actionDialog(r("secret_dialog_delete"), [remove], r("secret_dialog_delete_confirm", { ref }));
   }, "secondary danger");
+  deleteBtn.hidden = !present;
 
-  const cancelBtn = button(r("cancel"), closeDialog);
-  dialog.addEventListener("cancel", (event) => {
+  const cancelBtn = button(r("cancel"), () => dialog.close());
+  dialog.oncancel = (event) => { if (submitting) event.preventDefault(); };
+  dialog.onkeydown = (event) => {
+    if (event.key === "Escape" && submitting) event.preventDefault();
+    if (event.key !== "Enter" || event.isComposing || submitting || !(event.target instanceof HTMLInputElement)) return;
     event.preventDefault();
-    closeDialog();
-  });
+    if (event.target === passInput) confirmInput.focus();
+    else saveBtn.click();
+  };
   dialog.addEventListener("close", () => {
     clearInputs();
     dialog.remove();
@@ -1021,41 +1000,61 @@ function openSecretRefDialog(
 }
 
 function secretRefField(item: Item, hooks: SyncHooks) {
-  const box = el("div", "", "template-field");
-  const statusBadge = badge(r("secret_status_unchecked"), "neutral");
+  const box = el("div", "", "template-field secret-ref-field");
+  const statusBadge = badge(t("vault_ui.busy"));
+  statusBadge.setAttribute("role", "status");
+  const hint = el("p", "", "field-hint");
+  let state: Awaited<ReturnType<typeof checkSecret>> | "unchecked" = "unchecked";
   let statusSequence = 0;
-  const validRef = /^[A-Za-z0-9._-]{1,128}$/;
-  const refreshStatus = (ref: string) => {
+  let pending: Promise<void> | undefined;
+
+  function showStatus(next: typeof state) {
+    state = next;
+    const { status, errorKey } = vault.snapshot;
+    const blocked = state === "locked" || state === "unavailable";
+    statusBadge.textContent = state === "locked" ? t("vault_ui.locked") : r(`secret_status_${state}`);
+    statusBadge.dataset.tone = state === "saved" ? "ok" : state === "unchecked" ? "neutral"
+      : state === "missing" || state === "locked" ? "caution" : "error";
+    setKeyBtn.textContent = state === "locked" ? t("vault_ui.unlock")
+      : state === "unavailable" ? t("vault_ui.retry") : r("secret_set_key");
+    hint.textContent = blocked
+      ? t(state === "locked" ? "vault_ui.locked_hint" : errorKey ?? "crypto.store_unavailable")
+      : r("secret_ref_hint", { store: t(status?.state === "system" ? "vault_ui.system" : "vault_ui.portable") });
+  }
+
+  function refreshStatus() {
+    if (!box.isConnected) return;
     const sequence = ++statusSequence;
-    const cleaned = ref.trim();
-    if (!validRef.test(cleaned)) {
-      statusBadge.textContent = t("action.secret_ref_invalid");
-      statusBadge.dataset.tone = "error";
-      return;
-    }
-    void secretRefApi
-      .has(cleaned)
-      .then((present) => {
-        if (sequence !== statusSequence) return;
-        statusBadge.textContent = r(present ? "secret_status_saved" : "secret_status_missing");
-        statusBadge.dataset.tone = present ? "ok" : "caution";
-      })
-      .catch((error) => {
-        if (sequence !== statusSequence) return;
-        statusBadge.textContent = t(error?.key === "action.secret_ref_invalid"
-          ? "action.secret_ref_invalid" : "crypto.store_unavailable");
-        statusBadge.dataset.tone = "error";
-      });
-  };
+    const status = vault.snapshot.status;
+    statusBadge.textContent = t("vault_ui.busy");
+    statusBadge.dataset.tone = "neutral";
+    pending = checkSecret(status, text.value.trim()).then(async (result) => {
+      if (sequence !== statusSequence || !box.isConnected) return;
+      // A file may have changed between the status and presence checks.
+      if ((result === "locked" || result === "unavailable") && (status?.state === "system" || status?.state === "unlocked")) {
+        await vault.refresh();
+        if (sequence !== statusSequence || !box.isConnected) return;
+        if (vault.snapshot.status?.state !== status.state) {
+          refreshAll();
+          return;
+        }
+      }
+      pending = undefined;
+      showStatus(result);
+    });
+  }
+  const refreshAll = () => hooks.secretChecks.forEach((refresh) => refresh());
+  hooks.secretChecks.push(refreshStatus);
 
   const text = input(String(item.secret_ref ?? ""), (v) => {
     item.secret_ref = v.trim();
     ++statusSequence;
-    statusBadge.textContent = r("secret_status_unchecked");
-    statusBadge.dataset.tone = "neutral";
+    pending = undefined;
+    if (state !== "locked" && state !== "unavailable") showStatus("unchecked");
     hooks.syncSummary();
   });
   text.classList.add("mono-input");
+  text.setAttribute("aria-label", r("action_fields.secret_ref"));
   text.placeholder = "vault-key-1";
   text.addEventListener("input", () => {
     const original = text.value;
@@ -1072,39 +1071,37 @@ function secretRefField(item: Item, hooks: SyncHooks) {
   text.addEventListener("blur", () => {
     text.value = text.value.trim();
     item.secret_ref = text.value;
-    refreshStatus(text.value);
+    if (state === "unchecked") refreshStatus();
   });
 
-  const setKeyBtn = button(r("secret_set_key"), () => {
-    const currentRef = String(item.secret_ref ?? "").trim();
-    if (!validRef.test(currentRef)) {
-      statusBadge.textContent = t("action.secret_ref_invalid");
-      statusBadge.dataset.tone = "error";
+  const setKeyBtn = button(r("secret_set_key"), async () => {
+    const sequence = statusSequence;
+    if (pending) await pending;
+    if (sequence !== statusSequence || !box.isConnected || document.activeElement !== setKeyBtn || vault.snapshot.busy) return;
+    if (state === "locked" && vault.snapshot.status?.state === "locked") {
+      openVaultDialog("unlock", setKeyBtn, refreshAll);
+    } else if (state === "unavailable" || state === "locked") {
+      await vault.refresh();
+      refreshAll();
+    } else if (state === "saved" || state === "missing") {
+      openSecretRefDialog(text.value.trim(), state === "saved", setKeyBtn, refreshAll,
+        item.type === "upload" && item.protocol === "sftp");
+    } else {
+      showStatus("invalid");
       text.focus();
-      return;
     }
-    openSecretRefDialog(
-      currentRef,
-      (present) => {
-        if (item.secret_ref !== currentRef) return;
-        ++statusSequence;
-        statusBadge.textContent = r(present ? "secret_status_saved" : "secret_status_missing");
-        statusBadge.dataset.tone = present ? "ok" : "caution";
-      },
-      item.type === "upload" && item.protocol === "sftp",
-    );
   });
 
   const bar = el("div", "", "target-input-bar");
   bar.append(text, setKeyBtn, statusBadge);
   const wrapper = el("div", "", "rule-field");
   wrapper.append(el("span", r("action_fields.secret_ref"), "field-label-text"), bar);
-  box.append(wrapper, el("p", r("secret_ref_hint"), "field-hint"));
-  refreshStatus(String(item.secret_ref ?? ""));
+  box.append(wrapper, hint);
   return box;
 }
 
 type SyncHooks = {
+  secretChecks: (() => void)[];
   syncSummary: () => void;
   syncAdvancedConditions?: () => void;
   onQuickPatternInput?: (value: string) => void;
@@ -1800,7 +1797,7 @@ function buildBasicRulePanel(
 
 function buildAdvancedRulePanel(rule: Rule, syncHeader: () => void) {
   const advBody = el("div", "", "advanced-body");
-  const hooks: SyncHooks = { syncSummary: syncHeader };
+  const hooks: SyncHooks = { syncSummary: syncHeader, secretChecks: [] };
 
   const basic = el("section", "", "editor-section");
   const basicHead = el("div", "", "editor-section-head");
@@ -1865,6 +1862,9 @@ function buildAdvancedRulePanel(rule: Rule, syncHeader: () => void) {
     itemList(rule, "conditions", hooks),
     itemList(rule, "actions", hooks),
   );
+  if (hooks.secretChecks.length) {
+    void vault.refresh().then(() => hooks.secretChecks.forEach((check) => check()));
+  }
   return advBody;
 }
 
@@ -2512,7 +2512,8 @@ export function openQuickRuleForPattern(pattern: string) {
 }
 
 export function isRulesDirty(): boolean {
-  return Boolean(editor?.dirty);
+  // An uncommitted modal edits a clone, so editor.dirty alone misses it.
+  return Boolean(editor?.dirty || editorDialog?.open);
 }
 
 export function clearRulesDraft() {
