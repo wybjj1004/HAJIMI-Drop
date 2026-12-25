@@ -2842,6 +2842,32 @@ button.danger:hover:enabled {
   margin: 4px 0 0;
 }
 
+#dedup .op-card {
+  margin-block: 12px;
+  padding: 10px 14px;
+  background: var(--card);
+  border: 1px solid var(--line);
+  border-radius: var(--radius-md);
+}
+
+#dedup .op-row,
+#dedup .confirm-inline {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px 10px;
+  margin-top: 8px;
+  padding-top: 8px;
+  border-top: 1px solid var(--line);
+}
+
+#dedup .path-label { flex: 1 1 14rem; }
+#dedup .rule-row > select { flex-basis: 15rem; }
+#dedup .confirm-inline { justify-content: space-between; }
+#dedup .badge, #dedup button { white-space: normal; overflow-wrap: anywhere; }
+#dedup .alert-banner { flex-wrap: wrap; align-items: center; }
+#dedup .alert-banner > span:not(.icon) { flex: 1 1 14rem; }
+
 /* Watched Folders cards */
 .watch-card,
 .watch-editor-card,

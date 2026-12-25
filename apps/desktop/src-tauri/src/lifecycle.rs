@@ -1240,10 +1240,13 @@ pub async fn undo_history<R: tauri::Runtime>(
 #[tauri::command]
 pub async fn scan_duplicates(
     paths: tauri::State<'_, DataPaths>,
+    host: tauri::State<'_, DesktopHost>,
     roots: Vec<String>,
     recursive: bool,
     min_bytes: u64,
-) -> Result<hajimi_core::dedup::DedupReport, LocalizedMessage> {
+) -> Result<crate::commands::DedupPreview, LocalizedMessage> {
+    let token = host.with_host_async(|h| Ok(h.begin_dedup_scan())).await?;
+    let cancelled = token.clone();
     let protected = paths.root.clone();
     let root_paths: Vec<PathBuf> = roots
         .into_iter()
@@ -1251,29 +1254,44 @@ pub async fn scan_duplicates(
         .filter(|s| !s.is_empty())
         .map(PathBuf::from)
         .collect();
-    tauri::async_runtime::spawn_blocking(move || {
-        crate::commands::scan_duplicates_in_roots(&protected, root_paths, recursive, min_bytes)
+    let report = tauri::async_runtime::spawn_blocking(move || {
+        crate::commands::scan_duplicates_in_roots(
+            &protected, root_paths, recursive, min_bytes, &cancelled,
+        )
     })
     .await
-    .map_err(|_| LocalizedMessage::new("dedup.scan_failed"))?
+    .map_err(|_| LocalizedMessage::new("dedup.scan_failed"))??;
+    host.with_host_async(move |h| h.finish_dedup_scan(token, report))
+        .await
+}
+
+#[tauri::command]
+pub async fn cancel_dedup_scan(
+    host: tauri::State<'_, DesktopHost>,
+) -> Result<(), LocalizedMessage> {
+    host.with_host_async(|h| {
+        h.cancel_dedup_scan();
+        Ok(())
+    })
+    .await
 }
 
 #[tauri::command]
 pub async fn trash_duplicates<R: tauri::Runtime>(
     app: tauri::AppHandle<R>,
     host: tauri::State<'_, DesktopHost>,
+    scan_id: String,
     paths: Vec<String>,
 ) -> Result<crate::commands::DedupTrashSummary, LocalizedMessage> {
-    let targets: Vec<PathBuf> = paths
-        .into_iter()
-        .map(|s| s.trim().to_owned())
-        .filter(|s| !s.is_empty())
-        .map(PathBuf::from)
-        .collect();
+    let targets = paths.into_iter().map(PathBuf::from).collect();
     let summary = host
         .with_host_async(move |h| {
-            h.trash_duplicates(targets)
-                .map_err(hajimi_core::CoreError::from)
+            h.trash_duplicates(
+                &hajimi_platform::windows_fs::WindowsFs::new(),
+                &scan_id,
+                targets,
+            )
+            .map_err(hajimi_core::CoreError::from)
         })
         .await?;
     emit_host_state_changed(&app, "history");

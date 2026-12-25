@@ -2360,3 +2360,146 @@ fn delete_profile_blocks_watch_and_pending_review_refs_and_preserves_history_and
     assert_eq!(reopened.watches_snapshot()[0].profile_id, "photos");
     Ok(())
 }
+
+fn dedup_preview(f: &Fixture, host: &mut Host) -> Result<String> {
+    let id = host.begin_dedup_scan();
+    let report = scan_duplicates_in_roots(&f.1.root, vec![f.0.join("inbox")], true, 1, &id)
+        .map_err(hajimi_core::CoreError::from)?;
+    let preview = host.finish_dedup_scan(id, report)?;
+    let json = serde_json::to_value(&preview)?;
+    assert!(json["groups"].is_array());
+    assert!(json["groups"][0]["files"][0].get("scanned").is_none());
+    Ok(preview.scan_id)
+}
+
+#[test]
+fn dedup_host_rejects_unbound_stale_all_and_missing_keep() -> Result {
+    let f = Fixture::new()?;
+    let mut host = Host::open(f.1.clone())?;
+    let a = f.0.join("inbox").join("a.txt");
+    let b = f.0.join("inbox").join("b.txt");
+    let other = f.0.join("other.txt");
+    for path in [&a, &b, &other] {
+        fs::write(path, "same")?;
+    }
+    let platform =
+        WindowsFs::with_trash_provider(Box::new(DedupBin(f.0.join("unexpected"), a.clone())));
+    assert!(host
+        .trash_duplicates(&platform, "unknown", vec![b.clone()])
+        .is_err());
+    let old = host.begin_dedup_scan();
+    let id = dedup_preview(&f, &mut host)?;
+    let late = scan_duplicates_in_roots(
+        &f.1.root,
+        vec![f.0.join("inbox")],
+        true,
+        1,
+        &AtomicBool::default(),
+    )
+    .map_err(hajimi_core::CoreError::from)?;
+    assert!(host.finish_dedup_scan(old, late).is_err());
+    assert!(host
+        .trash_duplicates(&platform, "wrong", vec![b.clone()])
+        .is_err());
+    assert_eq!(
+        host.trash_duplicates(&platform, &id, vec![b.clone(), other])
+            .err()
+            .ok_or("expected rejection: not scanned")?
+            .key,
+        "dedup.invalid_target"
+    );
+    let id = dedup_preview(&f, &mut host)?;
+    assert_eq!(
+        host.trash_duplicates(&platform, &id, vec![a.clone(), b.clone()])
+            .err()
+            .ok_or("expected rejection: all")?
+            .key,
+        "dedup.last_keep_protected"
+    );
+    let id = dedup_preview(&f, &mut host)?;
+    fs::write(&b, "edit")?;
+    assert!(host
+        .trash_duplicates(&platform, &id, vec![b.clone()])
+        .is_err());
+    fs::write(&b, "same")?;
+    let id = dedup_preview(&f, &mut host)?;
+    fs::rename(&a, f.0.join("moved"))?;
+    assert!(host
+        .trash_duplicates(&platform, &id, vec![b.clone()])
+        .is_err());
+    assert_eq!(fs::read(b)?, b"same");
+    assert!(!f.0.join("unexpected").exists());
+    Ok(())
+}
+
+// Simulate only the final shell handoff, with a reversible move inside the fixture.
+struct DedupBin(PathBuf, PathBuf);
+impl hajimi_platform::TrashProvider for DedupBin {
+    fn move_to_trash(
+        &mut self,
+        path: &Path,
+    ) -> std::result::Result<(), hajimi_platform::PlatformError> {
+        assert!(fs::OpenOptions::new().write(true).open(&self.1).is_err());
+        fs::rename(path, &self.0).map_err(|_| {
+            hajimi_platform::PlatformError::new(
+                hajimi_platform::PlatformOperation::Trash,
+                hajimi_platform::PlatformErrorKind::Io,
+            )
+        })
+    }
+}
+
+#[test]
+fn dedup_host_seals_selection_pins_keeper_and_consumes_preview_once() -> Result {
+    let f = Fixture::new()?;
+    let mut host = Host::open(f.1.clone())?;
+    let a = f.0.join("inbox").join("a.txt");
+    let b = f.0.join("inbox").join("b.txt");
+    let bin = f.0.join("bin");
+    for path in [&a, &b] {
+        fs::write(path, "same")?;
+    }
+    let id = dedup_preview(&f, &mut host)?;
+    let platform = WindowsFs::with_trash_provider(Box::new(DedupBin(bin.clone(), b.clone())));
+    let result = host
+        .trash_duplicates(&platform, &id, vec![a.clone()])
+        .map_err(hajimi_core::CoreError::from)?;
+    assert_eq!(
+        (
+            result.trashed,
+            result.failed,
+            result.skipped,
+            result.reclaimed_bytes
+        ),
+        (1, 0, 0, 4)
+    );
+    assert_eq!(fs::read(&b)?, b"same");
+    assert_eq!(fs::read(&bin)?, b"same");
+    fs::rename(bin, &a)?;
+    assert!(host.trash_duplicates(&platform, &id, vec![a]).is_err());
+    Ok(())
+}
+
+#[test]
+fn dedup_cancel_invalidates_scan_and_protects_data_root() -> Result {
+    let f = Fixture::new()?;
+    let mut host = Host::open(f.1.clone())?;
+    let token = host.begin_dedup_scan();
+    host.cancel_dedup_scan();
+    assert_eq!(
+        scan_duplicates_in_roots(&f.1.root, vec![f.0.join("inbox")], true, 1, &token)
+            .err()
+            .ok_or("expected rejection: cancelled")?
+            .key,
+        "dedup.cancelled"
+    );
+    let token = host.begin_dedup_scan();
+    assert_eq!(
+        scan_duplicates_in_roots(&f.1.root, vec![f.0.clone()], true, 1, &token)
+            .err()
+            .ok_or("expected rejection: protected")?
+            .key,
+        "dedup.invalid_root"
+    );
+    Ok(())
+}

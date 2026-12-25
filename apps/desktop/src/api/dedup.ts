@@ -16,6 +16,7 @@ export type DedupGroup = {
 };
 
 export type DedupReport = {
+  scan_id: string;
   scanned_files: number;
   skipped_entries: number;
   truncated: boolean;
@@ -35,7 +36,8 @@ export type DedupTrashSummary = {
 export const dedupApi = {
   scan: (roots: string[], recursive: boolean, minBytes: number) =>
     invoke<DedupReport>("scan_duplicates", { roots, recursive, minBytes }),
-  trash: (paths: string[]) => invoke<DedupTrashSummary>("trash_duplicates", { paths }),
+  cancelScan: () => invoke<void>("cancel_dedup_scan"),
+  trash: (scanId: string, paths: string[]) => invoke<DedupTrashSummary>("trash_duplicates", { scanId, paths }),
 };
 
 /** 为扫描报告生成默认勾选集合：每组保留推荐原件，勾选其余重复副本。 */

@@ -49,6 +49,7 @@ fn register<R: tauri::Runtime>(builder: tauri::Builder<R>, paths: DataPaths) -> 
             lifecycle::undo_history,
             // 修改点(S7-01): 注册精确去重扫描与安全移入回收站 IPC 命令
             lifecycle::scan_duplicates,
+            lifecycle::cancel_dedup_scan,
             lifecycle::trash_duplicates,
             // 修改点(S7-02): 注册轻量暂存篮 IPC 命令
             lifecycle::get_basket,

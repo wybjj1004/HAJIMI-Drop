@@ -68,11 +68,12 @@ impl FsPlatform for TestFs {
         } else {
             NodeKind::Unsupported
         };
-        let identity = self
-            .identities
-            .get(path)
-            .cloned()
-            .unwrap_or_else(|| path.to_string_lossy().as_bytes().to_vec());
+        let identity = self.identities.get(path).cloned().unwrap_or_else(|| {
+            path.to_string_lossy()
+                .replace('\\', "/")
+                .as_bytes()
+                .to_vec()
+        });
         let modified = self
             .mtimes
             .get(path)
@@ -272,24 +273,36 @@ fn scan_respects_non_recursive_max_files_and_rejects_invalid_roots() {
 fn build_dedup_trash_plan_enforces_recycle_bin_only_and_rejects_empty_or_dirs() {
     let dir = TempDir::new("plan");
     let dup = dir.write("dup.txt", b"payload");
+    dir.write("original.txt", b"payload");
     let fs = TestFs::default();
 
+    let report = scan_duplicates(
+        &fs,
+        std::slice::from_ref(&dir.0),
+        &DedupScanOptions::default(),
+        &mut NoCancellation,
+    )
+    .unwrap();
     assert_eq!(
-        build_dedup_trash_plan(&fs, &[])
-            .expect_err("empty selection")
+        build_dedup_trash_plan(&fs, &report, &[])
+            .err()
+            .expect("empty selection")
             .message
             .key,
         "dedup.selection_empty"
     );
     assert_eq!(
-        build_dedup_trash_plan(&fs, std::slice::from_ref(&dir.0))
-            .expect_err("dir rejected")
+        build_dedup_trash_plan(&fs, &report, std::slice::from_ref(&dir.0))
+            .err()
+            .expect("dir rejected")
             .message
             .key,
         "dedup.invalid_target"
     );
 
-    let plan = build_dedup_trash_plan(&fs, &[dup.clone(), dup.clone()]).expect("trash plan");
+    let guarded =
+        build_dedup_trash_plan(&fs, &report, &[dup.clone(), dup.clone()]).expect("trash plan");
+    let plan = guarded.plan();
     assert_eq!(plan.chains.len(), 1);
     assert_eq!(plan.chains[0].steps.len(), 1);
     assert_eq!(plan.chains[0].steps[0].status, StepStatus::Planned);
@@ -300,4 +313,88 @@ fn build_dedup_trash_plan_enforces_recycle_bin_only_and_rejects_empty_or_dirs() 
             on_error: hajimi_core::OnError::Skip
         }
     );
+}
+
+#[test]
+fn rejects_unscanned_all_selected_and_changed_files() {
+    let dir = TempDir::new("stale");
+    let a = dir.write("keep", b"same");
+    let b = dir.write("copy", b"same");
+    let other = dir.write("other", b"nope");
+    let mut fs = TestFs::default();
+    for path in [&a, &b] {
+        fs.mtimes
+            .insert(path.clone(), UNIX_EPOCH + Duration::from_secs(500));
+    }
+    let report = scan_duplicates(
+        &fs,
+        std::slice::from_ref(&dir.0),
+        &DedupScanOptions::default(),
+        &mut NoCancellation,
+    )
+    .unwrap();
+    assert_eq!(report.total_duplicate_files, 1);
+    assert!(build_dedup_trash_plan(&fs, &report, &[other]).is_err());
+    assert!(build_dedup_trash_plan(&fs, &report, &[a.clone(), b.clone()]).is_err());
+    dir.write("copy", b"edit");
+    assert!(build_dedup_trash_plan(&fs, &report, std::slice::from_ref(&b)).is_err());
+    dir.write("copy", b"same");
+    dir.write("keep", b"edit");
+    assert!(build_dedup_trash_plan(&fs, &report, std::slice::from_ref(&b)).is_err());
+    dir.write("keep", b"same");
+    fs.identities.insert(b.clone(), vec![7]);
+    assert!(build_dedup_trash_plan(&fs, &report, std::slice::from_ref(&b)).is_err());
+    fs.identities.clear();
+    fs::rename(a, dir.0.join("moved")).unwrap();
+    assert!(build_dedup_trash_plan(&fs, &report, &[b]).is_err());
+}
+
+#[test]
+fn cancelling_mid_hash_returns_no_partial_report() {
+    use hajimi_core::fs_ops::{Checkpoint, FsErrorKind};
+    let dir = TempDir::new("cancel");
+    dir.write("a", &vec![1; 150_000]);
+    dir.write("b", &vec![1; 150_000]);
+    let mut n = 0;
+    let mut cancel = |_: Checkpoint, _: &Path, _: &Path| {
+        n += 1;
+        if n == 7 {
+            Err(FsErrorKind::Cancelled)
+        } else {
+            Ok(())
+        }
+    };
+    let err = scan_duplicates(
+        &TestFs::default(),
+        std::slice::from_ref(&dir.0),
+        &DedupScanOptions::default(),
+        &mut cancel,
+    )
+    .unwrap_err();
+    assert_eq!(err.message.key, "dedup.cancelled");
+}
+
+#[test]
+fn partial_selection_rejects_changed_second_keeper_but_ignores_untouched_groups() {
+    let dir = TempDir::new("partial");
+    for name in ["a", "b", "c"] {
+        dir.write(name, b"same");
+    }
+    dir.write("other1", b"other");
+    dir.write("other2", b"other");
+    let fs = TestFs::default();
+    let report = scan_duplicates(
+        &fs,
+        std::slice::from_ref(&dir.0),
+        &DedupScanOptions::default(),
+        &mut NoCancellation,
+    )
+    .unwrap();
+    let group = &report.groups[0];
+    assert_eq!(group.files.len(), 3);
+    let paths = [PathBuf::from(&group.files[0].path)];
+    dir.write("other1", b"moved");
+    assert!(build_dedup_trash_plan(&fs, &report, &paths).is_ok());
+    fs::write(&group.files[2].path, b"edit").unwrap();
+    assert!(build_dedup_trash_plan(&fs, &report, &paths).is_err());
 }

@@ -4,7 +4,7 @@ use hajimi_core::{
     basket::{BasketSnapshot, StagingBasket},
     dedup::{build_dedup_trash_plan, scan_duplicates, DedupReport, DedupScanOptions},
     executor::{Executor, M2Services, Selection},
-    fs_ops::{FsPlatform, NoCancellation, NodeKind},
+    fs_ops::{Checkpoint, FsErrorKind, FsPlatform, NoCancellation, NodeKind},
     ledger::ActionStatus,
     ledger::Ledger,
     planner::{
@@ -27,11 +27,22 @@ use std::{
     env, fs, io,
     os::windows::fs::MetadataExt,
     path::{Path, PathBuf},
+    sync::{
+        atomic::{AtomicBool, Ordering},
+        Arc,
+    },
     time::{Instant, SystemTime, UNIX_EPOCH},
 };
 use windows_sys::Win32::Storage::FileSystem::FILE_ATTRIBUTE_HIDDEN;
 
 static NEXT_PREVIEW: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
+
+#[derive(Clone, serde::Serialize)]
+pub struct DedupPreview {
+    pub scan_id: String,
+    #[serde(flatten)]
+    report: DedupReport,
+}
 
 // 修改点(S7-01): 精确去重移入回收站执行汇总
 #[derive(Debug, Clone, PartialEq, Eq, serde::Serialize)]
@@ -55,6 +66,7 @@ pub fn scan_duplicates_in_roots(
     roots: Vec<PathBuf>,
     recursive: bool,
     min_bytes: u64,
+    cancelled: &AtomicBool,
 ) -> Result<DedupReport, LocalizedMessage> {
     if roots.is_empty() {
         return Err(LocalizedMessage::new("dedup.roots_required"));
@@ -69,7 +81,14 @@ pub fn scan_duplicates_in_roots(
         min_bytes,
         ..DedupScanOptions::default()
     };
-    scan_duplicates(&WindowsFs::new(), &roots, &options, &mut NoCancellation).map_err(|e| e.message)
+    let mut check = |_: Checkpoint, _: &Path, _: &Path| {
+        if cancelled.load(Ordering::Relaxed) {
+            Err(FsErrorKind::Cancelled)
+        } else {
+            Ok(())
+        }
+    };
+    scan_duplicates(&WindowsFs::new(), &roots, &options, &mut check).map_err(|e| e.message)
 }
 
 #[derive(serde::Deserialize, serde::Serialize)]
@@ -292,6 +311,8 @@ pub struct Host {
     pending_order: VecDeque<String>,
     completed_drop: HashMap<String, DropExecutionResult>,
     completed_order: VecDeque<String>,
+    dedup_cancelled: Arc<AtomicBool>,
+    dedup_preview: Option<DedupPreview>,
     // 修改点(S7-02): 轻量内存暂存篮，跨目录攒批后统一生成单一 ExecutionPlan 预览
     basket: StagingBasket,
 }
@@ -390,6 +411,8 @@ impl Host {
             pending_order: VecDeque::new(),
             completed_drop: HashMap::new(),
             completed_order: VecDeque::new(),
+            dedup_cancelled: Arc::default(),
+            dedup_preview: None,
             basket: StagingBasket::default(),
         })
     }
@@ -710,11 +733,48 @@ impl Host {
         self.completed_order.retain(|item| item != id);
     }
 
-    /// 修改点(S7-01): 将用户确认勾选的重复副本经确定性 ExecutionPlan 与 SQLite 账本安全移入回收站（严禁永久删除）。
+    pub fn cancel_dedup_scan(&mut self) {
+        self.dedup_cancelled.store(true, Ordering::Relaxed);
+        self.dedup_preview = None;
+    }
+
+    pub fn begin_dedup_scan(&mut self) -> Arc<AtomicBool> {
+        self.cancel_dedup_scan();
+        self.dedup_cancelled = Arc::default();
+        self.dedup_cancelled.clone()
+    }
+
+    pub fn finish_dedup_scan(
+        &mut self,
+        cancelled: Arc<AtomicBool>,
+        report: DedupReport,
+    ) -> Result<DedupPreview, hajimi_core::CoreError> {
+        if cancelled.load(Ordering::Relaxed) || !Arc::ptr_eq(&cancelled, &self.dedup_cancelled) {
+            return Err(LocalizedMessage::new("dedup.cancelled").into());
+        }
+        let preview = DedupPreview {
+            scan_id: format!(
+                "dedup-{}-{}",
+                std::process::id(),
+                NEXT_PREVIEW.fetch_add(1, Ordering::Relaxed)
+            ),
+            report,
+        };
+        self.dedup_preview = Some(preview.clone());
+        Ok(preview)
+    }
+
+    /// Consume a host-owned preview once, including on partial failure.
     pub fn trash_duplicates(
         &mut self,
+        fs: &WindowsFs,
+        scan_id: &str,
         paths: Vec<PathBuf>,
     ) -> Result<DedupTrashSummary, LocalizedMessage> {
+        let preview = self
+            .dedup_preview
+            .take_if(|p| p.scan_id == scan_id)
+            .ok_or_else(|| LocalizedMessage::new("dedup.scan_stale"))?;
         if paths.is_empty() {
             return Err(LocalizedMessage::new("dedup.selection_empty"));
         }
@@ -723,17 +783,17 @@ impl Host {
                 return Err(LocalizedMessage::new("dedup.invalid_target"));
             }
         }
-        let fs = WindowsFs::new();
-        let plan = build_dedup_trash_plan(&fs, &paths).map_err(|e| e.message)?;
+        let guarded = build_dedup_trash_plan(fs, &preview.report, &paths).map_err(|e| e.message)?;
+        let plan = guarded.plan();
         let selection = Selection {
             selected_ids: (0..plan.chains.len()).collect(),
             approved_high_risk_ids: Vec::new(),
         };
         let report = Executor::execute_with_services(
-            &fs,
+            fs,
             Some(self.services.as_ref()),
             &mut self.ledger,
-            &plan,
+            plan,
             &selection,
             &mut NoCancellation,
         )

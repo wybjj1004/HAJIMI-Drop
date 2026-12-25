@@ -26,6 +26,13 @@ let selected = new Set<string>();
 let notice: { tone: "ok" | "caution" | "error" | "accent"; text: string; runId?: number } | null = null;
 let scanSeq = 0;
 
+function resetPreview() {
+  report = null;
+  selected.clear();
+  confirmTrash = false;
+  notice = null;
+}
+
 function formatError(error: unknown, fallbackKey: string): string {
   if (!activeLocale) return fallbackKey;
   if (error && typeof error === "object" && "key" in error) {
@@ -42,12 +49,12 @@ async function addFolder() {
     const normalized = picked.trim();
     if (normalized && !roots.some((r) => r.toLowerCase() === normalized.toLowerCase())) {
       roots = [...roots, normalized];
-      notice = null;
-      render();
+      resetPreview();
+      render("add");
     }
   } catch (error) {
     notice = { tone: "error", text: formatError(error, "settings.dialog_unavailable") };
-    render();
+    render("add");
   }
 }
 
@@ -61,9 +68,8 @@ async function runScan() {
   }
   const seq = ++scanSeq;
   scanning = true;
-  confirmTrash = false;
-  notice = null;
-  render();
+  resetPreview();
+  render("cancelScan");
   try {
     const result = await dedupApi.scan(roots, recursive, minBytes);
     if (seq !== scanSeq) return;
@@ -75,13 +81,27 @@ async function runScan() {
   } finally {
     if (seq === scanSeq) {
       scanning = false;
-      render();
+      render("scan");
     }
   }
 }
 
+async function cancelScan() {
+  if (!scanning || !activeLocale) return;
+  ++scanSeq; // Ignore even a successful scan racing this cancellation.
+  try {
+    await dedupApi.cancelScan();
+    notice = { tone: "accent", text: translator(activeLocale)("dedup.cancelled") };
+  } catch (error) {
+    notice = { tone: "error", text: formatError(error, "dedup.scan_failed") };
+  } finally {
+    scanning = false;
+    render("scan");
+  }
+}
+
 async function runTrash() {
-  if (!report || scanning || trashing || !activeLocale) return;
+  if (!confirmTrash || !report || scanning || trashing || !activeLocale) return;
   const t = translator(activeLocale);
   const summary = summarizeDedupSelection(report, selected);
   if (summary.paths.length === 0) {
@@ -95,7 +115,7 @@ async function runTrash() {
   notice = null;
   render();
   try {
-    const outcome: DedupTrashSummary = await dedupApi.trash(summary.paths);
+    const outcome: DedupTrashSummary = await dedupApi.trash(report.scan_id, summary.paths);
     const sizeText = formatByteSize(outcome.reclaimed_bytes);
     if (outcome.failed === 0 && outcome.skipped === 0) {
       notice = {
@@ -115,34 +135,18 @@ async function runTrash() {
         runId: outcome.run_id,
       };
     }
-    // 清理后从当前结果中移除已提交的副本并清空过期勾选，引导用户按需重新扫描
-    const removedSet = new Set(summary.paths);
-    const remainingGroups = report.groups
-      .map((g) => {
-        const files = g.files.filter((f) => !removedSet.has(f.path));
-        return {
-          ...g,
-          files,
-          reclaimable_bytes: g.size * Math.max(0, files.length - 1),
-        };
-      })
-      .filter((g) => g.files.length >= 2);
-    report = {
-      ...report,
-      groups: remainingGroups,
-      total_duplicate_files: remainingGroups.reduce((acc, g) => acc + g.files.length - 1, 0),
-      total_reclaimable_bytes: remainingGroups.reduce((acc, g) => acc + g.reclaimable_bytes, 0),
-    };
-    selected = createDefaultDedupSelection(report);
   } catch (error) {
-    notice = { tone: "error", text: formatError(error, "dedup.invalid_target") };
+    notice = { tone: "error", text: formatError(error, "dedup.scan_stale") };
   } finally {
+    // Host previews are single use. Never infer which files survived a partial run.
+    report = null;
+    selected.clear();
     trashing = false;
-    render();
+    render("scan");
   }
 }
 
-function render() {
+function render(focus?: "add" | "scan" | "cancelScan" | "recursive" | "minimum" | "trash" | "cancel" | "file", path?: string) {
   const host = document.getElementById("dedup");
   if (!host || !activeLocale) return;
   const t = translator(activeLocale);
@@ -156,21 +160,20 @@ function render() {
   addBtn.disabled = scanning || trashing;
   const clearBtn = button(t("dedup.clear_folders"), () => {
     roots = [];
-    report = null;
-    selected = new Set();
-    confirmTrash = false;
-    notice = null;
-    render();
+    resetPreview();
+    render("add");
   }, false);
   clearBtn.disabled = scanning || trashing || roots.length === 0;
 
-  const recLabel = node("label", "", "check-inline");
+  const recLabel = node("label", "", "check");
   const recInput = document.createElement("input");
   recInput.type = "checkbox";
   recInput.checked = recursive;
   recInput.disabled = scanning || trashing;
   recInput.onchange = () => {
     recursive = recInput.checked;
+    resetPreview();
+    render("recursive");
   };
   recLabel.append(recInput, node("span", t("dedup.recursive")));
 
@@ -190,12 +193,20 @@ function render() {
   }
   minSelect.onchange = () => {
     minBytes = Number(minSelect.value) || 1;
+    resetPreview();
+    render("minimum");
   };
 
   const scanBtn = button(t(scanning ? "dedup.scanning" : "dedup.scan"), () => void runScan(), true);
   scanBtn.disabled = scanning || trashing || roots.length === 0;
 
-  controlsCard.append(group(addBtn, clearBtn, recLabel, minSelect, scanBtn));
+  const controls = group(addBtn, clearBtn, recLabel, minSelect, scanBtn);
+  const cancelScanBtn = button(t("dedup.cancel_scan"), () => {
+    cancelScanBtn.disabled = true;
+    void cancelScan();
+  });
+  if (scanning) controls.append(cancelScanBtn);
+  controlsCard.append(controls);
 
   if (roots.length === 0) {
     controlsCard.append(node("p", t("dedup.no_folders"), "field-hint"));
@@ -205,7 +216,8 @@ function render() {
       const rowEl = node("div", "", "op-row");
       const removeBtn = button(t("dedup.remove_folder"), () => {
         roots = roots.filter((item) => item !== dir);
-        render();
+        resetPreview();
+        render("add");
       });
       removeBtn.disabled = scanning || trashing;
       rowEl.append(pathLabel(dir), removeBtn);
@@ -215,11 +227,17 @@ function render() {
   }
 
   host.append(intro, controlsCard);
+  if (focus === "add") addBtn.focus();
+  if (focus === "recursive") recInput.focus();
+  if (focus === "minimum") minSelect.focus();
+  if (focus === "scan") scanBtn.focus();
+  if (focus === "cancelScan") cancelScanBtn.focus();
 
   if (notice) {
     const bannerTone = notice.tone === "ok" ? "accent" : notice.tone;
-    const glyph = notice.tone === "error" ? "error" : notice.tone === "ok" ? "ok" : "warning";
+    const glyph = notice.tone === "error" ? "error" : notice.tone === "caution" ? "warning" : "ok";
     const noticeBox = banner(glyph, notice.text, bannerTone);
+    noticeBox.setAttribute("role", notice.tone === "error" ? "alert" : "status");
     if (notice.runId !== undefined && onOpenHistory) {
       const runId = notice.runId;
       noticeBox.append(button(t("dedup.view_history"), () => onOpenHistory?.(runId)));
@@ -262,11 +280,11 @@ function render() {
     t(trashing ? "dedup.trashing" : "dedup.trash_selected"),
     () => {
       confirmTrash = true;
-      render();
+      render("cancel");
     },
     true,
   );
-  trashBtn.disabled = scanning || trashing || sel.count === 0;
+  trashBtn.disabled = scanning || trashing || confirmTrash || sel.count === 0;
   const rescanBtn = button(t("dedup.rescan"), () => void runScan(), false);
   rescanBtn.disabled = scanning || trashing;
 
@@ -278,22 +296,31 @@ function render() {
     ),
   );
 
+  host.append(actionBar);
+  if (focus === "trash") trashBtn.focus();
   if (confirmTrash && sel.count > 0) {
     const confirmBox = node("div", "", "confirm-inline");
     const confirmBtn = button(t("dedup.confirm_trash_btn"), () => void runTrash(), true);
     confirmBtn.disabled = trashing;
     const cancelBtn = button(t("rules.cancel"), () => {
       confirmTrash = false;
-      render();
+      render("trash");
     });
     cancelBtn.disabled = trashing;
+    confirmBox.onkeydown = (event) => {
+      if (event.key === "Escape") cancelBtn.click();
+    };
+    const prompt = node("span", t("dedup.confirm_trash", { count: sel.count, size: formatByteSize(sel.bytes) }));
+    prompt.id = "dedup-confirm-prompt";
+    cancelBtn.setAttribute("aria-describedby", prompt.id);
+    confirmBtn.setAttribute("aria-describedby", prompt.id);
     confirmBox.append(
-      node("span", t("dedup.confirm_trash", { count: sel.count, size: formatByteSize(sel.bytes) })),
-      group(confirmBtn, cancelBtn),
+      prompt,
+      group(cancelBtn, confirmBtn),
     );
     actionBar.append(confirmBox);
+    if (focus === "cancel") cancelBtn.focus();
   }
-  host.append(actionBar);
 
   // 重复文件分组列表
   for (const grp of report.groups) {
@@ -312,11 +339,13 @@ function render() {
     card.append(head);
 
     const list = node("div", "", "op-list");
+    card.append(list);
+    host.append(card);
     const uncheckedCount = grp.files.filter((f) => !selected.has(f.path)).length;
     for (const file of grp.files) {
       const checked = selected.has(file.path);
       const isLastProtected = !checked && uncheckedCount <= 1;
-      const rowEl = node("label", "", "op-row");
+      const rowEl = node("label", "", "op-row check");
       const box = document.createElement("input");
       box.type = "checkbox";
       box.checked = checked;
@@ -330,7 +359,7 @@ function render() {
         if (res.blockedLastKeep) {
           notice = { tone: "caution", text: t("dedup.last_keep_protected") };
         }
-        render();
+        render("file", file.path);
       };
       const tag = checked
         ? badge(t("dedup.duplicate_badge"), "caution")
@@ -338,9 +367,8 @@ function render() {
       const timeText = node("span", formatLocalTimestamp(file.modified_ms), "field-hint");
       rowEl.append(box, tag, pathLabel(file.path), timeText);
       list.append(rowEl);
+      if (focus === "file" && path === file.path) box.focus();
     }
-    card.append(list);
-    host.append(card);
   }
 }
 

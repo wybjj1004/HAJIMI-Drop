@@ -3,7 +3,7 @@
 //! 清理统一走 `ActionSpec::Delete { permanent: false }` 经 `Planner::build_verified` 生成确定性计划。
 
 use crate::{
-    fs_ops::{Checkpoint, FsPlatform, NodeKind, NodeMetadata, OperationControl},
+    fs_ops::{BoundFile, Checkpoint, FsPlatform, NodeKind, NodeMetadata, OperationControl},
     planner::{ExecutionPlan, PlanInput, PlanSource, Planner, SourceSnapshot},
     ActionSpec, CoreError, FilterMode, LocalizedMessage, OnError, Profile, Rule, TargetKind,
 };
@@ -42,15 +42,17 @@ impl Default for DedupScanOptions {
     }
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct DedupFile {
     pub path: String,
     pub size: u64,
     pub modified_ms: i64,
     pub recommended_keep: bool,
+    #[serde(skip)]
+    scanned: NodeMetadata,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct DedupGroup {
     pub sha256: String,
     pub size: u64,
@@ -58,7 +60,7 @@ pub struct DedupGroup {
     pub files: Vec<DedupFile>,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct DedupReport {
     pub scanned_files: usize,
     pub skipped_entries: usize,
@@ -305,6 +307,7 @@ pub fn scan_duplicates(
                         size: item.meta.size,
                         modified_ms: system_time_to_ms(item.meta.modified),
                         recommended_keep: index == 0,
+                        scanned: item.meta,
                     })
                     .collect();
                 let extra_count = files.len().saturating_sub(1) as u64;
@@ -341,45 +344,79 @@ pub fn scan_duplicates(
     })
 }
 
-/// 为用户显式勾选的重复副本构造只走回收站（`permanent = false`）的确定性 `ExecutionPlan`。
-/// 所有路径经 `FsPlatform::inspect` 校验普通文件并绑定快照，绝不绕过核心执行器与账本。
+/// WindowsFs read handles deny writes and deletion. Keep them alive throughout execution.
+pub struct DedupTrashPlan {
+    plan: ExecutionPlan,
+    _keepers: Vec<BoundFile>,
+}
+
+impl DedupTrashPlan {
+    pub fn plan(&self) -> &ExecutionPlan {
+        &self.plan
+    }
+}
+
+fn stale() -> CoreError {
+    LocalizedMessage::new("dedup.scan_stale").into()
+}
+
+/// Only paths from the host's original scan are eligible. Revalidate every touched group
+/// before any side effects; the planner seals the selected files for the executor.
 pub fn build_dedup_trash_plan(
     platform: &dyn FsPlatform,
+    report: &DedupReport,
     selected_paths: &[PathBuf],
-) -> Result<ExecutionPlan, CoreError> {
+) -> Result<DedupTrashPlan, CoreError> {
     if selected_paths.is_empty() {
         return Err(LocalizedMessage::new("dedup.selection_empty").into());
     }
-    let mut seen_identities: HashSet<Vec<u8>> = HashSet::new();
-    let mut sources: Vec<PlanSource> = Vec::with_capacity(selected_paths.len());
-
-    for path in selected_paths {
-        let meta = platform
-            .inspect(path)
-            .map_err(|_| CoreError::from(LocalizedMessage::new("dedup.invalid_target")))?;
-        if meta.kind != NodeKind::File {
-            return Err(LocalizedMessage::new("dedup.invalid_target").into());
-        }
-        if !seen_identities.insert(meta.identity) {
+    let selected: HashSet<_> = selected_paths.iter().map(|p| p.as_os_str()).collect();
+    let mut sources = Vec::with_capacity(selected.len());
+    let mut expected = BTreeMap::new();
+    let mut keepers = Vec::new();
+    for group in &report.groups {
+        let chosen = |file: &DedupFile| selected.contains(Path::new(&file.path).as_os_str());
+        if !group.files.iter().any(chosen) {
             continue;
         }
-        let Some(path_str) = path.to_str() else {
-            return Err(LocalizedMessage::new("dedup.invalid_target").into());
-        };
-        sources.push(PlanSource {
-            snapshot: SourceSnapshot {
-                path: path_str.replace('\\', "/"),
-                size: meta.size,
-                mtime_nanos: system_time_to_nanos(meta.modified),
-                is_dir: false,
-            },
-            hidden: meta.hidden,
-            ..PlanSource::default()
-        });
+        if group.files.iter().all(chosen) {
+            return Err(LocalizedMessage::new("dedup.last_keep_protected").into());
+        }
+        for keeper in group.files.iter().filter(|f| !chosen(f)) {
+            let mut handle = platform
+                .open_read(Path::new(&keeper.path), &keeper.scanned)
+                .map_err(|_| stale())?;
+            let mut hash = Sha256::new();
+            if std::io::copy(&mut handle, &mut hash).map_err(|_| stale())? != group.size
+                || format_sha256_hex(&hash.finalize().into()) != group.sha256
+            {
+                return Err(stale());
+            }
+            keepers.push(handle);
+        }
+        for file in group.files.iter().filter(|f| chosen(f)) {
+            let meta = &file.scanned;
+            let path = file.path.replace('\\', "/");
+            if platform.inspect(Path::new(&path)).map_err(|_| stale())? != *meta {
+                return Err(stale());
+            }
+            expected.insert(path.clone(), meta);
+            let mut source = PlanSource {
+                snapshot: SourceSnapshot {
+                    path,
+                    size: meta.size,
+                    mtime_nanos: system_time_to_nanos(meta.modified),
+                    is_dir: false,
+                },
+                hidden: meta.hidden,
+                ..PlanSource::default()
+            };
+            source.content.sha256 = Some(group.sha256.clone());
+            sources.push(source);
+        }
     }
-
-    if sources.is_empty() {
-        return Err(LocalizedMessage::new("dedup.selection_empty").into());
+    if expected.len() != selected.len() {
+        return Err(LocalizedMessage::new("dedup.invalid_target").into());
     }
 
     let mut profile = Profile::new("_dedup_trash", "Duplicate Cleaner");
@@ -402,5 +439,19 @@ pub fn build_dedup_trash_plan(
         sources,
         existing: Vec::new(),
     };
-    Planner::build_verified(&input, platform)
+    let plan = Planner::build_verified(&input, platform).map_err(|_| stale())?;
+    let frozen = plan.frozen.as_ref().ok_or_else(stale)?;
+    for (chain, manifest) in plan.chains.iter().zip(&frozen.sources) {
+        let scanned = expected.remove(&chain.source.path).ok_or_else(stale)?;
+        if manifest.entries.get(Path::new("")).map(|e| &e.metadata) != Some(scanned) {
+            return Err(stale());
+        }
+    }
+    if !expected.is_empty() {
+        return Err(stale());
+    }
+    Ok(DedupTrashPlan {
+        plan,
+        _keepers: keepers,
+    })
 }

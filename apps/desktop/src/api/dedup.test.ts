@@ -11,6 +11,7 @@ import {
 } from "./dedup.ts";
 
 const sampleReport: DedupReport = {
+  scan_id: "scan-42",
   scanned_files: 5,
   skipped_entries: 1,
   truncated: false,
@@ -79,6 +80,7 @@ test("dedupApi invokes exact Tauri commands and payloads", async () => {
   const calls: Array<{ cmd: string; args: unknown }> = [];
   mockIPC((cmd, args) => {
     calls.push({ cmd, args });
+    if (cmd === "cancel_dedup_scan") return;
     if (cmd === "scan_duplicates") return sampleReport;
     if (cmd === "trash_duplicates") {
       return { run_id: 7, trashed: 1, failed: 0, skipped: 0, reclaimed_bytes: 100 };
@@ -88,11 +90,13 @@ test("dedupApi invokes exact Tauri commands and payloads", async () => {
   try {
     const report = await dedupApi.scan(["D:\\Photos"], true, 1024);
     assert.equal(report.groups.length, 2);
-    const summary = await dedupApi.trash(["D:\\Docs\\dup.pdf"]);
+    const summary = await dedupApi.trash(report.scan_id, ["D:\\Docs\\dup.pdf"]);
     assert.equal(summary.trashed, 1);
+    await dedupApi.cancelScan();
     assert.deepEqual(calls, [
       { cmd: "scan_duplicates", args: { roots: ["D:\\Photos"], recursive: true, minBytes: 1024 } },
-      { cmd: "trash_duplicates", args: { paths: ["D:\\Docs\\dup.pdf"] } },
+      { cmd: "trash_duplicates", args: { scanId: "scan-42", paths: ["D:\\Docs\\dup.pdf"] } },
+      { cmd: "cancel_dedup_scan", args: {} },
     ]);
   } finally {
     clearMocks();
