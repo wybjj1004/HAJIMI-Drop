@@ -12,6 +12,8 @@ mod i18n;
 mod lifecycle;
 pub mod paths;
 #[cfg(windows)]
+pub mod portable_vault;
+#[cfg(windows)]
 mod startup;
 #[cfg(windows)]
 mod tray;

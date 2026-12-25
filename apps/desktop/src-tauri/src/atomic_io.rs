@@ -14,17 +14,24 @@ static ATOMIC_TMP_SEQ: AtomicU64 = AtomicU64::new(1);
 /// Atomically writes `bytes` to `path`, creating or replacing an existing regular file.
 /// Refuses UNC/device paths, reparse-point parents/targets, and non-file existing targets.
 pub(crate) fn write_atomic_replace(path: &Path, bytes: &[u8]) -> io::Result<()> {
-    write_atomic(path, bytes, true)
+    write_atomic_checked(path, bytes, true, |_| Ok(()))
 }
 
 /// Atomically creates a new file at `path`, failing if `path` already exists.
 /// Refuses UNC/device paths and reparse-point parents/targets.
 #[cfg(windows)]
 pub(crate) fn write_atomic_create_new(path: &Path, bytes: &[u8]) -> io::Result<()> {
-    write_atomic(path, bytes, false)
+    write_atomic_checked(path, bytes, false, |_| Ok(()))
 }
 
-fn write_atomic(path: &Path, bytes: &[u8], replace_existing: bool) -> io::Result<()> {
+/// Run the caller's revision check after staging and syncing, immediately before
+/// publication. Return its receipt only if publication succeeds.
+pub(crate) fn write_atomic_checked<T>(
+    path: &Path,
+    bytes: &[u8],
+    replace_existing: bool,
+    before_publish: impl FnOnce(&Path) -> io::Result<T>,
+) -> io::Result<T> {
     #[cfg(windows)]
     if crate::paths::is_unsafe_local_path(path) {
         return Err(io::Error::from(io::ErrorKind::InvalidInput));
@@ -51,13 +58,9 @@ fn write_atomic(path: &Path, bytes: &[u8], replace_existing: bool) -> io::Result
         return Err(err);
     }
 
-    // Re-check target immediately prior to publish to shrink the TOCTOU window.
-    if let Err(err) = check_target(path, replace_existing) {
-        let _ = fs::remove_file(&temp);
-        return Err(err);
-    }
-
-    let publish_result = publish_temp(&temp, path, replace_existing);
+    let publish_result = check_target(path, replace_existing)
+        .and_then(|()| before_publish(&temp))
+        .and_then(|receipt| publish_temp(&temp, path, replace_existing).map(|()| receipt));
     if publish_result.is_err() {
         let _ = fs::remove_file(&temp);
     }
@@ -160,6 +163,40 @@ mod tests {
 
         write_atomic_replace(&target, br#"{"v":2}"#)?;
         assert_eq!(fs::read(&target)?, br#"{"v":2}"#);
+        assert!(!has_temp_files(&dir.0)?);
+        Ok(())
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn checked_replace_refuses_disappeared_file() -> io::Result<()> {
+        let dir = TempDir::new("missing")?;
+        let target = dir.0.join("vault");
+        write_atomic_create_new(&target, b"first")?;
+        fs::remove_file(&target)?;
+        let result = write_atomic_checked(&target, b"second", true, |_| fs::metadata(&target));
+        assert!(result.is_err());
+        assert!(!target.exists());
+        assert!(!has_temp_files(&dir.0)?);
+        Ok(())
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn checked_replace_refuses_another_revision() -> io::Result<()> {
+        let dir = TempDir::new("changed")?;
+        let target = dir.0.join("vault");
+        write_atomic_create_new(&target, b"first")?;
+        write_atomic_replace(&target, b"other")?;
+        let result = write_atomic_checked(&target, b"second", true, |temp| {
+            assert!(fs::read(temp)? == b"second");
+            if fs::read(&target)? != b"first" {
+                return Err(io::ErrorKind::InvalidData.into());
+            }
+            Ok(())
+        });
+        assert!(result.is_err());
+        assert!(fs::read(&target)? == b"other");
         assert!(!has_temp_files(&dir.0)?);
         Ok(())
     }
