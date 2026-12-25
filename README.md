@@ -1,10 +1,23 @@
 # HAJIMI-Drop
 
-<!-- 修改点(README 同步完善与许可证更新): 同步当前 1.0.1 正式版特性、构建测试指南、安全边界与 CC BY-NC-SA 4.0 非商业许可声明 -->
-
-轻量、安全、规则驱动的现代桌面文件自动整理工具（现代 DropIt 继任者），基于 **Rust Cargo Workspace + Tauri v2** 构建，Windows 优先并预留跨平台平台抽象接口。
+HAJIMI-Drop 是一款 Windows 文件整理工具。把文件拖到悬浮框，就能按规则分类、移动或重命名。你也可以先收集不同目录的文件，预览整批操作后再决定是否执行。
 
 [![License: CC BY-NC-SA 4.0](https://img.shields.io/badge/License-CC%20BY--NC--SA%204.0-lightgrey.svg)](LICENSE)
+
+## 快速开始
+
+本文介绍 `dev` 开发版。登录 GitHub，在 [Windows 开发版构建](https://github.com/wybjj1004/HAJIMI-Drop/actions/workflows/release.yml?query=branch%3Adev+event%3Apush) 中打开一次成功的运行，下载 **Artifacts** 下的压缩包并解压。安装版运行 `*-setup.exe`；便携版还需解压其中的 `*-portable.zip`，保留 `portable.flag`，运行 `hajimi-desktop.exe`。
+
+第一次使用，建议先拿几个文件副本试跑：从托盘选择 **打开设置 → 规则与配置 → 预设规则**，指定整理根目录，添加需要的分类并 **保存更改**。在 **暂存篮** 开启 **收集拖到悬浮框的项目**，再拖入副本，点击 **生成统一预览**。核对目标路径后再批准。
+
+| 想做什么 | 从哪里开始 | 关键操作 |
+| --- | --- | --- |
+| [跨目录分批收集，一次整理](docs/usage.md#暂存篮) | 暂存篮 | 先开启收集。关闭后，普通拖放可能直接执行。 |
+| [找出内容相同的文件](docs/usage.md#重复清理) | 重复清理 | 勾选的是要移入回收站的副本，每组至少留一份。 |
+| [换电脑后继续使用规则凭据](docs/usage.md#便携凭据库) | 通用设置 → 规则凭据 | 主密码无法找回。创建的是空库，不会导入 Windows 凭据。 |
+| [先预览再从命令行执行](docs/usage.md#命令行) | `hajimi-drop.exe` | 默认仅预览，确认后再加 `--apply`。 |
+
+便携包内阅读 README 时，可打开 [在线使用指南](https://github.com/wybjj1004/HAJIMI-Drop/blob/dev/docs/usage.md) 查看操作示例、备份和故障处理。
 
 ## 核心特性
 
@@ -18,6 +31,8 @@
   - 设置窗口按需创建、关闭释放，兼顾现代界面与低内存驻留。
 - **目录监控与待审队列**
   - 支持多目录自动监控、`.dropitignore` 忽略规则、全局暂停/恢复与手动重新扫描；高风险动作（永久删除、覆盖冲突等）自动拦截转入「待审队列」由用户逐项确认。
+- **暂存篮与重复清理**
+  - 暂存篮按路径收集最多 500 项，使用生成预览时选中的配置。重复清理按大小、首尾抽样和完整 SHA-256 比对内容，确认前可更换保留的副本。
 - **SQLite WAL 账本与条件验证撤销**
   - 所有操作先落盘意图再执行文件系统变更；历史与撤销页自动关联配对执行意图与结果，孤立未终结意图明确提示待核验，支持按状态、关键字与日期区间筛选及单条/整批条件撤销。
 - **命令行工具（`hajimi-drop`）**
@@ -29,7 +44,7 @@
 ## 安全与隐私边界
 
 - **凭据与规则分开保存**：配置、配置备份、待审队列与 SQLite 账本只记录凭据引用 `secret_ref`。安装版及未启用独立库的便携版沿用当前用户的 Windows 凭据管理器。便携版也可选择单独的加密库。WebView 只能查询凭据是否存在，不能回读已保存的明文。
-- **零自动联网**：启动或打开设置不会发起任何自动网络请求，仅在用户显式操作时通过 WinHTTP TLS 1.2+ 获取更新并校验 Ed25519 签名与 SHA-256。
+- **网络访问**：本地整理和查重无需联网。上传、发信和服务器指纹探测会连接指定服务器，启用目录监控前请核对关联规则。更新检查由用户手动触发，正式更新源尚未启用。
 - **路径与执行安全**：核心与平台层拒绝 UNC 路径、Win32/NT 设备路径及符号链接/联接点（Reparse Point）；删除到回收站失败绝不降级为永久删除。
 
 ### 让凭据随便携目录一起移动
@@ -53,6 +68,7 @@ HAJIMI-Drop/
 ├── locales/                   # 内置多语言映射源（zh-CN.json / en-US.json）
 ├── docs/
 │   ├── architecture.md        # 架构分层、安全边界与跨平台适配说明
+│   ├── usage.md               # 整理、查重、便携凭据库和命令行操作指南
 │   ├── workflow/              # 协作协议与交接规范
 │   ├── specs/                 # 产品与技术设计文档
 │   └── plans/                 # 阶段实施计划
@@ -77,6 +93,10 @@ HAJIMI-Drop/
 ## 常用开发与构建命令
 
 ```powershell
+# 首次构建先准备依赖，后续脚本使用锁定的离线 Cargo 依赖
+pnpm --dir apps/desktop install --frozen-lockfile
+cargo fetch --locked
+
 # 运行完整本地 CI 门禁（探针自测 + 前端单测与构建 + rustfmt + workspace 构建 + 严格 Clippy + 全量测试）
 pwsh -File apps/desktop/scripts/windows-ci.ps1
 
@@ -112,6 +132,7 @@ pwsh -File apps/desktop/scripts/package-windows-release.ps1
 
 ## 常用文档
 
+- [Windows 使用指南](docs/usage.md)
 - [设计文档](docs/specs/2026-12-12-hajimi-drop-design.md)
 - [架构说明](docs/architecture.md)
 - [总实施计划](docs/plans/master-plan.md)
