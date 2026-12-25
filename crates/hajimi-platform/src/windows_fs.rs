@@ -1114,17 +1114,29 @@ mod tests {
     // P1-05a: create_file opens with DELETE right so metadata-failure cleanup removes the temp file cleanly.
     #[test]
     fn create_file_error_cleanup_removes_temp_orphan() {
-        let dir = std::env::temp_dir().join(format!(
-            "hajimi-p105a-orphan-{}-{}",
-            std::process::id(),
-            SystemTime::now()
-                .duration_since(std::time::UNIX_EPOCH)
-                .unwrap_or_default()
-                .as_nanos()
-        ));
+        // Keep this injected failure fixture beside the test binary. The ambient
+        // runner temp path may be an 8.3 alias/reparse chain rejected by ancestors().
+        let dir = std::env::current_exe()
+            .unwrap_or_else(|e| panic!("current exe: {e}"))
+            .with_file_name(format!(
+                "hajimi-p105a-orphan-{}-{}",
+                std::process::id(),
+                SystemTime::now()
+                    .duration_since(std::time::UNIX_EPOCH)
+                    .unwrap_or_default()
+                    .as_nanos()
+            ));
         std::fs::create_dir(&dir).unwrap_or_else(|e| panic!("temp dir: {e}"));
         let temp_file = dir.join("temp-orphan.bin");
-        let res = create_file_with(&temp_file, |_| Err(unsupported()));
+        let mut injected = false;
+        let res = create_file_with(&temp_file, |_| {
+            injected = true;
+            Err(unsupported())
+        });
+        assert!(
+            injected,
+            "metadata failure injection callback was not called"
+        );
         assert!(res.is_err());
         assert!(
             !temp_file.exists(),

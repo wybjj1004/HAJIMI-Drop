@@ -19,7 +19,7 @@ static FIXTURE_SEQ: AtomicU64 = AtomicU64::new(0);
 struct Fixture(PathBuf);
 impl Fixture {
     fn new() -> Result<Self, Box<dyn Error>> {
-        let p = std::env::temp_dir().join(format!(
+        let p = std::env::current_exe()?.with_file_name(format!(
             "HAJIMI-Drop-S2-06-executor-{}-{}-{}",
             std::process::id(),
             SystemTime::now().duration_since(UNIX_EPOCH)?.as_nanos(),

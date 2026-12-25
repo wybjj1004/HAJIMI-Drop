@@ -243,7 +243,7 @@ mod windows_tests {
                 .unwrap_or_default()
                 .as_nanos();
             let seq = FIXTURE_SEQ.fetch_add(1, Ordering::Relaxed);
-            let root = std::env::temp_dir().join(format!(
+            let root = std::env::current_exe()?.with_file_name(format!(
                 "HAJIMI-Drop-S5-04-{label}-{}-{stamp}-{seq}",
                 std::process::id()
             ));

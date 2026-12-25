@@ -9,7 +9,11 @@ struct Fixture(PathBuf);
 
 impl Fixture {
     fn new() -> io::Result<Self> {
-        let root = std::env::temp_dir().join(format!(
+        // `WindowsFs` binds every ancestor and rejects a path whose spelling differs
+        // from `GetFinalPathNameByHandleW` (including a temp-dir junction or 8.3 alias).
+        // Keep the synthetic fixture under Cargo's package build tree rather than the
+        // ambient runner temp path, whose spelling may be an 8.3 alias/reparse chain.
+        let root = PathBuf::from(env!("OUT_DIR")).join(format!(
             "hajimi-便携库-{}-{:?}",
             std::process::id(),
             std::thread::current().id()
