@@ -24,7 +24,7 @@ use std::{
     time::Duration,
 };
 use windows::{
-    core::{Error as WinError, Interface, HRESULT, PCWSTR, PWSTR},
+    core::{w, Error as WinError, Interface, HRESULT, PCWSTR, PWSTR},
     Win32::{
         Foundation::{
             CloseHandle, GetLastError, GlobalFree, BOOL, ERROR_ACCESS_DENIED, ERROR_FILE_NOT_FOUND,
@@ -680,17 +680,77 @@ pub fn read_shortcut_target(link_path: &Path) -> Result<(PathBuf, String, String
 // 2. ClipboardProvider (OpenClipboard / EmptyClipboard / SetClipboardData RAII)
 // ---------------------------------------------------------------------------
 
+// A null HWND can let another null-HWND opener take over the same lock and
+// leaves EmptyClipboard without an owner for SetClipboardData. Give each write
+// its own message-only window, even on CLI threads without an application HWND.
+struct ClipboardOwner(HWND);
+
+#[link(name = "user32")]
+extern "system" {
+    fn CreateWindowExW(
+        ex_style: u32,
+        class: PCWSTR,
+        title: PCWSTR,
+        style: u32,
+        x: i32,
+        y: i32,
+        width: i32,
+        height: i32,
+        parent: HWND,
+        menu: *mut c_void,
+        instance: *mut c_void,
+        param: *const c_void,
+    ) -> HWND;
+    fn DestroyWindow(window: HWND) -> BOOL;
+}
+
+impl ClipboardOwner {
+    fn new(op: Op) -> Result<Self, PlatformError> {
+        const HWND_MESSAGE: HWND = HWND(-3isize as *mut c_void);
+        // SAFETY: STATIC is a predefined class; there is no callback or borrowed state.
+        let window = unsafe {
+            CreateWindowExW(
+                0,
+                w!("STATIC"),
+                PCWSTR::null(),
+                0,
+                0,
+                0,
+                0,
+                0,
+                HWND_MESSAGE,
+                std::ptr::null_mut(),
+                std::ptr::null_mut(),
+                std::ptr::null(),
+            )
+        };
+        if window.0.is_null() {
+            return Err(win_error(op, WinError::from_win32()));
+        }
+        Ok(Self(window))
+    }
+}
+
+impl Drop for ClipboardOwner {
+    fn drop(&mut self) {
+        // SAFETY: owned by this thread and destroyed only after CloseClipboard.
+        unsafe {
+            let _ = DestroyWindow(self.0);
+        }
+    }
+}
+
 struct ClipboardGuard;
 
 impl ClipboardGuard {
-    fn open(op: Op) -> Result<Self, PlatformError> {
+    fn open(op: Op, owner: HWND) -> Result<Self, PlatformError> {
         let mut last_err = None;
         for attempt in 0..CLIPBOARD_OPEN_ATTEMPTS {
-            // SAFETY: null HWND associates the open clipboard with the current task; paired with CloseClipboard in Drop.
-            match unsafe { OpenClipboard(HWND::default()) } {
+            // SAFETY: the writer keeps its owner alive; reads need no owner.
+            match unsafe { OpenClipboard(owner) } {
                 Ok(()) => return Ok(Self),
                 Err(err) => {
-                    // 修改点：仅当 ERROR_ACCESS_DENIED（另一进程短暂占用剪贴板）时重试，其它错误立即返回
+                    // Both contention and insufficient station access can yield access denied.
                     let is_busy = err.code() == ERROR_ACCESS_DENIED.to_hresult();
                     last_err = Some(err);
                     if is_busy && attempt + 1 < CLIPBOARD_OPEN_ATTEMPTS {
@@ -841,7 +901,8 @@ impl ClipboardProvider for WindowsActions {
         };
 
         let mut alloc = GlobalAllocGuard::alloc_and_copy(&payload, op)?;
-        let _clipboard = ClipboardGuard::open(op)?;
+        let owner = ClipboardOwner::new(op)?;
+        let _clipboard = ClipboardGuard::open(op, owner.0)?;
         // SAFETY: clipboard is open and owned by `_clipboard`.
         unsafe { EmptyClipboard() }.map_err(|e| win_error(op, e))?;
         // SAFETY: clipboard is open and `alloc` holds an unlocked GMEM_MOVEABLE buffer;
@@ -855,7 +916,7 @@ impl ClipboardProvider for WindowsActions {
 /// Reads current `CF_UNICODETEXT` from the Windows clipboard (`Ok(None)` if absent).
 pub fn read_clipboard_text() -> Result<Option<String>, PlatformError> {
     let op = Op::ClipboardWrite;
-    let _clipboard = ClipboardGuard::open(op)?;
+    let _clipboard = ClipboardGuard::open(op, HWND::default())?;
     // SAFETY: clipboard is open; returned handle is owned by the OS and must NOT be freed.
     let handle = match unsafe { GetClipboardData(u32::from(CF_UNICODETEXT.0)) } {
         Ok(h) if !h.is_invalid() && !h.0.is_null() => HGLOBAL(h.0),
@@ -885,7 +946,7 @@ pub fn read_clipboard_text() -> Result<Option<String>, PlatformError> {
 /// Reads current `CF_HDROP` file list from the Windows clipboard (`Ok(None)` if absent).
 pub fn read_clipboard_files() -> Result<Option<Vec<PathBuf>>, PlatformError> {
     let op = Op::ClipboardWrite;
-    let _clipboard = ClipboardGuard::open(op)?;
+    let _clipboard = ClipboardGuard::open(op, HWND::default())?;
     // SAFETY: clipboard is open; returned HDROP handle is owned by the OS and must NOT be freed.
     let handle = match unsafe { GetClipboardData(u32::from(CF_HDROP.0)) } {
         Ok(h) if !h.is_invalid() && !h.0.is_null() => HDROP(h.0),

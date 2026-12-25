@@ -13,6 +13,10 @@ use std::{
 
 type TestResult = Result<(), Box<dyn Error>>;
 
+#[cfg(windows)]
+#[path = "support/clipboard.rs"]
+mod clipboard;
+
 #[test]
 fn action_services_are_object_safe_and_mock_records_all_five_providers() -> TestResult {
     fn assert_send_sync<T: Send + Sync>() {}
@@ -223,16 +227,12 @@ mod windows_tests {
         fs,
         os::windows::{ffi::OsStringExt, fs::MetadataExt},
         process::Command,
-        sync::{
-            atomic::{AtomicU64, Ordering},
-            Mutex,
-        },
+        sync::atomic::{AtomicU64, Ordering},
         time::{Duration, SystemTime, UNIX_EPOCH},
     };
     use windows::Win32::Storage::FileSystem::{FILE_ATTRIBUTE_HIDDEN, FILE_ATTRIBUTE_READONLY};
 
     static FIXTURE_SEQ: AtomicU64 = AtomicU64::new(1);
-    static CLIPBOARD_TEST_LOCK: Mutex<()> = Mutex::new(());
 
     struct TempDir(PathBuf);
 
@@ -560,25 +560,38 @@ mod windows_tests {
     #[test]
     fn clipboard_roundtrips_unicode_text_and_file_drop_list_and_rejects_unsafe_paths() -> TestResult
     {
-        let _serial = CLIPBOARD_TEST_LOCK
-            .lock()
-            .unwrap_or_else(|e| e.into_inner());
-        let previous_text = read_clipboard_text().ok().flatten();
+        clipboard::isolated(
+            "windows_tests::clipboard_roundtrips_unicode_text_and_file_drop_list_and_rejects_unsafe_paths",
+            true,
+            roundtrip,
+        )
+    }
+
+    #[test]
+    fn clipboard_denied_without_station_access() -> TestResult {
+        clipboard::isolated(
+            "windows_tests::clipboard_denied_without_station_access",
+            false,
+            clipboard::denied,
+        )
+    }
+
+    #[test]
+    fn clipboard_cannot_take_over_another_threads_lock() -> TestResult {
+        clipboard::isolated(
+            "windows_tests::clipboard_cannot_take_over_another_threads_lock",
+            true,
+            clipboard::held,
+        )
+    }
+
+    fn roundtrip() -> TestResult {
         let actions = WindowsActions;
 
-        struct RestoreClipboard(Option<String>);
-        impl Drop for RestoreClipboard {
-            fn drop(&mut self) {
-                if let Some(prev) = &self.0 {
-                    let _ = WindowsActions.write_clipboard(&ClipboardContent::Text(prev.clone()));
-                }
-            }
-        }
-        let _restore = RestoreClipboard(previous_text);
-
         let sample = "HAJIMI-Drop 剪贴板测试 🚀\r\nLine 2";
-        actions.write_clipboard(&ClipboardContent::Text(sample.to_owned()))?;
-        assert_eq!(read_clipboard_text()?, Some(sample.to_owned()));
+        clipboard::roundtrip(&ClipboardContent::Text(sample.to_owned()), || {
+            Ok(read_clipboard_text()?.as_deref() == Some(sample))
+        })?;
 
         let dir = TempDir::new("clip")?;
         let f1 = dir.0.join("文件一.txt");
@@ -586,8 +599,10 @@ mod windows_tests {
         fs::write(&f1, b"1")?;
         fs::write(&f2, b"2")?;
 
-        actions.write_clipboard(&ClipboardContent::Files(vec![f1.clone(), f2.clone()]))?;
-        assert_eq!(read_clipboard_files()?, Some(vec![f1, f2]));
+        clipboard::roundtrip(
+            &ClipboardContent::Files(vec![f1.clone(), f2.clone()]),
+            || Ok(read_clipboard_files()? == Some(vec![f1, f2])),
+        )?;
 
         // Reject UNC path and junction in CF_HDROP mode.
         assert_eq!(
