@@ -15,7 +15,9 @@
 | **Stage 4.5** | 经典 DropIt 高频手势 & 4 字段极速规则 × PecoFence 预览卡片/实时预览/视觉减噪 + 原生目录选择/开机自启/SendTo + 全仓审计 9 P0 / 14 P1 清零 | `stage/s4.5-ux-polish` | 4 + 6 (`S4.5-01`~`S4.5-04`, `S4.5-R1`~`S4.5-R6`) | [stage-04.5-ux-polish.md](stage-04.5-ux-polish.md) / [stage-04.5-audit-remediation.md](stage-04.5-audit-remediation.md) | `complete` (`stage-04.5-done`) |
 | **Stage 5 (M2)** | 架构地基演进（A-1~A-6）+ 12 个本地特色动作（AEAD 加解密、二进制 Split/Join、快捷方式/剪贴板/属性/打印/外部打开、列表/播放列表/图库）+ PDF/Office/ID3 扩展元数据 + HTTPS/Ed25519 签名更新 | `stage/s5-local-actions` | 8 + 6 (`S5-01`~`S5-08`, `S5-R1`~`S5-R6`) | [stage-05-local-actions.md](stage-05-local-actions.md) | `complete`（`S5-R6` 收口已随 Stage 6 合并归档） |
 | **Stage 6 (M3)** | 强制加密网络动作（SFTP/FTPS 上传 + SMTPS/STARTTLS 邮件）+ 21 动作迁移与批量压测回归 + 离线签名工具链 + 1.0 NSIS/Portable 打包 + 发行前全仓审计 | `stage/s6-network-release` | 8 (`S6-01`~`S6-08`) | [stage-06-network-release.md](stage-06-network-release.md) | `complete` (`v1.0.0`) |
-| **Stage 7 (Post-1.0)** | 规则云/P2P 同步、AI 对接（必须走 ExecutionPlan 审批）、精确去重/入门包/暂存篮、macOS/Linux 正式适配 | `stage/s7-extensions` | 1.0 稳定后按需拆分 | 待创建 | `planned` |
+| **Stage 7 (Post-1.0)** | 精确去重、暂存篮、便携版凭据库、Windows 构建验收；可选正式更新源 | `dev` | `S7-01`～`S7-04` 及回归验收 | [stage-07-extensions.md](stage-07-extensions.md) | `in_progress` |
+
+后续候选：规则云/P2P 同步、AI 辅助（必须走 ExecutionPlan 审批）、更多入门包、macOS/Linux 正式适配。
 
 <!-- 修改点(S6-08): 标记 Stage 6 全部完成并合入 main / v1.0.0 -->
 
