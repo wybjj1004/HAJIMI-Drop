@@ -128,7 +128,13 @@ fn resolve(exe: &Path, appdata: Option<&Path>) -> io::Result<DataPaths> {
                     && matches!(
                         e.kind(),
                         ErrorKind::PermissionDenied | ErrorKind::ReadOnlyFilesystem
-                    ) => {}
+                    ) =>
+            {
+                #[cfg(windows)]
+                if hajimi_platform::vault_paths::has_evidence(&data)? {
+                    return Err(e);
+                }
+            }
             Err(e) => return Err(e),
         }
     }
@@ -267,6 +273,28 @@ mod tests {
             assert_eq!(fs::read(bin.join("data"))?, b"keep");
             Ok(())
         })
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn vault_evidence_prevents_implicit_read_only_data_fallback() -> io::Result<()> {
+        for name in ["credentials.hjvault", "credentials.hjvault.enabled"] {
+            fixture(|bin, roaming| {
+                let data = bin.join("data");
+                fs::create_dir(&data)?;
+                fs::write(data.join(name), [])?;
+                assert!(std::process::Command::new("icacls.exe")
+                    .arg(&data)
+                    .args(["/deny", "*S-1-1-0:(WD)"])
+                    .output()?
+                    .status
+                    .success());
+                assert!(resolve(&bin.join("app.exe"), Some(roaming)).is_err());
+                assert_eq!(fs::read_dir(roaming)?.count(), 0);
+                Ok(())
+            })?;
+        }
+        Ok(())
     }
 
     #[cfg(windows)]

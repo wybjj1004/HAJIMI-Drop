@@ -17,6 +17,33 @@ fn frame(body: &[u8]) -> Vec<u8> {
 }
 
 #[test]
+fn vault_delegation_keeps_run_validation_and_cannot_decode_as_legacy_apply() -> Result<(), Error> {
+    let request = |paths| Request::RunVaultPaths {
+        config: win(r"C:\data\profile.json"),
+        profile_id: "docs".into(),
+        paths,
+    };
+    let req = request(vec![win(r"C:\in.txt")]);
+    let bytes = req.encode()?;
+    assert_eq!(Request::read_from(&bytes[..])?, req);
+    assert!(String::from_utf8_lossy(&bytes[4..]).contains("RunVaultPaths"));
+    assert!(Response::RunPaths {
+        outcomes: vec![Outcome::Failed]
+    }
+    .matches_request(&req));
+    assert!(!Response::RunPaths {
+        outcomes: vec![Outcome::Failed; 2]
+    }
+    .matches_request(&req));
+    assert_eq!(request(vec![]).encode(), Err(Error::Malformed));
+    assert_eq!(
+        request(vec![win("relative")]).encode(),
+        Err(Error::Malformed)
+    );
+    Ok(())
+}
+
+#[test]
 fn uncertain_item_is_distinct_from_failure() -> Result<(), Error> {
     let bytes = frame(br#"{"type":"RunPaths","outcomes":["Failed","Uncertain"]}"#);
     assert_eq!(Response::read_from(&bytes[..])?.encode()?, bytes);

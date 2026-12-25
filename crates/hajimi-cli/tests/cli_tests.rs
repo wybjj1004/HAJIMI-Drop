@@ -951,6 +951,142 @@ fn s5_r3_cli_ipc_outcome_length_mismatch_fails_closed() {
     assert_eq!(fs::read(c.root.join("second.txt")).unwrap(), b"another");
 }
 
+#[test]
+fn vault_offline_blocks_only_matched_credential_actions_and_keeps_delegation() {
+    for artifact in ["credentials.hjvault", "credentials.hjvault.enabled"] {
+        let c = Case::new();
+        c.write(artifact, "unusable");
+        c.write("p.json", &json!({"schema_version":1,"id":"docs","name":"Docs","rules":[
+          {"id":"enc","name":"Encrypt","conditions":[{"type":"name_glob","pattern":"*.txt"}],"actions":[
+          {"type":"encrypt","destination":c.root.join("out.enc"),"secret_ref":c.pipe,"delete_source":false}]},
+          {"id":"plain","name":"Rename","conditions":[{"type":"name_glob","pattern":"*.bin"}],"actions":[{"type":"rename","template":"moved.bin"}]}
+        ]}).to_string());
+        c.invoke(&["check", "--config", "p.json"], 0);
+        c.invoke(&["run", "--config", "p.json", "--dry-run", "in.txt"], 0);
+        contains(&c.apply(1), &["cli.vault_requires_desktop"]);
+        c.untouched();
+        let server = c
+            .pipe()
+            .serve(Duration::from_secs(5), |request| {
+                assert!(matches!(request, Request::RunVaultPaths { .. }));
+                Response::RunPaths {
+                    outcomes: vec![Outcome::Applied { run_id: 93 }],
+                }
+            })
+            .unwrap();
+        contains(&c.apply(0), &["93"]);
+        server.shutdown().unwrap();
+        c.untouched();
+        c.write("plain.bin", "ok");
+        c.invoke(&["run", "--config", "p.json", "--apply", "plain.bin"], 0);
+        assert!(c.root.join("moved.bin").is_file());
+        c.invoke(&["undo", "--config", "p.json", "1"], 0);
+        assert!(c.root.join("plain.bin").is_file());
+        assert!(!c.root.join("out.enc").exists());
+    }
+}
+
+#[test]
+fn vault_portable_exe_guards_external_config_and_its_own_data_files() {
+    let c = Case::new();
+    let exe = c.root.join("app/hajimi-drop.exe");
+    let data = c.root.join("app/data");
+    fs::create_dir_all(&data).unwrap();
+    fs::copy(env!("CARGO_BIN_EXE_hajimi-drop"), &exe).unwrap();
+    let run = |file: &str, code: i32| {
+        output(
+            Command::new(&exe)
+                .current_dir(&c.root)
+                .env("HAJIMI_DROP_PIPE", &c.pipe)
+                .args(["run", "--config", "p.json", "--apply", file])
+                .output()
+                .unwrap(),
+            code,
+        )
+    };
+    c.profile(json!({"type":"encrypt","destination":c.root.join("out.enc"),"secret_ref":c.pipe,"delete_source":false}));
+    fs::write(data.join("credentials.hjvault"), []).unwrap();
+    contains(&run("in.txt", 1), &["cli.vault_requires_desktop"]);
+    let server = c
+        .pipe()
+        .serve(Duration::from_secs(5), |request| {
+            assert!(matches!(request, Request::RunVaultPaths { .. }));
+            Response::Rejected {
+                reason: Rejection::ProfileMismatch,
+            }
+        })
+        .unwrap();
+    contains(&run("in.txt", 1), &["ipc.profile_mismatch"]);
+    server.shutdown().unwrap();
+    c.write("app/portable.flag", "");
+    fs::remove_file(data.join("credentials.hjvault")).unwrap();
+    c.write("app/data/credentials.hjvault.enabled", "");
+    contains(&run("in.txt", 1), &["cli.vault_requires_desktop"]);
+    c.profile(json!({"type":"rename","template":"sorted.txt"}));
+    contains(
+        &run("app/data/credentials.hjvault.enabled", 1),
+        &["cli.reserved_path"],
+    );
+    c.profile(json!({"type":"copy","destination":data.join("credentials.hjvault")}));
+    contains(&run("in.txt", 1), &["cli.reserved_path"]);
+    c.untouched();
+    c.profile(json!({"type":"rename","template":"sorted.txt"}));
+    run("in.txt", 0);
+    assert!(c.root.join("sorted.txt").is_file());
+}
+
+#[test]
+fn vault_offline_cannot_move_a_directory_containing_a_copied_vault() {
+    let c = Case::new();
+    fs::create_dir_all(c.root.join("backup/data")).unwrap();
+    c.write("backup/data/credentials.hjvault", "fixture");
+    c.write("p.json", &json!({"schema_version":1,"id":"docs","name":"Docs","rules":[
+        {"id":"rename","name":"Rename","target_kind":"directory","actions":[{"type":"rename","template":"renamed"}]}
+    ]}).to_string());
+    c.invoke(&["run", "--config", "p.json", "--apply", "backup"], 1);
+    assert!(c.root.join("backup/data/credentials.hjvault").is_file());
+    assert!(!c.root.join("renamed").exists());
+}
+
+#[test]
+fn vault_files_are_not_import_inputs_or_outputs() {
+    let c = Case::new();
+    c.write(
+        "legacy.ini",
+        "[Docs]\nRules=*.txt\nAction=Move\nDestination=C:\\Archive",
+    );
+    for name in ["credentials.hjvault", "Credentials.HjVault.ENABLED"] {
+        contains(
+            &c.invoke(&["import-legacy", "legacy.ini", "--output", name], 1),
+            &["cli.reserved_path"],
+        );
+        assert!(!c.root.join(name).exists());
+        c.write(name, "fixture");
+        contains(
+            &c.invoke(&["import-legacy", name], 1),
+            &["cli.reserved_path"],
+        );
+    }
+}
+
+#[test]
+fn vault_files_are_reserved_even_before_creation() {
+    let c = Case::new();
+    for name in ["credentials.hjvault", "credentials.hjvault.enabled"] {
+        c.profile(json!({"type":"rename","template":name}));
+        contains(&c.apply(1), &["cli.reserved_path"]);
+        c.untouched();
+        c.write(name, "fixture");
+        c.profile(json!({"type":"rename","template":"sorted.txt"}));
+        contains(
+            &c.invoke(&["run", "--config", "p.json", "--apply", name], 1),
+            &["cli.reserved_path"],
+        );
+        assert_eq!(fs::read(c.root.join(name)).unwrap(), b"fixture");
+        c.untouched();
+    }
+}
+
 // 修改点(P1 CLI 安全边界测试): 验证离线 CLI 保护同级桌面配置文件（watches.json/profiles.json/profile-*.json 等）
 // 且拒绝 UNC/设备路径与目录联接点作为 --config。
 #[test]

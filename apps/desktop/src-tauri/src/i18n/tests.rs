@@ -234,6 +234,61 @@ fn bad_packs_do_not_shadow_builtins_or_escape_the_directory() -> Result {
 }
 
 #[test]
+#[cfg(windows)]
+fn vault_ipc_requires_explicit_creation_and_never_returns_plaintext() -> Result {
+    use crate::commands::Host;
+    let f = Fixture::new()?;
+    let w = f.window()?;
+    let host = Host::open_with_store(f.paths(), hajimi_platform::mock::MockPlatform::default())?;
+    w.manage(host.credentials.clone());
+    let status = |state: &str| json!({"portable_mode":true,"state":state,"error_key":null});
+    assert_eq!(invoke(&w, "get_vault_status", json!({}))?, status("system"));
+    assert!(!f.0.join("credentials.hjvault").exists());
+    let password = || json!({"masterPassword":"test-fixture-only"});
+    assert_eq!(invoke(&w, "create_vault", password())?, status("unlocked"));
+    let key = || json!({"secretRef":"test.ref"});
+    assert_eq!(invoke(&w, "has_secret_ref", key())?, false);
+    assert_eq!(
+        invoke(
+            &w,
+            "set_secret_ref",
+            json!({"secretRef":"test.ref","secret":"fixture-value"})
+        )?,
+        Value::Null
+    );
+    assert_eq!(invoke(&w, "has_secret_ref", key())?, true);
+    assert!(host
+        .credentials
+        .read("test.ref")
+        .map_err(|e| e.key)?
+        .is_some_and(|s| s.as_slice() == b"fixture-value"));
+    drop(w);
+    let w = f.window()?;
+    w.manage(host.credentials.clone());
+    assert_eq!(
+        invoke(&w, "get_vault_status", json!({}))?,
+        status("unlocked")
+    );
+    assert_eq!(invoke(&w, "lock_vault", json!({}))?, status("locked"));
+    for cmd in ["has_secret_ref", "set_secret_ref", "delete_secret_ref"] {
+        let err = invoke(
+            &w,
+            cmd,
+            json!({"secretRef":"test.ref","secret":"fixture-value"}),
+        )
+        .err()
+        .ok_or("expected rejection")?;
+        let msg: Value = serde_json::from_str(&err.to_string())?;
+        assert_eq!(msg, json!({"key":"vault.locked","params":{}}));
+    }
+    assert_eq!(invoke(&w, "unlock_vault", password())?, status("unlocked"));
+    assert_eq!(invoke(&w, "has_secret_ref", key())?, true);
+    assert_eq!(invoke(&w, "delete_secret_ref", key())?, Value::Null);
+    assert_eq!(invoke(&w, "has_secret_ref", key())?, false);
+    Ok(())
+}
+
+#[test]
 fn preference_failure_preserves_previous_language_and_files() -> Result {
     let f = Fixture::new()?;
     let window = f.window()?;

@@ -175,7 +175,8 @@
     "rejected": "Planning refused",
     "not_reached": "An earlier action stopped the chain",
     "cleanup_failed": "Temporary file cleanup failed. Inspect the retained files.",
-    "reserved_path": "A source or destination overlaps the current profile, history database or SQLite sidecar. Stopped.",
+    "reserved_path": "A source or destination overlaps a configuration, credential vault, history database or sidecar. Stopped.",
+    "vault_requires_desktop": "This action needs portable credentials. Start the corresponding desktop app, check and unlock its vault in Settings, then retry.",
     "run_mismatch": "This run belongs to a different profile. Check the profile ID.",
     "needs_review": "Review in the desktop app",
     "incomplete": "Some or all operations did not complete. Check individual results.",
@@ -1027,9 +1028,24 @@
     "regular_file_required": "Encryption and decryption only support regular files.",
     "rng_failed": "Could not obtain cryptographically secure random bytes from the operating system.",
     "kdf_failed": "Key derivation failed.",
-    "secret_missing": "Referenced credential was not found in the system vault.",
-    "secret_too_large": "Credential exceeds the Windows Credential Manager size limit ({max_bytes} bytes); for SSH keys, use a compact Ed25519 key.",
-    "store_unavailable": "System credential vault is currently unavailable. Check Windows Credential Manager."
+    "secret_missing": "Credential not found in the active store. Set it in the rule editor.",
+    "secret_too_large": "Credential exceeds the {max_bytes}-byte limit. For SSH keys, use a compact Ed25519 key.",
+    "store_unavailable": "Credential store unavailable. Check credential settings and retry."
+  },
+  "vault": {
+    "portable_only": "Only portable mode supports a separate vault.",
+    "not_enabled": "The portable vault has not been enabled.",
+    "already_enabled": "A portable vault is already enabled. Unlock it instead of replacing it.",
+    "already_unlocked": "The vault is already unlocked.",
+    "locked": "The portable vault is locked. Unlock it in Settings and retry.",
+    "password_length": "The master password must be 1–1024 UTF-8 bytes.",
+    "authentication": "Incorrect master password or damaged vault. Retry or restore from a backup.",
+    "format": "Invalid vault format or size. Check the application version or restore from a backup.",
+    "changed": "The vault changed outside the app. The session is locked. Check the file and unlock it again.",
+    "missing": "The portable vault is enabled but its file is missing. Quit the app and restore the original vault from a backup.",
+    "marker_invalid": "The vault marker is missing, invalid or unreadable. Quit the app and restore the matching files from a backup.",
+    "marker_failed": "Could not save the vault marker. Check portable folder permissions and free space, then restart the app.",
+    "unavailable": "Cannot safely access the portable vault. Check the files, drive and folder permissions and retry."
   },
   "network": {
     "host_invalid": "Server hostname is invalid or contains disallowed characters.",

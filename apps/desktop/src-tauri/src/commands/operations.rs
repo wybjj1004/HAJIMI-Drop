@@ -490,7 +490,7 @@ impl Host {
             approved_high_risk_ids: if high_risk { vec![0] } else { vec![] },
         };
         let execution = Executor::execute_with_services(
-            &WindowsFs::new(),
+            &WindowsFs::for_organizing(),
             Some(self.services.as_ref()),
             &mut self.ledger.review_writer(id, &proof),
             &pending.plan,
@@ -631,7 +631,7 @@ impl Host {
         }
         let now = now_ms();
         let expires = now + 60_000;
-        let fs = WindowsFs::new();
+        let fs = WindowsFs::for_organizing();
         let report = if let Some(id) = id {
             let record = self
                 .ledger

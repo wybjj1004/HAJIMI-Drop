@@ -1,7 +1,10 @@
 //! Secret-reference management (zero plaintext getters) and manual HTTPS + Ed25519 signed updater
 //! Tauri commands. Strictly user-triggered: ZERO startup or background network calls.
 
-use crate::paths::{DataPaths, Mode};
+use crate::{
+    credentials::Credentials,
+    paths::{DataPaths, Mode},
+};
 use hajimi_core::{
     updater::{
         self, decode_public_key_b64, lock_and_verify_staged_installer_file, parse_sha256_hex,
@@ -11,19 +14,16 @@ use hajimi_core::{
     validate_network_host, validate_secret_ref, LocalizedMessage, UploadProtocol, Zeroizing,
 };
 use hajimi_platform::{
-    network_actions, platform_error_to_localized, windows::WindowsPlatform,
-    windows_http::WindowsHttpsClient, SecretStore,
+    network_actions, platform_error_to_localized, windows_http::WindowsHttpsClient, SecretStore,
 };
 use serde::Serialize;
 use std::{
-    env,
     path::{Path, PathBuf},
     process::Command,
     sync::Mutex,
 };
 use tauri::State;
 
-const CREDENTIAL_APP_NAME: &str = "HAJIMI-Drop";
 const UPDATES_STAGING_DIR: &str = "updates";
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
@@ -162,11 +162,6 @@ fn build_updater_info(mode: &Mode, state: &UpdaterState) -> UpdaterInfo {
     }
 }
 
-fn current_secret_store() -> Result<WindowsPlatform, LocalizedMessage> {
-    let exe = env::current_exe().map_err(|_| LocalizedMessage::new("crypto.store_unavailable"))?;
-    WindowsPlatform::new(CREDENTIAL_APP_NAME, &exe, &[]).map_err(platform_error_to_localized)
-}
-
 pub(crate) fn has_secret_ref_with(
     store: &dyn SecretStore,
     secret_ref: &str,
@@ -216,40 +211,39 @@ pub(crate) fn delete_secret_ref_with(
         .map_err(platform_error_to_localized)
 }
 
-/// Checks whether a secret reference currently has a stored credential in Windows Credential Manager.
 /// Never returns plaintext credential material.
 #[tauri::command]
-pub async fn has_secret_ref(secret_ref: String) -> Result<bool, LocalizedMessage> {
-    tauri::async_runtime::spawn_blocking(move || {
-        let store = current_secret_store()?;
-        has_secret_ref_with(&store, &secret_ref)
-    })
-    .await
-    .map_err(|_| LocalizedMessage::new("crypto.store_unavailable"))?
+pub async fn has_secret_ref(
+    credentials: State<'_, Credentials>,
+    secret_ref: String,
+) -> Result<bool, LocalizedMessage> {
+    credentials
+        .blocking(move |c| c.with_store(|store| has_secret_ref_with(store, &secret_ref)))
+        .await
 }
 
-/// Stores or replaces a non-empty passphrase for `secret_ref` in Windows Credential Manager.
-/// Zeroizes the in-memory secret buffer on drop and never echoes `secret_ref` or secret contents.
 #[tauri::command]
-pub async fn set_secret_ref(secret_ref: String, secret: String) -> Result<(), LocalizedMessage> {
+pub async fn set_secret_ref(
+    credentials: State<'_, Credentials>,
+    secret_ref: String,
+    secret: String,
+) -> Result<(), LocalizedMessage> {
     let secret_bytes = Zeroizing::new(secret.into_bytes());
-    tauri::async_runtime::spawn_blocking(move || {
-        let mut store = current_secret_store()?;
-        set_secret_ref_with(&mut store, &secret_ref, &secret_bytes)
-    })
-    .await
-    .map_err(|_| LocalizedMessage::new("crypto.store_unavailable"))?
+    credentials
+        .blocking(move |c| {
+            c.with_store(|store| set_secret_ref_with(store, &secret_ref, &secret_bytes))
+        })
+        .await
 }
 
-/// Deletes any stored credential for `secret_ref` from Windows Credential Manager (idempotent).
 #[tauri::command]
-pub async fn delete_secret_ref(secret_ref: String) -> Result<(), LocalizedMessage> {
-    tauri::async_runtime::spawn_blocking(move || {
-        let mut store = current_secret_store()?;
-        delete_secret_ref_with(&mut store, &secret_ref)
-    })
-    .await
-    .map_err(|_| LocalizedMessage::new("crypto.store_unavailable"))?
+pub async fn delete_secret_ref(
+    credentials: State<'_, Credentials>,
+    secret_ref: String,
+) -> Result<(), LocalizedMessage> {
+    credentials
+        .blocking(move |c| c.with_store(|store| delete_secret_ref_with(store, &secret_ref)))
+        .await
 }
 
 // 修改点(Phase B1): 手动探测 SFTP/FTPS 端点指纹返回体（供前端一键填入主机公钥或自签证书指纹）

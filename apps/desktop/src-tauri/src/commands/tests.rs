@@ -1063,7 +1063,7 @@ fn scan(host: &mut Host) -> Result {
             now_ms(),
             ScheduleContext {
                 profiles: &c.catalog.profiles,
-                platform: &WindowsFs::new(),
+                platform: &WindowsFs::for_organizing(),
                 ledger: &mut host.ledger,
                 services: Some(host.services.as_ref()),
                 control: &mut NoCancellation,
@@ -1221,7 +1221,12 @@ fn panels_history_filter_reverse_and_occupied_or_edited_refusal() -> Result {
         let start = now_ms();
         let run = if refuse { 2 } else { 1 };
         assert_eq!(
-            h.apply("docs", std::slice::from_ref(&a), &mut Notices::default()),
+            h.apply(
+                "docs",
+                std::slice::from_ref(&a),
+                &mut Notices::default(),
+                false
+            ),
             vec![Outcome::Applied { run_id: run }]
         );
         let mut filter = operations::Filter {
@@ -1340,6 +1345,7 @@ fn legacy_pending_copy_and_skipped_collision_preserve_receipts() -> Result {
         "docs",
         std::slice::from_ref(&input),
         &mut Notices::default(),
+        false,
     );
     assert_eq!(fs::read(&output)?, b"one");
     let pending = host
@@ -1872,7 +1878,8 @@ fn s5_r3_p0_3_host_drop_blocks_crafted_join_manifest_listing_app_files() -> Resu
         host.apply(
             "join-guard",
             std::slice::from_ref(&decoy_manifest),
-            &mut notes
+            &mut notes,
+            false
         ),
         vec![Outcome::Failed]
     );
@@ -1883,6 +1890,238 @@ fn s5_r3_p0_3_host_drop_blocks_crafted_join_manifest_listing_app_files() -> Resu
     assert!(!out_dir.join("joined2.bin").exists());
     Ok(())
 }
+#[test]
+fn vault_copies_are_protected_outside_active_data_root() -> Result {
+    let f = Fixture::new()?;
+    let copy = f.0.join("inbox/Credentials.HjVault");
+    let input = f.0.join("inbox/in.txt");
+    fs::write(&copy, "fixture")?;
+    fs::write(&input, "keep")?;
+    let mut host =
+        Host::open_with_store(f.1.clone(), hajimi_platform::mock::MockPlatform::default())?;
+    let mut notes = Notices::default();
+    assert!(host
+        .drop_paths(vec![copy.clone()], true, &mut notes)
+        .is_none());
+    assert_eq!(
+        host.request(f.request(&[&copy]), &mut notes),
+        Response::RunPaths {
+            outcomes: vec![Outcome::Failed]
+        }
+    );
+    f.profile(json!({"type":"rename","template":"credentials.hjvault.enabled"}))?;
+    assert_eq!(
+        host.request(Request::ReloadConfig {}, &mut notes),
+        Response::Reloaded {}
+    );
+    assert_eq!(
+        host.request(f.request(&[&input]), &mut notes),
+        Response::RunPaths {
+            outcomes: vec![Outcome::Failed]
+        }
+    );
+    assert_eq!(fs::read(copy)?, b"fixture");
+    assert_eq!(fs::read(input)?, b"keep");
+    Ok(())
+}
+
+#[test]
+fn vault_delegation_cannot_run_system_credentials_on_an_unrelated_host() -> Result {
+    use hajimi_platform::{mock::MockPlatform, SecretStore};
+    let f = Fixture::new()?;
+    let input = f.0.join("source.txt");
+    let other = f.0.join("other.bin");
+    let encrypted = f.0.join("sealed.enc");
+    fs::write(&input, b"sample")?;
+    fs::write(&other, b"ordinary")?;
+    fs::write(&f.1.profile, json!({"schema_version":1,"id":"docs","name":"Docs","rules":[
+        {"id":"enc","name":"Encrypt","conditions":[{"type":"name_glob","pattern":"*.txt"}],
+         "actions":[{"type":"encrypt","destination":encrypted,"secret_ref":"test.ref","delete_source":false}]},
+        {"id":"plain","name":"Rename","conditions":[{"type":"name_glob","pattern":"*.bin"}],
+         "actions":[{"type":"rename","template":"sorted.bin"}]}
+    ]}).to_string())?;
+    let mut system = MockPlatform::default();
+    system.set_secret("test.ref", b"system-only")?;
+    let mut installed = f.1.clone();
+    installed.mode = Mode::Installed;
+    let mut host = Host::open_with_store(installed, system)?;
+    let request = |path: &Path| Request::RunVaultPaths {
+        config: WirePath::from_path(&f.1.profile),
+        profile_id: "docs".into(),
+        paths: vec![WirePath::from_path(path)],
+    };
+    let mut notes = Notices::default();
+    assert_eq!(
+        host.request(request(&input), &mut notes),
+        Response::RunPaths {
+            outcomes: vec![Outcome::Failed]
+        }
+    );
+    assert!(!encrypted.exists());
+    assert!(
+        matches!(host.request(request(&other), &mut notes), Response::RunPaths{outcomes} if matches!(outcomes.as_slice(),[Outcome::Applied{..}]))
+    );
+    assert!(f.0.join("sorted.bin").is_file());
+    Ok(())
+}
+
+#[test]
+fn vault_locked_review_and_auto_watch_do_not_use_a_matching_system_secret() -> Result {
+    use hajimi_platform::{mock::MockPlatform, SecretStore};
+    let f = Fixture::new()?;
+    let encrypted = f.0.join("output.enc");
+    f.profile(json!({"type":"encrypt","destination":encrypted,"secret_ref":"test.ref","delete_source":false}))?;
+    let mut system = MockPlatform::default();
+    system.set_secret("test.ref", b"system-only")?;
+    let mut host = Host::open_with_store(f.1.clone(), system)?;
+    let mut watch = WatchFolder {
+        id: "inbox".into(),
+        profile_id: "docs".into(),
+        path: f.0.join("inbox"),
+        mode: hajimi_core::MonitorMode::Review,
+        recursive: false,
+    };
+    fs::write(watch.path.join("review.txt"), "fixture")?;
+    host.save_watches(vec![], vec![watch.clone()])?;
+    scan(&mut host)?;
+    let id = host.ledger.pending_reviews(10, 0)?[0].id;
+    let preview = host.inspect_review(id)?;
+    host.credentials.create(b"fixture").map_err(|e| e.key)?;
+    host.credentials.lock().map_err(|e| e.key)?;
+    let result = host.approve_review(id, &preview.id, false)?;
+    assert_eq!(result.chains[0].steps[0].message.key, "vault.locked");
+    let old = watch.clone();
+    watch.mode = hajimi_core::MonitorMode::Auto;
+    host.save_watches(vec![old], vec![watch.clone()])?;
+    fs::write(watch.path.join("auto.txt"), "fixture")?;
+    scan(&mut host)?;
+    let rows = host
+        .ledger
+        .history(&hajimi_core::ledger::HistoryQuery::default())?;
+    assert!(rows
+        .iter()
+        .any(|record| record.data.source.path.ends_with("auto.txt")
+            && record.data.message.key == "vault.locked"));
+    assert!(!encrypted.exists());
+    Ok(())
+}
+
+#[test]
+fn vault_execution_uses_live_session_for_preview_pipe_and_watch() -> Result {
+    use hajimi_platform::{mock::MockPlatform, SecretStore};
+    let f = Fixture::new()?;
+    let input = f.0.join("inbox/source.txt");
+    let encrypted = f.0.join("sealed.enc");
+    fs::write(&input, b"sample")?;
+    f.profile(json!({"type":"encrypt","destination":encrypted,"secret_ref":"test.ref","delete_source":false}))?;
+    let mut system = MockPlatform::default();
+    system.set_secret("test.ref", b"system-only")?;
+    let mut host = Host::open_with_store(f.1.clone(), system)?;
+    let mut notes = Notices::default();
+    assert!(host
+        .services
+        .get_secret("test.ref")
+        .map_err(|e| e.key)?
+        .is_some_and(|s| s.as_slice() == b"system-only"));
+    let preview = host
+        .drop_paths(vec![input.clone()], true, &mut notes)
+        .ok_or("preview")?;
+    host.credentials
+        .create(b"fixture-master")
+        .map_err(|e| e.key)?;
+    assert!(host
+        .services
+        .get_secret("test.ref")
+        .map_err(|e| e.key)?
+        .is_none());
+    host.credentials
+        .with_store(|s| {
+            s.set_secret("test.ref", b"portable-only")
+                .map_err(hajimi_platform::platform_error_to_localized)
+        })
+        .map_err(|e| e.key)?;
+    host.credentials.lock().map_err(|e| e.key)?;
+    let report = host
+        .approve_pending_drop(&preview.id, vec![0], vec![], &mut notes)
+        .map_err(io::Error::other)?;
+    assert_eq!(report.chains[0].steps[0].message.key, "vault.locked");
+    assert_eq!(
+        host.request(f.request(&[&input]), &mut notes),
+        Response::RunPaths {
+            outcomes: vec![Outcome::Failed]
+        }
+    );
+    assert!(!encrypted.exists());
+    host.credentials
+        .unlock(b"fixture-master")
+        .map_err(|e| e.key)?;
+    for mode in ["pipe", "preview", "watch"] {
+        match mode {
+            "pipe" => {
+                let request = Request::RunVaultPaths {
+                    config: WirePath::from_path(&f.1.profile),
+                    profile_id: "docs".into(),
+                    paths: vec![WirePath::from_path(&input)],
+                };
+                assert!(
+                    matches!(host.request(request, &mut notes),Response::RunPaths{outcomes} if matches!(outcomes.as_slice(), [Outcome::Applied {..}]))
+                );
+            }
+            "preview" => {
+                let preview = host
+                    .drop_paths(vec![input.clone()], true, &mut notes)
+                    .ok_or("preview")?;
+                host.approve_pending_drop(&preview.id, vec![0], vec![], &mut notes)
+                    .map_err(io::Error::other)?;
+            }
+            _ => {
+                host.save_watches(
+                    vec![],
+                    vec![WatchFolder {
+                        id: "inbox".into(),
+                        profile_id: "docs".into(),
+                        path: f.0.join("inbox"),
+                        mode: hajimi_core::MonitorMode::Auto,
+                        recursive: false,
+                    }],
+                )?;
+                fs::write(&input, b"watch sample")?;
+                scan(&mut host)?;
+            }
+        }
+        let decoded = f.0.join(format!("{mode}.txt"));
+        hajimi_core::crypto::decrypt_file(
+            &WindowsFs::new(),
+            &encrypted,
+            &decoded,
+            b"portable-only",
+            &Default::default(),
+            &mut NoCancellation,
+        )?;
+        assert_eq!(fs::read(decoded)?, fs::read(&input)?);
+        fs::remove_file(&encrypted)?;
+    }
+    host.credentials.shutdown();
+    assert!(host.services.get_secret("test.ref").is_err());
+    assert!(host.credentials.unlock(b"fixture-master").is_err());
+    drop(host);
+    let reopened = Host::open_with_store(f.1.clone(), MockPlatform::default())?;
+    assert_eq!(
+        reopened.services.get_secret("test.ref").err(),
+        Some(LocalizedMessage::new("vault.locked"))
+    );
+    reopened
+        .credentials
+        .unlock(b"fixture-master")
+        .map_err(|e| e.key)?;
+    assert!(reopened
+        .services
+        .get_secret("test.ref")
+        .map_err(|e| e.key)?
+        .is_some_and(|s| s.as_slice() == b"portable-only"));
+    Ok(())
+}
+
 #[test]
 fn s5_r4_safe_services_and_risk_gate() -> Result {
     use hajimi_platform::{mock::MockPlatform, SecretStore};

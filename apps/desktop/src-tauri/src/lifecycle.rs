@@ -618,9 +618,9 @@ pub async fn copy_rule_to_profile<R: tauri::Runtime>(
 
 impl Services {
     fn start(app: &AppHandle, pipe: Pipe) -> Result<Self, Box<dyn std::error::Error>> {
-        let host = Arc::new(Mutex::new(Host::open(
-            app.state::<DataPaths>().inner().clone(),
-        )?));
+        let host = Host::open(app.state::<DataPaths>().inner().clone())?;
+        app.manage(host.credentials.clone());
+        let host = Arc::new(Mutex::new(host));
         app.manage(DesktopHost::from_shared(&host));
         let handle = app.clone();
         let server = pipe.serve(Duration::from_secs(5), move |request| {
@@ -757,6 +757,9 @@ pub fn run_with_initial_drop(
         }
         RunEvent::ExitRequested { code, api, .. } if keep_running(code) => api.prevent_exit(),
         RunEvent::Exit => {
+            // Destroying the settings WebView is not an exit. The tray continues
+            // serving watches and delegated runs until the application stops.
+            handle.state::<crate::credentials::Credentials>().shutdown();
             crate::startup::cleanup_sendto_on_exit(&handle.state::<DataPaths>());
             let stopped = services.take().is_none_or(Services::shutdown);
             let removed = tray.take().is_none_or(tray::Tray::remove);

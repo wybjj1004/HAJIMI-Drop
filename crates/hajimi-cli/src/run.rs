@@ -11,7 +11,7 @@ use hajimi_core::{
     ActionSpec, LocalizedMessage, Profile,
 };
 use hajimi_ipc::{windows_pipe::Pipe, Error, Outcome, Request, Response, WirePath};
-use hajimi_platform::{windows_fs::WindowsFs, WindowsM2Services};
+use hajimi_platform::{vault_paths, windows_fs::WindowsFs, WindowsM2Services};
 use serde_json::json;
 use std::{
     fs,
@@ -66,11 +66,58 @@ fn validate_local_ledger_paths(platform: &WindowsFs, db: &Path) -> Result<()> {
     Ok(())
 }
 
+// The CLI can be run from a portable distribution with a completely unrelated
+// --config. Neither location may silently opt the other back into Windows.
+struct VaultRoots {
+    roots: [PathBuf; 2],
+    required: bool,
+}
+
+impl VaultRoots {
+    fn new(config: &Path) -> Result<Self> {
+        let exe = std::env::current_exe().map_err(|_| Failure::failed("cli.read_failed"))?;
+        let parent = config
+            .parent()
+            .ok_or_else(|| Failure::invalid("cli.read_failed"))?;
+        let roots = [parent.to_owned(), exe.with_file_name("data")];
+        let required = roots
+            .iter()
+            .any(|root| vault_paths::has_evidence(root).unwrap_or(true));
+        Ok(Self { roots, required })
+    }
+
+    fn require_system(&self) -> std::result::Result<(), LocalizedMessage> {
+        if self.required
+            || self
+                .roots
+                .iter()
+                .any(|root| vault_paths::has_evidence(root).unwrap_or(true))
+        {
+            return Err(LocalizedMessage::new("cli.vault_requires_desktop"));
+        }
+        Ok(())
+    }
+
+    fn overlaps(&self, path: &Path) -> bool {
+        if vault_paths::is_reserved_name(path) {
+            return true;
+        }
+        let parts = normalize_components(path);
+        self.roots.iter().any(|root| {
+            vault_paths::RESERVED.iter().any(|name| {
+                let reserved = normalize_components(&root.join(name));
+                reserved.starts_with(&parts) || parts.starts_with(&reserved)
+            })
+        })
+    }
+}
+
 fn protect_app_files(
     plan: &ExecutionPlan,
     platform: &WindowsFs,
     config: &Path,
     db: &Path,
+    vaults: &VaultRoots,
 ) -> Result<()> {
     let abs_config = std::path::absolute(config).unwrap_or_else(|_| config.to_path_buf());
     let mut reserved = vec![normalize_components(&abs_config), normalize_components(db)];
@@ -107,9 +154,10 @@ fn protect_app_files(
     }
     let check_path = |path: &Path| -> Result<()> {
         let parts = normalize_components(path);
-        if reserved
-            .iter()
-            .any(|p| p.starts_with(&parts) || parts.starts_with(p))
+        if vaults.overlaps(path)
+            || reserved
+                .iter()
+                .any(|p| p.starts_with(&parts) || parts.starts_with(p))
         {
             return Err(Failure::failed("cli.reserved_path"));
         }
@@ -157,12 +205,28 @@ fn resolve_pipe() -> Result<Pipe> {
 }
 
 /// None is exclusively the initial ERROR_FILE_NOT_FOUND from S3-04.
-fn delegate(config: &Path, profile: &Profile, paths: &[PathBuf]) -> Result<Option<Vec<Outcome>>> {
+fn delegate(
+    config: &Path,
+    profile: &Profile,
+    paths: &[PathBuf],
+    require_vault: bool,
+) -> Result<Option<Vec<Outcome>>> {
     let pipe = resolve_pipe()?;
-    let request = Request::RunPaths {
-        config: WirePath::from_path(config),
-        profile_id: profile.id.clone(),
-        paths: paths.iter().map(|p| WirePath::from_path(p)).collect(),
+    let config = WirePath::from_path(config);
+    let profile_id = profile.id.clone();
+    let paths = paths.iter().map(|p| WirePath::from_path(p)).collect();
+    let request = if require_vault {
+        Request::RunVaultPaths {
+            config,
+            profile_id,
+            paths,
+        }
+    } else {
+        Request::RunPaths {
+            config,
+            profile_id,
+            paths,
+        }
     };
     match pipe.call_with_timeouts(
         &request,
@@ -193,8 +257,12 @@ pub fn organize(
     paths: &[PathBuf],
     apply: bool,
 ) -> Result<()> {
+    let vaults = VaultRoots::new(config)?;
+    if paths.iter().any(|p| vaults.overlaps(p)) {
+        return Err(Failure::failed("cli.reserved_path"));
+    }
     if apply {
-        if let Some(outcomes) = delegate(config, &profile, paths)? {
+        if let Some(outcomes) = delegate(config, &profile, paths, vaults.required)? {
             if outcomes.len() != paths.len() {
                 return Err(Failure(
                     3,
@@ -268,6 +336,18 @@ pub fn organize(
         existing: Vec::new(),
     };
     let preview = discover(&mut input, &platform)?;
+    // Reject a reserved target before verification opens it. The verified
+    // plan is checked again below for dynamically discovered Join inputs.
+    if preview
+        .chains
+        .iter()
+        .flat_map(|c| &c.steps)
+        .flat_map(|s| s.target_paths())
+        .any(|p| vaults.overlaps(Path::new(p)))
+    {
+        return Err(Failure::failed("cli.reserved_path"));
+    }
+    let platform = WindowsFs::for_organizing();
     let plan = if blocked(&preview) {
         // Rejections can name the source itself. Report them without authorizing them.
         preview
@@ -282,14 +362,20 @@ pub fn organize(
         &plan,
         if apply { "cli.offline" } else { "cli.preview" },
     );
-    protect_app_files(&plan, &platform, config, &db)?;
+    protect_app_files(&plan, &platform, config, &db, &vaults)?;
     if !apply {
         return Ok(());
     }
-    execute(ui, &platform, &plan, &db)
+    execute(ui, &platform, &plan, &db, &vaults)
 }
 
-fn execute(ui: &Catalog, platform: &WindowsFs, plan: &ExecutionPlan, db: &Path) -> Result<()> {
+fn execute(
+    ui: &Catalog,
+    platform: &WindowsFs,
+    plan: &ExecutionPlan,
+    db: &Path,
+    vaults: &VaultRoots,
+) -> Result<()> {
     if blocked(plan) {
         return Err(Failure::failed("planner.review_required"));
     }
@@ -303,9 +389,17 @@ fn execute(ui: &Catalog, platform: &WindowsFs, plan: &ExecutionPlan, db: &Path) 
         return Err(Failure::failed("cli.no_match"));
     }
     let all_matched = selected.len() == plan.chains.len();
+    // Preflight the actual executable batch, not the entire profile. Do this
+    // before opening SQLite or running any prefix of a credential chain.
+    if vault_paths::needs_credentials(plan) {
+        vaults.require_system().map_err(|e| Failure(1, e))?;
+    }
     validate_local_ledger_paths(platform, db)?;
     let mut ledger = Ledger::open(db)?;
-    let services = WindowsM2Services::new();
+    let services = WindowsM2Services::with_secret_reader(|id| {
+        vaults.require_system()?;
+        M2Services::get_secret(&WindowsM2Services::new(), id)
+    });
     let report = Executor::execute_auto_with_services(
         platform,
         Some(&services as &dyn M2Services),
@@ -398,7 +492,7 @@ pub fn undo(ui: &Catalog, config: &Path, id: i64) -> Result<()> {
     // Rules may have changed since execution. Bind only the profile identity.
     let profile = Profile::from_json(super::read(config)?.trim_start_matches('\u{feff}'))?;
     let path = history(config)?;
-    let platform = WindowsFs::new();
+    let platform = WindowsFs::for_organizing();
     validate_local_ledger_paths(&platform, &path)?;
     match platform.inspect(&path) {
         Ok(meta) if meta.kind == NodeKind::File => {}
@@ -413,7 +507,7 @@ pub fn undo(ui: &Catalog, config: &Path, id: i64) -> Result<()> {
     }
     let time = now_ms()?;
     let report = Undo::run(
-        &WindowsFs::new(),
+        &platform,
         &mut ledger,
         id,
         time,

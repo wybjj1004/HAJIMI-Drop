@@ -86,6 +86,13 @@ pub enum Request {
         profile_id: String,
         paths: Vec<WirePath>,
     },
+    /// Same trust checks as RunPaths, but credential steps must never use
+    /// the system store. A distinct tag makes older hosts reject the request.
+    RunVaultPaths {
+        config: WirePath,
+        profile_id: String,
+        paths: Vec<WirePath>,
+    },
     GetStatus {},
     ReloadConfig {},
     /// Secondary-instance / Explorer SendTo path handoff to the active profile's drop pipeline.
@@ -187,6 +194,11 @@ impl Request {
                 config,
                 profile_id,
                 paths,
+            }
+            | Self::RunVaultPaths {
+                config,
+                profile_id,
+                paths,
             } => {
                 if profile_id.trim().is_empty()
                     || profile_id.contains('\0')
@@ -248,9 +260,10 @@ impl Response {
             | (Self::Status { .. }, Request::GetStatus {})
             | (Self::Reloaded {}, Request::ReloadConfig {})
             | (Self::DropAccepted { .. }, Request::DropPaths { .. }) => true,
-            (Self::RunPaths { outcomes }, Request::RunPaths { paths, .. }) => {
-                outcomes.len() == paths.len()
-            }
+            (
+                Self::RunPaths { outcomes },
+                Request::RunPaths { paths, .. } | Request::RunVaultPaths { paths, .. },
+            ) => outcomes.len() == paths.len(),
             _ => false,
         }
     }

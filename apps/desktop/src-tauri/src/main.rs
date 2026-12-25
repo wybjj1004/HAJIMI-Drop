@@ -6,6 +6,8 @@ mod backup;
 #[cfg(windows)]
 mod commands;
 #[cfg(windows)]
+mod credentials;
+#[cfg(windows)]
 mod drop_window;
 mod i18n;
 #[cfg(windows)]
@@ -86,6 +88,10 @@ fn register<R: tauri::Runtime>(builder: tauri::Builder<R>, paths: DataPaths) -> 
             startup::pick_executable_file,
             backup::export_full_backup,
             backup::import_full_backup,
+            credentials::get_vault_status,
+            credentials::create_vault,
+            credentials::unlock_vault,
+            credentials::lock_vault,
             updater_cmd::has_secret_ref,
             updater_cmd::set_secret_ref,
             updater_cmd::delete_secret_ref,

@@ -71,10 +71,19 @@ fn is_allowed_stream_name(name: &str) -> bool {
 pub struct WindowsFs {
     receipts: RefCell<BTreeMap<PathBuf, Manifest>>,
     trash: RefCell<Option<Box<dyn TrashProvider>>>,
+    protect_vault: bool,
 }
 impl WindowsFs {
     pub fn new() -> Self {
         Self::default()
+    }
+    /// Exclude vault files from source/target authority, including nested
+    /// entries in directory manifests. The vault adapter uses normal I/O.
+    pub fn for_organizing() -> Self {
+        Self {
+            protect_vault: true,
+            ..Self::default()
+        }
     }
     pub fn with_trash_provider(provider: Box<dyn TrashProvider>) -> Self {
         Self {
@@ -911,6 +920,9 @@ impl FsPlatform for WindowsFs {
         }
     }
     fn inspect(&self, path: &Path) -> io::Result<NodeMetadata> {
+        if self.protect_vault && crate::vault_paths::is_reserved_name(path) {
+            return Err(io::ErrorKind::PermissionDenied.into());
+        }
         let _held = ancestors(path)?;
         let f = raw_open(path, READ, 7, false, None)?;
         let caps = eligible(&f)?;

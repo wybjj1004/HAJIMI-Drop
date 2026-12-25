@@ -1,5 +1,8 @@
 //! The pipe only selects an already trusted profile. All authority stays on the host.
-use crate::paths::{entry, DataPaths};
+use crate::{
+    credentials::Credentials,
+    paths::{entry, DataPaths},
+};
 use hajimi_core::{
     basket::{BasketSnapshot, StagingBasket},
     dedup::{build_dedup_trash_plan, scan_duplicates, DedupReport, DedupScanOptions},
@@ -88,7 +91,8 @@ pub fn scan_duplicates_in_roots(
             Ok(())
         }
     };
-    scan_duplicates(&WindowsFs::new(), &roots, &options, &mut check).map_err(|e| e.message)
+    scan_duplicates(&WindowsFs::for_organizing(), &roots, &options, &mut check)
+        .map_err(|e| e.message)
 }
 
 #[derive(serde::Deserialize, serde::Serialize)]
@@ -301,6 +305,7 @@ impl Notices {
 }
 
 pub struct Host {
+    pub(crate) credentials: Credentials,
     services: std::sync::Arc<dyn M2Services>,
     paths: DataPaths,
     config: Config,
@@ -390,6 +395,12 @@ impl Host {
         self.services = services;
     }
     pub fn open(paths: DataPaths) -> io::Result<Self> {
+        Self::open_with_store(paths, WindowsM2Services::new())
+    }
+    pub(crate) fn open_with_store(
+        paths: DataPaths,
+        system: impl hajimi_platform::SecretStore + 'static,
+    ) -> io::Result<Self> {
         WindowsFs::new().inspect(&paths.root)?;
         for suffix in ["", "-wal", "-shm", "-journal"] {
             local_file(&paths.root.join(format!("history.sqlite{suffix}")))?;
@@ -400,11 +411,16 @@ impl Host {
         if config.watching {
             config.engine.rescan(Instant::now());
         }
+        let credentials = Credentials::new(&paths, system);
+        let reader = credentials.clone();
         Ok(Self {
             paths,
             config,
             ledger,
-            services: std::sync::Arc::new(WindowsM2Services::new()),
+            credentials,
+            services: Arc::new(WindowsM2Services::with_secret_reader(move |id| {
+                reader.read(id)
+            })),
             paused: false,
             review: None,
             pending_drop: HashMap::new(),
@@ -417,6 +433,7 @@ impl Host {
         })
     }
     pub fn request(&mut self, request: Request, notes: &mut Notices) -> Response {
+        let require_vault = matches!(request, Request::RunVaultPaths { .. });
         let denied = Response::Rejected {
             reason: Rejection::Denied,
         };
@@ -445,6 +462,11 @@ impl Host {
                 config,
                 profile_id,
                 paths,
+            }
+            | Request::RunVaultPaths {
+                config,
+                profile_id,
+                paths,
             } => {
                 if !config
                     .to_path()
@@ -462,7 +484,7 @@ impl Host {
                     return denied;
                 };
                 Response::RunPaths {
-                    outcomes: self.apply(&profile_id, &inputs, notes),
+                    outcomes: self.apply(&profile_id, &inputs, notes, require_vault),
                 }
             }
             // Intercepted by DesktopHost::dispatch so native preview windows open on the main thread.
@@ -639,7 +661,7 @@ impl Host {
             approved_high_risk_ids,
         };
         let execution = Executor::execute_with_services(
-            &WindowsFs::new(),
+            &WindowsFs::for_organizing(),
             Some(self.services.as_ref()),
             &mut self.ledger,
             &pending.plan,
@@ -779,7 +801,10 @@ impl Host {
             return Err(LocalizedMessage::new("dedup.selection_empty"));
         }
         for path in &paths {
-            if is_unsafe_external_path(path) || path_overlaps_protected(path, &self.paths.root) {
+            if is_unsafe_external_path(path)
+                || hajimi_platform::vault_paths::is_reserved_name(path)
+                || path_overlaps_protected(path, &self.paths.root)
+            {
                 return Err(LocalizedMessage::new("dedup.invalid_target"));
             }
         }
@@ -842,7 +867,7 @@ impl Host {
 
     pub fn add_basket_paths(&mut self, paths: Vec<PathBuf>) -> BasketSnapshot {
         self.basket
-            .add_allowed_paths(&WindowsFs::new(), &paths, |p| {
+            .add_allowed_paths(&WindowsFs::for_organizing(), &paths, |p| {
                 !is_unsafe_external_path(p) && !path_overlaps_protected(p, &self.paths.root)
             });
         self.basket.snapshot()
@@ -914,7 +939,7 @@ impl Host {
             .clone();
         let mut sources = Vec::with_capacity(inputs.len());
         for (index, input) in inputs.iter().enumerate() {
-            let node = WindowsFs::new().inspect(input)?;
+            let node = WindowsFs::for_organizing().inspect(input)?;
             let snapshot = SourceSnapshot {
                 path: input.to_str().ok_or_else(invalid)?.replace('\\', "/"),
                 size: node.size,
@@ -942,7 +967,7 @@ impl Host {
     }
 
     fn freeze_batch(&self, mut input: PlanInput, order: SourceOrder) -> io::Result<ExecutionPlan> {
-        let fs = WindowsFs::new();
+        let fs = WindowsFs::for_organizing();
         let discovered = discover_targets_fixed_point_in_order(&mut input, &fs, order)
             .map_err(io::Error::other)?;
         if discovered
@@ -988,9 +1013,15 @@ impl Host {
         Ok(verified)
     }
     // One result per input, even when paths cannot enter the core String model.
-    fn apply(&mut self, id: &str, inputs: &[PathBuf], notes: &mut Notices) -> Vec<Outcome> {
+    fn apply(
+        &mut self,
+        id: &str,
+        inputs: &[PathBuf],
+        notes: &mut Notices,
+        require_vault: bool,
+    ) -> Vec<Outcome> {
         let now = now_ms();
-        let fs = WindowsFs::new();
+        let fs = WindowsFs::for_organizing();
         let mut roots = HashMap::new();
         let mut blocked = HashSet::new();
         for (index, input) in inputs.iter().enumerate() {
@@ -1047,6 +1078,14 @@ impl Host {
             return outcomes;
         };
 
+        if require_vault
+            && hajimi_platform::vault_paths::needs_credentials(&plan)
+            && self.credentials.uses_system()
+        {
+            notes.failures += inputs.len();
+            notes.detail = Some("cli.vault_requires_desktop");
+            return outcomes;
+        }
         self.run_batch(id, &plan, inputs, &original_indices, notes)
     }
 
@@ -1059,7 +1098,7 @@ impl Host {
         indices: &HashMap<String, usize>,
         notes: &mut Notices,
     ) -> Vec<Outcome> {
-        let fs = WindowsFs::new();
+        let fs = WindowsFs::for_organizing();
         let mut outcomes = vec![Outcome::Failed; inputs.len()];
         let mut selected = Vec::new();
         let mut reviews = Vec::new();
@@ -1227,7 +1266,7 @@ impl Host {
             now_ms(),
             ScheduleContext {
                 profiles: &c.catalog.profiles,
-                platform: &WindowsFs::new(),
+                platform: &WindowsFs::for_organizing(),
                 ledger: &mut self.ledger,
                 control: &mut NoCancellation,
                 services: Some(self.services.as_ref()),
@@ -1346,7 +1385,7 @@ fn observe(
         profile,
         now,
         Some(hidden),
-        &WindowsFs::new(),
+        &WindowsFs::for_organizing(),
         None,
     )
     .ok()?;

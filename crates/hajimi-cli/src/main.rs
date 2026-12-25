@@ -79,6 +79,13 @@ fn dispatch(cmd: Command, ui: &Catalog) -> Result<()> {
             );
         }
         Command::Import(input, output) => {
+            #[cfg(windows)]
+            if output
+                .as_deref()
+                .is_some_and(hajimi_platform::vault_paths::is_reserved_name)
+            {
+                return Err(Failure::failed("cli.reserved_path"));
+            }
             let imported = import_legacy_dropit_ini(&read(&input)?)?;
             for w in imported.warnings {
                 eprintln!(
@@ -112,6 +119,10 @@ fn dispatch(cmd: Command, ui: &Catalog) -> Result<()> {
 // 修改点(P1 CLI 安全边界): 读取 --config/导入文件前拒绝 UNC/设备/NT 命名空间路径与重解析点，
 // 在 Windows 上经由 WindowsFs 权威校验与句柄读取，防止符号链接/联接点劫持。
 fn read(path: &Path) -> Result<String> {
+    #[cfg(windows)]
+    if hajimi_platform::vault_paths::is_reserved_name(path) {
+        return Err(Failure::failed("cli.reserved_path"));
+    }
     if hajimi_platform::is_unsafe_external_path(path) {
         return Err(Failure::invalid("cli.read_failed").at(path));
     }

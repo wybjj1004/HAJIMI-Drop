@@ -15,7 +15,7 @@ use std::{
 };
 use storage::Snapshot;
 
-pub const VAULT_FILE: &str = "credentials.hjvault";
+pub use hajimi_platform::vault_paths::VAULT_FILE;
 pub const MAX_PASSWORD_BYTES: usize = 1024;
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]

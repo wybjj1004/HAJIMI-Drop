@@ -80,7 +80,7 @@ impl Snapshot {
             .create_new(true)
             .share_mode(0)
             .custom_flags(FILE_FLAG_DELETE_ON_CLOSE)
-            .open(parent.join(".hajimi-vault-write.lock"))
+            .open(parent.join(hajimi_platform::vault_paths::WRITE_LOCK))
             .map_err(|_| VaultError::Io)?;
         let identity = write_atomic_checked(path, &bytes, old.is_some(), |temp| {
             let changed = |_| io::Error::from(io::ErrorKind::InvalidData);

@@ -450,7 +450,7 @@ pub fn write_backup_file(
     target: &Path,
     bundle: &BackupBundle,
 ) -> Result<BackupExportSummary, &'static str> {
-    if !target.is_absolute() {
+    if !target.is_absolute() || hajimi_platform::vault_paths::is_reserved_name(target) {
         return Err("backup.export_failed");
     }
     let path_str = target
@@ -539,7 +539,10 @@ pub fn restore_backup_file(
     language: Option<&Language>,
     source: &Path,
 ) -> Result<BackupRestoreSummary, &'static str> {
-    if !source.is_absolute() || is_unsafe_local_path(source) {
+    if !source.is_absolute()
+        || is_unsafe_local_path(source)
+        || hajimi_platform::vault_paths::is_reserved_name(source)
+    {
         return Err("backup.invalid_file");
     }
     let Some(meta) = entry(source).map_err(|_| "backup.invalid_file")? else {
@@ -688,6 +691,21 @@ mod tests {
     fn make_paths(root: PathBuf) -> std::io::Result<DataPaths> {
         fs::create_dir_all(&root)?;
         DataPaths::new(Mode::Portable, root)
+    }
+
+    #[test]
+    fn vault_files_are_not_backup_export_targets() -> Result<(), Box<dyn std::error::Error>> {
+        let dir = TempDir::new("vault")?;
+        let paths = make_paths(dir.0.join("data"))?;
+        let host = Host::open(paths.clone())?;
+        let bundle = build_backup_bundle(&host, &paths)?;
+        for name in ["credentials.hjvault", "Credentials.HjVault.ENABLED"] {
+            let path = paths.root.join(name);
+            fs::write(&path, b"fixture")?;
+            assert!(write_backup_file(&path, &bundle).is_err());
+            assert_eq!(fs::read(&path)?, b"fixture");
+        }
+        Ok(())
     }
 
     #[test]

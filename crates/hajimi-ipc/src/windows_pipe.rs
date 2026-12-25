@@ -183,7 +183,7 @@ impl Pipe {
 
 fn check_native(req: &Request) -> Result<(), Error> {
     match req {
-        Request::RunPaths { config, paths, .. } => {
+        Request::RunPaths { config, paths, .. } | Request::RunVaultPaths { config, paths, .. } => {
             for path in std::iter::once(config).chain(paths) {
                 if !path.to_path()?.is_absolute() {
                     return Err(Error::Malformed);

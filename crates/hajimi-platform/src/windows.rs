@@ -1132,14 +1132,36 @@ impl hajimi_core::M2Services for WindowsPlatform {
     }
 }
 
-/// Lightweight stateless Windows M2 services provider (Windows Credential Manager + 5 native OS
-/// actions) that never requires `current_exe()` or the 260-character Run-key command limit.
-#[derive(Debug, Default, Clone, Copy)]
-pub struct WindowsM2Services;
+type SecretRead = Result<Option<hajimi_core::Zeroizing<Vec<u8>>>, hajimi_core::LocalizedMessage>;
+
+/// Native actions plus one authoritative credential reader. Only the default
+/// (system) provider exposes the raw SecretStore management interface.
+#[derive(Debug, Clone, Copy)]
+pub struct WindowsM2Services<R = fn(&str) -> SecretRead> {
+    read: R,
+}
+
+impl Default for WindowsM2Services {
+    fn default() -> Self {
+        Self::new()
+    }
+}
 
 impl WindowsM2Services {
     pub fn new() -> Self {
-        Self
+        Self {
+            read: |id| {
+                cred_get_secret(id)
+                    .map(|opt| opt.map(hajimi_core::Zeroizing::new))
+                    .map_err(crate::platform_error_to_localized)
+            },
+        }
+    }
+
+    pub fn with_secret_reader(
+        read: impl Fn(&str) -> SecretRead + Send + Sync,
+    ) -> impl hajimi_core::M2Services {
+        WindowsM2Services { read }
     }
 }
 
@@ -1155,7 +1177,7 @@ impl SecretStore for WindowsM2Services {
     }
 }
 
-impl ShortcutProvider for WindowsM2Services {
+impl<R: Send + Sync> ShortcutProvider for WindowsM2Services<R> {
     fn create_shortcut(&self, request: &ShortcutRequest<'_>) -> Result<(), PlatformError> {
         WindowsActions.create_shortcut(request)
     }
@@ -1171,13 +1193,13 @@ impl ShortcutProvider for WindowsM2Services {
     }
 }
 
-impl ClipboardProvider for WindowsM2Services {
+impl<R: Send + Sync> ClipboardProvider for WindowsM2Services<R> {
     fn write_clipboard(&self, content: &ClipboardContent) -> Result<(), PlatformError> {
         WindowsActions.write_clipboard(content)
     }
 }
 
-impl FilePropertiesProvider for WindowsM2Services {
+impl<R: Send + Sync> FilePropertiesProvider for WindowsM2Services<R> {
     fn change_properties(
         &self,
         path: &Path,
@@ -1187,13 +1209,13 @@ impl FilePropertiesProvider for WindowsM2Services {
     }
 }
 
-impl PrintProvider for WindowsM2Services {
+impl<R: Send + Sync> PrintProvider for WindowsM2Services<R> {
     fn print_file(&self, path: &Path) -> Result<(), PlatformError> {
         WindowsActions.print_file(path)
     }
 }
 
-impl OpenWithProvider for WindowsM2Services {
+impl<R: Send + Sync> OpenWithProvider for WindowsM2Services<R> {
     fn open_with(
         &self,
         executable: &Path,
@@ -1205,7 +1227,7 @@ impl OpenWithProvider for WindowsM2Services {
 }
 
 // 修改点(S6-02): WindowsM2Services 接入强制加密网络上传与发信服务
-impl NetworkUploadProvider for WindowsM2Services {
+impl<R: Send + Sync> NetworkUploadProvider for WindowsM2Services<R> {
     fn upload_file(
         &self,
         request: &hajimi_core::UploadFileRequest<'_>,
@@ -1216,7 +1238,7 @@ impl NetworkUploadProvider for WindowsM2Services {
     }
 }
 
-impl MailSendProvider for WindowsM2Services {
+impl<R: Send + Sync> MailSendProvider for WindowsM2Services<R> {
     fn send_mail(
         &self,
         request: &hajimi_core::MailSendRequest<'_>,
@@ -1227,14 +1249,12 @@ impl MailSendProvider for WindowsM2Services {
     }
 }
 
-impl hajimi_core::M2Services for WindowsM2Services {
+impl<R: Fn(&str) -> SecretRead + Send + Sync> hajimi_core::M2Services for WindowsM2Services<R> {
     fn get_secret(
         &self,
         secret_ref: &str,
     ) -> Result<Option<hajimi_core::Zeroizing<Vec<u8>>>, hajimi_core::LocalizedMessage> {
-        SecretStore::get_secret(self, secret_ref)
-            .map(|opt| opt.map(hajimi_core::Zeroizing::new))
-            .map_err(crate::platform_error_to_localized)
+        (self.read)(secret_ref)
     }
 
     fn create_shortcut(
@@ -1340,6 +1360,24 @@ impl hajimi_core::M2Services for WindowsM2Services {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn vault_reader_is_authoritative_for_all_action_reads() {
+        use hajimi_core::{LocalizedMessage, M2Services};
+        let routed = WindowsM2Services::with_secret_reader(|id| match id {
+            "present" => Ok(Some(hajimi_core::Zeroizing::new(vec![1, 2]))),
+            "missing" => Ok(None),
+            _ => Err(LocalizedMessage::new("vault.locked")),
+        });
+        assert!(routed
+            .get_secret("present")
+            .is_ok_and(|s| s.is_some_and(|s| s.as_slice() == [1, 2])));
+        assert!(matches!(routed.get_secret("missing"), Ok(None)));
+        assert_eq!(
+            routed.get_secret("locked").err(),
+            Some(LocalizedMessage::new("vault.locked"))
+        );
+    }
 
     fn confirmed_state() -> RecycleSinkState {
         let state = RecycleSinkState::default();

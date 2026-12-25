@@ -175,7 +175,8 @@
     "rejected": "规划被拒绝",
     "not_reached": "前序动作停止，未到达此步",
     "cleanup_failed": "临时文件未能清理，请检查保留的文件。",
-    "reserved_path": "输入或目标涉及当前配置、历史账本或 SQLite 辅助文件，已停止。",
+    "reserved_path": "输入或目标涉及配置、凭据库、历史账本或辅助文件，已停止。",
+    "vault_requires_desktop": "此操作需要便携凭据。请启动对应的桌面端，在设置中检查并解锁凭据库后重试。",
     "run_mismatch": "运行编号属于其他配置，请核对配置 ID。",
     "needs_review": "需要在桌面端审批",
     "incomplete": "部分或全部操作未完成。请逐项检查结果。",
@@ -1027,9 +1028,24 @@
     "regular_file_required": "加解密仅支持普通文件，不支持目录或特殊对象。",
     "rng_failed": "无法从操作系统获取安全随机数。",
     "kdf_failed": "密钥派生失败。",
-    "secret_missing": "系统凭据库中未找到指定的密钥引用。",
-    "secret_too_large": "凭据体积超出 Windows 凭据管理器上限（最大 {max_bytes} 字节）；若使用 SSH 私钥，请改用更紧凑的 Ed25519 私钥。",
-    "store_unavailable": "系统凭据库暂时不可用，请检查 Windows 凭据管理器服务。"
+    "secret_missing": "当前凭据库中未找到此凭据，请在规则编辑器中设置。",
+    "secret_too_large": "凭据超过 {max_bytes} 字节上限。若使用 SSH 私钥，请改用更紧凑的 Ed25519 私钥。",
+    "store_unavailable": "凭据库暂时不可用，请检查凭据设置后重试。"
+  },
+  "vault": {
+    "portable_only": "仅便携模式支持独立凭据库。",
+    "not_enabled": "尚未启用便携凭据库。",
+    "already_enabled": "已启用便携凭据库，不能覆盖。请解锁现有库。",
+    "already_unlocked": "凭据库已解锁。",
+    "locked": "便携凭据库已锁定，请在设置中解锁后重试。",
+    "password_length": "主密码须为 1–1024 个 UTF-8 字节。",
+    "authentication": "主密码不正确或凭据库已损坏。请重试，或从备份恢复。",
+    "format": "凭据库格式或大小无效。请检查应用版本，或从备份恢复。",
+    "changed": "凭据库已在外部更改，会话已锁定。请检查文件后重新解锁。",
+    "missing": "已启用便携凭据库，但库文件丢失。请退出程序并从备份恢复原库。",
+    "marker_invalid": "便携凭据库启用标记缺失、无效或无法读取。请退出程序并从备份恢复配套文件。",
+    "marker_failed": "无法保存启用标记。请检查便携目录的写入权限和剩余空间，再重新启动。",
+    "unavailable": "无法安全访问便携凭据库。请检查文件、磁盘和目录权限后重试。"
   },
   "network": {
     "host_invalid": "服务器主机名无效或包含非法字符。",

@@ -11,6 +11,8 @@ pub mod mock;
 // 修改点(S6-02): 新增强制加密网络传输模块（SFTP / FTPS / SMTPS / STARTTLS）
 pub mod network_actions;
 #[cfg(windows)]
+pub mod vault_paths;
+#[cfg(windows)]
 pub mod windows;
 #[cfg(windows)]
 pub mod windows_actions;
